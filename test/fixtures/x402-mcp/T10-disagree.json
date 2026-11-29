@@ -1,0 +1,27 @@
+{
+  "name": "T10-disagree",
+  "row": "T10",
+  "description": "M and S both present with different success, unpaid",
+  "paid": false,
+  "client": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "method": "tools/call",
+    "params": {
+      "name": "get_weather",
+      "arguments": {
+        "city": "Harare"
+      }
+    }
+  },
+  "downstream": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"structuredContent\":{\"x402/payment-response\":{\"success\":false,\"network\":\"eip155:84532\",\"payer\":\"0x2222222222222222222222222222222222222222\",\"transaction\":\"\"}},\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"isError\":true,\"_meta\":{\"x402/payment-response\":{\"success\":true,\"network\":\"eip155:84532\",\"payer\":\"0x2222222222222222222222222222222222222222\",\"transaction\":\"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\"}}}}",
+  "expect": {
+    "x402_status": "indeterminate",
+    "outcome": "executed",
+    "payment_hash": null,
+    "payment_jcs": null,
+    "result_hash": "sha256:e5483236e63764ecfcd11f4fc211205b8293f31d4ee3976214f048abdf578644",
+    "error_hash": null
+  },
+  "kind": "result"
+}

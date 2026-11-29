@@ -1,0 +1,55 @@
+{
+  "name": "T14",
+  "row": "T14",
+  "description": "result answer with a duplicate member in the content, paid",
+  "paid": true,
+  "client": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "method": "tools/call",
+    "params": {
+      "name": "get_weather",
+      "arguments": {
+        "city": "Harare"
+      },
+      "_meta": {
+        "x402/payment": {
+          "x402Version": 2,
+          "accepted": {
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "amount": "10000",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "payTo": "0x1111111111111111111111111111111111111111",
+            "maxTimeoutSeconds": 60,
+            "extra": {
+              "name": "USDC",
+              "version": "2"
+            }
+          },
+          "payload": {
+            "signature": "0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+            "authorization": {
+              "from": "0x2222222222222222222222222222222222222222",
+              "to": "0x1111111111111111111111111111111111111111",
+              "value": "10000",
+              "validAfter": "0",
+              "validBefore": "1767225600",
+              "nonce": "0x0000000000000000000000000000000000000000000000000000000000000001"
+            }
+          }
+        }
+      }
+    }
+  },
+  "downstream": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"a\",\"text\":\"b\"}],\"isError\":false,\"_meta\":{\"x402/payment-response\":{\"success\":true,\"network\":\"eip155:84532\",\"payer\":\"0x2222222222222222222222222222222222222222\",\"transaction\":\"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\"}}}}",
+  "expect": {
+    "x402_status": null,
+    "outcome": "executed",
+    "payment_hash": "sha256:14c6921b1231615f1b34895a9264681a69aeb7a417f1cd90161e8e7504db9c30",
+    "payment_jcs": "{\"accepted\":{\"amount\":\"10000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"extra\":{\"name\":\"USDC\",\"version\":\"2\"},\"maxTimeoutSeconds\":60,\"network\":\"eip155:84532\",\"payTo\":\"0x1111111111111111111111111111111111111111\",\"scheme\":\"exact\"},\"payload\":{\"authorization\":{\"from\":\"0x2222222222222222222222222222222222222222\",\"nonce\":\"0x0000000000000000000000000000000000000000000000000000000000000001\",\"to\":\"0x1111111111111111111111111111111111111111\",\"validAfter\":\"0\",\"validBefore\":\"1767225600\",\"value\":\"10000\"},\"signature\":\"0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"},\"x402Version\":2}",
+    "result_hash": "sha256:0493197d4b9805de396660821786a275efac30c5000095d7dc6fad943aecfaa3",
+    "error_hash": null
+  },
+  "kind": "result"
+}

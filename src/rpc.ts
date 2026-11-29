@@ -199,3 +199,30 @@ export function denyToolResult(
     },
   };
 }
+
+// The answer the gate gives for a call it FORWARDED but whose result it
+// withholds (B-525): an L5 close (the downstream's line was not a JSON-RPC
+// response) or an answer whose receipt could not be written. Same shape as
+// denyToolResult, but never "[gate denied]": an agent that reads "denied" as
+// "did not run" may call again, and an x402 client then probes unpaid and
+// pays a second time. This text says the call may have run and been paid for.
+export function withheldToolResult(
+  id: number | string | null,
+  reason: string,
+): JsonRpcResponse {
+  return {
+    jsonrpc: "2.0",
+    id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text:
+            "[gate withheld] this call was forwarded to the server and may have run and may have been " +
+            `paid for; do not assume it did not run. ${reason}; result withheld (fail-closed)`,
+        },
+      ],
+      isError: true,
+    },
+  };
+}

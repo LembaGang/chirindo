@@ -29,6 +29,7 @@ import {
   requestCommitment,
   resultHash,
   rfc7638Thumbprint,
+  sha256Hex,
   signEd25519,
   type LoadedFullIdentity,
   type McpCallEvent,
@@ -36,8 +37,10 @@ import {
   type RecordContent,
   type SignedRecord,
 } from "./vendor/recorder/index.js";
+import type { X402Status } from "./vendor/recorder/record.js";
 import type { PurchaseCheckMember } from "./purchase/member.js";
 import { GATE_VERSION } from "./version.js";
+import { isX402Status } from "./x402-status.js";
 
 export interface GateDecisionAllow {
   kind: "allow";
@@ -64,8 +67,32 @@ export interface ReceiptInputs {
   // recorder's `resultHash` helper (RFC 8785 JCS over the value) so an
   // independent verifier given the same result derives byte-identical
   // bytes — recomputability, same as args_hash. Undefined on the deny
-  // path (no downstream response was generated).
+  // path (no downstream response was generated), and on an allowed proxy
+  // call the downstream answered with a JSON-RPC error or with a line the
+  // gate could not accept (`downstreamError` below says which). An absent
+  // toolResult never by itself makes the outcome "errored": the purchase
+  // check and the trial recorder write allow with no result as "executed".
   toolResult?: unknown;
+  // OPTIONAL (B-525) — set ONLY by src/proxy.ts for an allowed call whose
+  // downstream answer was a JSON-RPC error (`jsonrpc_error`; `value` is the
+  // error member, present only where the strict rules allow, and gives
+  // error_hash) or a line the gate could not accept as a JSON-RPC response
+  // (`unusable`). Either makes the outcome "errored": the downstream
+  // answered with an error, or with an answer the gate could not accept; the
+  // gate does not know whether the tool ran.
+  downstreamError?: { kind: "jsonrpc_error"; value?: unknown } | { kind: "unusable" };
+  // OPTIONAL (B-525) — "sha256:" + hex(SHA-256(JCS(value of
+  // params._meta["x402/payment"]))) for an allowed proxy call whose request
+  // carried that member. Omitted => not a member, bytes unchanged.
+  paymentHash?: string;
+  // OPTIONAL (B-525) — the gate's reading of the downstream's answer
+  // (src/x402-status.ts). Omitted => not a member, bytes unchanged.
+  x402Status?: X402Status;
+  // OPTIONAL (B-525) — called after the record is canonicalized and signed
+  // and before it is appended, with its seq and entry_hash. The proxy writes
+  // the payment-preimage sidecar line here, so the line exists before the
+  // receipt does; a throw here means no receipt is appended.
+  beforeAppend?: (w: { seq: number; entryHash: string }) => void;
   // OPTIONAL HTTPS URL where this gate's JWKS is published. When set, every
   // emitted receipt carries it in `jwks_uri` inside the signed bytes —
   // committing the signer to the location where verifiers can fetch this
@@ -102,7 +129,8 @@ export interface ReceiptInputs {
   // OPTIONAL — the purchase check's decision (src/purchase/member.ts), the
   // top-level `check` member. Only createPurchaseCheck sets it. Omitted ⇒ the
   // key is not a member and the bytes are those of a receipt written before
-  // it existed (test/purchase-receipts.test.ts holds this to an 84b52d7 vector).
+  // it existed (test/purchase-receipts-vector.test.ts holds this to an 84b52d7
+  // vector, test/fixtures/purchase-check-84b52d7.ts).
   check?: PurchaseCheckMember;
 }
 
@@ -115,14 +143,20 @@ export const GATE_AGENT = {
 } as const;
 
 // Build the mcp_call event matching the recorder's adapter shape. Outcome
-// is derived from the gate decision (allow→executed, deny→denied).
+// is derived from the gate decision and the explicit downstreamError input:
+// allow with downstreamError → errored, allow without → executed, deny →
+// denied. "errored" is never inferred from an absent toolResult.
 //
 // args_hash is computed via the recorder's `argsHash` (RFC 8785 JCS over the
 // arguments value). Any recorder/verifier given the same `toolArgs` will
 // derive byte-identical bytes — the recomputability property.
 export function buildEvent(inputs: ReceiptInputs): McpCallEvent {
   const outcome: Outcome =
-    inputs.decision.kind === "allow" ? "executed" : "denied";
+    inputs.decision.kind === "allow"
+      ? inputs.downstreamError !== undefined
+        ? "errored"
+        : "executed"
+      : "denied";
   const event: McpCallEvent = {
     type: "mcp_call",
     outcome,
@@ -134,6 +168,14 @@ export function buildEvent(inputs: ReceiptInputs): McpCallEvent {
   };
   if (inputs.toolResult !== undefined) {
     event.result_hash = resultHash(inputs.toolResult);
+  }
+  // B-525 members, each assigned only when set, as result_hash above, so a
+  // receipt without them has its pre-B-525 bytes.
+  if (inputs.paymentHash !== undefined) event.payment_hash = inputs.paymentHash;
+  if (inputs.x402Status !== undefined) event.x402_status = inputs.x402Status;
+  const de = inputs.downstreamError;
+  if (de !== undefined && de.kind === "jsonrpc_error" && Object.prototype.hasOwnProperty.call(de, "value")) {
+    event.error_hash = "sha256:" + sha256Hex(jcsBytes(de.value));
   }
   return event;
 }
@@ -153,6 +195,10 @@ export function appendReceipt(inputs: ReceiptInputs): SignedRecord {
       `x402_payment_ref must be "sha256:" + 64 lowercase hex chars, got: ${inputs.x402PaymentRef}`,
     );
   }
+  // B-525 boundary guards, in the same pattern: a derivation bug becomes a
+  // refused receipt (and, through the proxy's writeReceiptSafely, a withheld
+  // result), never a false signed label.
+  guardB525(inputs);
   let seq: number;
   let prev_hash: string;
   if (inputs.head !== undefined) {
@@ -243,6 +289,46 @@ export function appendReceipt(inputs: ReceiptInputs): SignedRecord {
   const canon = jcsBytes(content);
   const sig = signEd25519(inputs.identity.privateKey, canon);
   const record: SignedRecord = { ...content, sig };
+  // Before the append: a throw here leaves no receipt (B-525 sidecar order).
+  inputs.beforeAppend?.({ seq, entryHash: entryHashOfCanonical(canon) });
   appendRecordLine(inputs.chainPath, record);
   return record;
+}
+
+// The B-525 boundary guards (docs/spec/proxy-payment-evidence.md section 5.1).
+function guardB525(inputs: ReceiptInputs): void {
+  const de = inputs.downstreamError;
+  const status = inputs.x402Status;
+  const allow = inputs.decision.kind === "allow";
+  const hasResult = inputs.toolResult !== undefined;
+  const fail = (m: string): never => {
+    throw new Error(`receipt refused: ${m}`);
+  };
+  if (de !== undefined) {
+    if (!allow) fail("downstreamError on a deny receipt");
+    if (hasResult) fail("downstreamError together with a toolResult");
+    if (de.kind === "unusable") {
+      if (Object.prototype.hasOwnProperty.call(de, "value")) fail('downstreamError "unusable" with a value');
+      if (status !== undefined) fail('downstreamError "unusable" with an x402Status');
+    } else if (de.kind !== "jsonrpc_error") {
+      fail("downstreamError of an unknown kind");
+    }
+  }
+  if (inputs.paymentHash !== undefined) {
+    if (!/^sha256:[0-9a-f]{64}$/.test(inputs.paymentHash)) {
+      fail(`payment_hash must be "sha256:" + 64 lowercase hex chars, got: ${inputs.paymentHash}`);
+    }
+    if (!allow) fail("payment_hash on a deny receipt");
+  }
+  if (status === undefined) return;
+  if (!isX402Status(status)) fail(`x402_status outside the four labels: ${String(status)}`);
+  if (de?.kind === "jsonrpc_error" && status !== "payment_required") {
+    fail(`x402_status ${status} on a JSON-RPC error answer`);
+  }
+  const settle = status === "settle_reported_success" || status === "settle_reported_failure";
+  if (settle && inputs.paymentHash === undefined) fail(`x402_status ${status} with no payment_hash`);
+  if (!hasResult && de?.kind !== "jsonrpc_error") {
+    fail(`x402_status ${status} with no answer (neither a toolResult nor a JSON-RPC error)`);
+  }
+  if (settle && !hasResult) fail(`x402_status ${status} with no toolResult`);
 }

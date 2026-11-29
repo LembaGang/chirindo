@@ -5,6 +5,65 @@ Published versions and their dates are listed on npm
 Releases before 0.5.1 have no entry here; their notes are their commit
 messages.
 
+## Unreleased
+
+B-525: the stdio proxy records what an agent sent to pay and what came back.
+These are behaviour fixes to proxy receipts; receipts for calls with none of
+the new inputs keep their bytes. Proxy receipts are buyer-side commitments and
+single-party (the seller signs nothing in them). Full rules:
+docs/spec/proxy-payment-evidence.md.
+
+- **JSON-RPC error answers are now "errored", with `error_hash`.** An allowed
+  call the downstream answered with a JSON-RPC error was written "executed"
+  with no field for the error. It is now outcome "errored" with
+  `event.error_hash` (JCS + SHA-256 of the `error` member) where the strict
+  rules allow. On a proxy receipt "errored" means the downstream answered with
+  a JSON-RPC error, or with an answer the gate could not accept; the gate does
+  not know whether the tool ran.
+- **A downstream request under a pending id no longer takes the receipt.** A
+  line with `method` and neither `result` nor `error` under the id of a pending
+  call (sampling, say) used to take that call's ALLOW receipt, with no
+  `result_hash`. It is now relayed and the call waits for its real answer,
+  whose receipt carries `result_hash`.
+- **Lines that are not JSON-RPC responses close the call as "errored" and are
+  withheld.** A line under a pending id with `method` plus `result` or
+  `error`, both `result` and `error` (including `"error": null`), neither, or a
+  non-object `error` used to be relayed and receipted "executed". The call is
+  now closed with an ALLOW receipt (outcome "errored", no `result_hash`, no
+  `error_hash`), the line is not relayed, and the client gets an isError
+  result beginning "[gate withheld] this call was forwarded to the server and
+  may have run and may have been paid for; do not assume it did not run."
+- **Later lines under such a closed id are dropped** (except a downstream
+  request), for 15 minutes after the close and for the last 1024 closed ids; a
+  client request reusing a closed id is refused with -32600 within the same
+  bound.
+- **The receipt-failure answer now reads "[gate withheld] ...".** When the
+  receipt for a forwarded call's answer cannot be written, the client got
+  "[gate denied] gate receipt could not be written; result withheld
+  (fail-closed)". It now gets the "[gate withheld]" text with the reason "gate
+  receipt could not be written", because the call was forwarded and may have
+  been paid for, and "denied" invites a retry that pays again. No signed bytes
+  change. A policy deny still answers "[gate denied] ...".
+- **Three new optional event members:** `payment_hash` (JCS + SHA-256 of the
+  value of `params._meta["x402/payment"]`, on allowed calls that carried it),
+  `x402_status` (what the answer reported: `payment_required`,
+  `settle_reported_success`, `settle_reported_failure` or `indeterminate`;
+  never what happened to money) and `error_hash`. Each is a member only when
+  set. Deny and refusal receipts never carry `payment_hash`.
+- **The payment-preimage sidecar:** `x402-preimages/<chain file>.x402.ndjson`
+  beside the chain holds `jcs` of each hashed payment value, written before the
+  receipt, so `payment_hash` can be recomputed. It holds still-submittable
+  payment authorizations, is the operator's to protect, and is never sent to
+  the witness. A sidecar write failure withholds the result.
+- **Vendored recorder fork:** `src/vendor/recorder/record.ts` gains the three
+  optional `McpCallEvent` members, the `X402Status` type and a fork note on the
+  proxy meaning of "errored" (types and comments only). This departs from
+  draft-msebenzi-evidence-action-00's event schema.
+- **Development only (not in the package):** `conformance/vectors-v1.json`
+  gains `b525_proxy_receipts`, two authentic receipts signed with a key from a
+  public test seed; `check-vectors.mjs` checks them and takes an optional input
+  path; `export-b525-chain.mjs` and `build-x402-mcp-fixtures.mjs` are new.
+
 ## 0.7.0 - 2026-11-02
 
 This release adds one package export: the payment check (B-464).

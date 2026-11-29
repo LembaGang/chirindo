@@ -1,0 +1,27 @@
+{
+  "name": "T12-402",
+  "row": "T12",
+  "description": "JSON-RPC error code 402 with PaymentRequired data, unpaid",
+  "paid": false,
+  "client": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "method": "tools/call",
+    "params": {
+      "name": "get_weather",
+      "arguments": {
+        "city": "Harare"
+      }
+    }
+  },
+  "downstream": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":402,\"message\":\"Payment required\",\"data\":{\"x402Version\":2,\"error\":\"Payment required to access this tool\",\"resource\":{\"url\":\"mcp://tool/get_weather\",\"description\":\"Tool: get_weather\",\"mimeType\":\"application/json\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:84532\",\"amount\":\"10000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"payTo\":\"0x1111111111111111111111111111111111111111\",\"maxTimeoutSeconds\":60,\"extra\":{\"name\":\"USDC\",\"version\":\"2\"}}]}}}",
+  "expect": {
+    "x402_status": "payment_required",
+    "outcome": "errored",
+    "payment_hash": null,
+    "payment_jcs": null,
+    "result_hash": null,
+    "error_hash": "sha256:92dec702fd7b76e26fb188f2635bfcd467c00d89cad1c41bc6fe6199e9b8ec6e"
+  },
+  "kind": "error"
+}

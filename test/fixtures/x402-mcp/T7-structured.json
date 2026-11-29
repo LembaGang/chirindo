@@ -1,0 +1,55 @@
+{
+  "name": "T7-structured",
+  "row": "T7",
+  "description": "settle failure in structuredContent (with PaymentRequired), paid",
+  "paid": true,
+  "client": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "method": "tools/call",
+    "params": {
+      "name": "get_weather",
+      "arguments": {
+        "city": "Harare"
+      },
+      "_meta": {
+        "x402/payment": {
+          "x402Version": 2,
+          "accepted": {
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "amount": "10000",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "payTo": "0x1111111111111111111111111111111111111111",
+            "maxTimeoutSeconds": 60,
+            "extra": {
+              "name": "USDC",
+              "version": "2"
+            }
+          },
+          "payload": {
+            "signature": "0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+            "authorization": {
+              "from": "0x2222222222222222222222222222222222222222",
+              "to": "0x1111111111111111111111111111111111111111",
+              "value": "10000",
+              "validAfter": "0",
+              "validBefore": "1767225600",
+              "nonce": "0x0000000000000000000000000000000000000000000000000000000000000001"
+            }
+          }
+        }
+      }
+    }
+  },
+  "downstream": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"structuredContent\":{\"x402Version\":2,\"error\":\"Payment settlement failed: transaction reverted\",\"resource\":{\"url\":\"mcp://tool/get_weather\",\"description\":\"Tool: get_weather\",\"mimeType\":\"application/json\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:84532\",\"amount\":\"10000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"payTo\":\"0x1111111111111111111111111111111111111111\",\"maxTimeoutSeconds\":60,\"extra\":{\"name\":\"USDC\",\"version\":\"2\"}}],\"x402/payment-response\":{\"success\":false,\"network\":\"eip155:84532\",\"payer\":\"0x2222222222222222222222222222222222222222\",\"transaction\":\"\",\"errorReason\":\"transaction_reverted\"}},\"content\":[{\"type\":\"text\",\"text\":\"settlement failed\"}],\"isError\":true}}",
+  "expect": {
+    "x402_status": "settle_reported_failure",
+    "outcome": "executed",
+    "payment_hash": "sha256:14c6921b1231615f1b34895a9264681a69aeb7a417f1cd90161e8e7504db9c30",
+    "payment_jcs": "{\"accepted\":{\"amount\":\"10000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"extra\":{\"name\":\"USDC\",\"version\":\"2\"},\"maxTimeoutSeconds\":60,\"network\":\"eip155:84532\",\"payTo\":\"0x1111111111111111111111111111111111111111\",\"scheme\":\"exact\"},\"payload\":{\"authorization\":{\"from\":\"0x2222222222222222222222222222222222222222\",\"nonce\":\"0x0000000000000000000000000000000000000000000000000000000000000001\",\"to\":\"0x1111111111111111111111111111111111111111\",\"validAfter\":\"0\",\"validBefore\":\"1767225600\",\"value\":\"10000\"},\"signature\":\"0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"},\"x402Version\":2}",
+    "result_hash": "sha256:cd74f08013f8f1f7f0c1ae8736aa8f2bfa81e18c68842e60cd990d016d0eef78",
+    "error_hash": null
+  },
+  "kind": "result"
+}

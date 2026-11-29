@@ -13,8 +13,21 @@
 //     ALLOW receipt; pass the response back to the client.
 //   - DENY:  do NOT forward. Synthesize a response with isError:true,
 //     send it back to the client, append a DENY receipt.
-//   - FAIL-CLOSED: if policy is unevaluable OR the receipt cannot be
-//     written, DENY the call. The agent does NOT get an ungated action.
+//   - FAIL-CLOSED: if policy is unevaluable, DENY the call. If the ALLOW
+//     receipt cannot be written after the call was forwarded, withhold the
+//     result ("[gate withheld] ...", never "[gate denied]": the call may
+//     have run and been paid for). The agent does NOT get an ungated action,
+//     nor a result without a receipt.
+//
+// An allowed call is answered in the downstream-to-client direction by the
+// rules L1 to L8 of docs/spec/proxy-payment-evidence.md section 7 (B-525):
+// a JSON-RPC result or error under the pending id closes the call with its
+// ALLOW receipt ("executed", or "errored" for an error); a line under the
+// pending id the gate cannot accept as a JSON-RPC response closes it
+// "errored" and the client gets "[gate withheld] ..." instead of the line;
+// a downstream request under the pending id is relayed and the call stays
+// pending. A forwarded call can have run and been paid for, so a result the
+// gate withholds is never answered "[gate denied]".
 //
 // Every other frame (initialize, tools/list, responses, notifications,
 // cancellation) passes through unchanged, with these exceptions. These
@@ -52,6 +65,9 @@
 //     request_commitment are computed before an allowed call is forwarded, so
 //     a call the gate could not record never reaches the downstream;
 //   - a tools/call whose id is already in flight: -32600;
+//   - a request (tools/call or another method) whose id the gate closed as
+//     unusable (L5) within the last 15 minutes and among the last 1024 such
+//     ids: -32600 (a tools/call also gets a DENY receipt);
 //   - a tools/call whose params is not an object, or whose params.name is not
 //     a non-empty string, begins or ends with white space, or holds a control
 //     or format character: -32602 (src/policy.ts toolNameProblem);
@@ -100,7 +116,16 @@ import {
 } from "./policy.js";
 import { ProxyCheckpointer } from "./checkpoint.js";
 import { appendReceipt, type GateDecision } from "./receipt.js";
-import { argsHash, findDuplicateMember, findUnsafeInteger } from "./vendor/recorder/index.js";
+import { appendSidecarLine, sidecarPath } from "./payment-sidecar.js";
+import { deriveAnswerEvidence, type AnswerEvidence } from "./x402-status.js";
+import type { X402Status } from "./vendor/recorder/record.js";
+import {
+  argsHash,
+  findDuplicateMember,
+  findUnsafeInteger,
+  jcs,
+  sha256Hex,
+} from "./vendor/recorder/index.js";
 import {
   CONTROL_OR_FORMAT,
   ENVELOPE_MEMBERS,
@@ -127,6 +152,7 @@ import {
   isToolsCall,
   isValidRequestId,
   splitLines,
+  withheldToolResult,
   type JsonRpcRequest,
 } from "./rpc.js";
 import type { WitnessTarget } from "./witness.js";
@@ -151,6 +177,10 @@ export interface ProxyDeps {
   jwksUri?: string;
   log: (msg: string) => void; // writes to stderr in production
   now?: () => string;
+  // OPTIONAL milliseconds clock for the closed-id set's age-out (B-525 L8).
+  // Default performance.now(), a monotonic clock, so a wall-clock jump can
+  // neither age a closed id out early nor keep it late. Tests inject it.
+  clockMs?: () => number;
   // OPTIONAL checkpointing into `<chain>.witness.ndjson`. Setting either one
   // enables it (and the shutdown checkpoint). A checkpoint or witness step
   // never delays, alters or denies a tool call.
@@ -226,8 +256,51 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
     toolArgs: unknown;
     server: string;
     toolName: string;
+    // B-525: present when the request carried an own _meta["x402/payment"].
+    payment?: { hash: string; jcs: string };
   }
   const pendingAllows = new Map<string | number, PendingAllow>();
+
+  // B-525 L8: ids the gate closed as unusable (L5), with the time of the
+  // close. A later downstream line under such an id is dropped (unless it is
+  // a downstream request), and a client request reusing it is refused, so a
+  // late answer can neither reach the agent un-receipted nor be taken for a
+  // new call's answer. Bounded: at most CLOSED_IDS_CAP ids, oldest evicted
+  // first, and each ages out CLOSED_ID_AGE_MS after its close, applied lazily
+  // on every lookup and before every insert. 15 minutes covers a paid x402
+  // call's client timeout (derived from maxTimeoutSeconds, 60 in the x402 MCP
+  // transport example) many times over; 1024 bounds memory against a
+  // downstream that closes calls at will.
+  const CLOSED_IDS_CAP = 1024;
+  const CLOSED_ID_AGE_MS = 15 * 60 * 1000;
+  const clockMs = deps.clockMs ?? (() => performance.now());
+  const closedIds = new Map<string | number, number>();
+  // The close time of `id` if it is still closed, else undefined (and a
+  // stale entry is deleted).
+  function closedAt(id: unknown): number | undefined {
+    if (typeof id !== "string" && typeof id !== "number") return undefined;
+    const t = closedIds.get(id);
+    if (t === undefined) return undefined;
+    if (clockMs() - t > CLOSED_ID_AGE_MS) {
+      closedIds.delete(id);
+      return undefined;
+    }
+    return t;
+  }
+  function closeId(id: string | number): void {
+    const now = clockMs();
+    for (const [k, t] of closedIds) {
+      if (now - t > CLOSED_ID_AGE_MS) closedIds.delete(k);
+    }
+    closedIds.delete(id);
+    while (closedIds.size >= CLOSED_IDS_CAP) {
+      const oldest = closedIds.keys().next().value as string | number;
+      closedIds.delete(oldest);
+    }
+    closedIds.set(id, now);
+  }
+  const own = (o: Record<string, unknown>, k: string): boolean =>
+    Object.prototype.hasOwnProperty.call(o, k);
 
   // ---- client -> downstream --------------------------------------------
   const onClientChunk = (chunk: Buffer | string) => {
@@ -337,6 +410,20 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
 
     if (isToolsCall(parsed)) {
       gateToolsCall(line, parsed);
+    } else if (own(parsed, "method") && closedAt(parsed["id"]) !== undefined) {
+      // B-525 L8: a request reusing an id the gate closed as unusable. Its
+      // answer could not be told from the closed call's late answer. A client
+      // response (no method) to a downstream request is not affected.
+      const replyId = replyIdOf(line, parsed);
+      deps.clientOut.write(
+        encodeMessage(
+          errorResponse(INVALID_REQUEST, "Invalid Request: this id was closed by the gate and is not yet reusable", replyId),
+        ),
+      );
+      deps.log(
+        `[proxy] REFUSE client request with the id ${logId(parsed["id"] as string | number)} of a call the gate closed ` +
+          `as unusable: not forwarded; ${INVALID_REQUEST} sent with id ${logId(replyId)}; no receipt`,
+      );
     } else {
       downstream.stdin.write(line + "\n");
     }
@@ -567,6 +654,18 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
         );
         return;
       }
+      // B-525 L8: the id of a call the gate closed as unusable, whose late
+      // answer could otherwise be taken for this call's.
+      if (closedAt(id) !== undefined) {
+        refuseToolsCall(
+          msg,
+          INVALID_REQUEST,
+          "Invalid Request: a tools/call with this id was closed by the gate and the id is not yet reusable",
+          replyId,
+          `has the id ${logId(id)} of a call the gate closed as unusable`,
+        );
+        return;
+      }
       const params = msg["params"];
       if (!isPlainObject(params) || typeof params["name"] !== "string" || params["name"] === "") {
         refuseToolsCall(
@@ -633,7 +732,29 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
         );
         return;
       }
-      handleToolsCall(msg as unknown as JsonRpcRequest);
+      // B-525 payment_hash: an own member named exactly "x402/payment" in a
+      // plain-object _meta, whatever its value (null included). Computed here
+      // from the value that passed the whole-line checks above, so a payment
+      // the gate could not hash never reaches the downstream. Case variants
+      // and "__proto__" inside _meta are not checked (an honest limit).
+      let payment: { hash: string; jcs: string } | undefined;
+      const meta = params["_meta"];
+      if (isPlainObject(meta) && own(meta, "x402/payment")) {
+        try {
+          const text = jcs(meta["x402/payment"]);
+          payment = { hash: "sha256:" + sha256Hex(Buffer.from(text, "utf8")), jcs: text };
+        } catch (e) {
+          refuseToolsCall(
+            msg,
+            INVALID_REQUEST,
+            "Invalid Request: the x402 payment in _meta cannot be canonicalized for its receipt",
+            replyId,
+            `has an x402 payment in _meta that cannot be canonicalized for its receipt (${(e as Error).message})`,
+          );
+          return;
+        }
+      }
+      handleToolsCall(msg as unknown as JsonRpcRequest, payment);
       return;
     }
     const kind = Array.isArray(id)
@@ -795,7 +916,7 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
     deps.log(`[proxy] REFUSE client line ${what}: not forwarded; ${code} sent`);
   }
 
-  function handleToolsCall(req: JsonRpcRequest): void {
+  function handleToolsCall(req: JsonRpcRequest, payment?: { hash: string; jcs: string }): void {
     const { toolName, toolArgs } = toolOf(req);
     const decision = decide(toolName);
 
@@ -824,11 +945,15 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
         toolArgs,
         server: deps.serverLabel,
         toolName,
+        ...(payment !== undefined ? { payment } : {}),
       });
     }
     downstream.stdin.write(encodeMessage(req));
+    // payment_hash is logged here too: a forwarded paid call that never gets
+    // an answer has no receipt, and this line is its only record.
     deps.log(
-      `[proxy] ALLOW tool='${toolName}' forwarded id=${String(req.id)}`,
+      `[proxy] ALLOW tool='${toolName}' forwarded id=${String(req.id)}` +
+        (payment !== undefined ? ` payment_hash=${payment.hash}` : ""),
     );
   }
 
@@ -862,7 +987,12 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
     toolName: string;
     toolArgs: unknown;
     toolResult: unknown;
+    // B-525, allowed calls only.
+    payment?: { hash: string; jcs: string };
+    x402Status?: X402Status;
+    downstreamError?: { kind: "jsonrpc_error"; value?: unknown } | { kind: "unusable" };
   }): boolean {
+    const payment = args.payment;
     try {
       appendReceipt({
         chainPath: deps.chainPath,
@@ -875,6 +1005,27 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
         decision: args.decisionForReceipt,
         ...(deps.jwksUri !== undefined ? { jwksUri: deps.jwksUri } : {}),
         ...(deps.now ? { ts: deps.now() } : {}),
+        ...(payment !== undefined ? { paymentHash: payment.hash } : {}),
+        ...(args.x402Status !== undefined ? { x402Status: args.x402Status } : {}),
+        ...(args.downstreamError !== undefined ? { downstreamError: args.downstreamError } : {}),
+        // The preimage line goes to the sidecar before the receipt is
+        // appended; if it cannot be written, no receipt is (fail-closed).
+        ...(payment !== undefined
+          ? {
+              beforeAppend: (w: { seq: number; entryHash: string }) =>
+                appendSidecarLine(
+                  deps.chainPath,
+                  {
+                    seq: w.seq,
+                    entryHash: w.entryHash,
+                    sessionId: deps.sessionId,
+                    paymentHash: payment.hash,
+                    paymentJcs: payment.jcs,
+                  },
+                  deps.log,
+                ),
+            }
+          : {}),
       });
       receiptCount += 1;
       // Its own try: a checkpoint failure must never turn into the receipt-
@@ -894,7 +1045,9 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
       deps.log(
         `[proxy] receipt write FAILED: ${err.message} ` +
           `(code=${err.code ?? "?"} syscall=${err.syscall ?? "?"} ` +
-          `path=${err.path ?? deps.chainPath} chainPath=${deps.chainPath})`,
+          `path=${err.path ?? deps.chainPath} chainPath=${deps.chainPath}` +
+          (payment !== undefined ? ` sidecar=${sidecarPath(deps.chainPath)} payment_hash=${payment.hash}` : "") +
+          ")",
       );
       return false;
     }
@@ -939,8 +1092,40 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
             | undefined)
         : undefined;
 
-    if (id !== undefined && id !== null && pendingAllows.has(id)) {
+    // B-525: the member tests below are on own members of the lenient parse.
+    const obj = isPlainObject(parsed) ? parsed : null;
+    const hasMethod = obj !== null && own(obj, "method");
+    const hasResult = obj !== null && own(obj, "result");
+    const hasError = obj !== null && own(obj, "error");
+
+    if (obj !== null && id !== undefined && id !== null && pendingAllows.has(id)) {
+      // L3: a downstream-to-client request (sampling, say) while the call is
+      // pending. Relayed; the call stays pending for its real answer.
+      if (hasMethod && !hasResult && !hasError) {
+        deps.clientOut.write(line + "\n");
+        return;
+      }
       const pending = pendingAllows.get(id)!;
+      const isAnswer = !hasMethod && hasResult !== hasError && (!hasError || isPlainObject(obj["error"]));
+      if (!isAnswer) {
+        closeUnusable(id, pending, { hasMethod, hasResult, hasError });
+        return;
+      }
+      // L4, the answer. The evidence is derived in one guarded call BEFORE
+      // the pending entry is deleted, so no throw can leave a forwarded call
+      // deleted with no receipt.
+      const kind = hasResult ? "result" : "error";
+      let evidence: AnswerEvidence;
+      try {
+        evidence = deriveAnswerEvidence(line, kind, pending.payment !== undefined);
+      } catch (e) {
+        evidence = kind === "error" ? { downstreamError: { kind: "jsonrpc_error" } } : {};
+        deps.log(
+          `[proxy] answer evidence for id=${logId(id)} could not be derived (${(e as Error).message}): ` +
+            `no x402_status${kind === "error" ? ", no error_hash" : ""}`,
+        );
+      }
+      if (evidence.note !== undefined) deps.log(`[proxy] answer for id=${logId(id)}: ${evidence.note}`);
       pendingAllows.delete(id);
       // Pass the parsed `result` field — the MCP tool result object — to
       // the receipt builder. The recorder's resultHash applies JCS to it,
@@ -948,28 +1133,106 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
       // identical bytes. Hashing the raw JSON-RPC envelope line would
       // re-introduce the same canonicalization bug class as args_hash
       // had (key order / whitespace dependence breaking recomputability).
-      const toolResult = (parsed as Record<string, unknown>)["result"];
+      // result_hash stays over this lenient parse (a recorded gap).
       const ok = writeReceiptSafely({
         decisionForReceipt: { kind: "allow" },
         server: pending.server,
         toolName: pending.toolName,
         toolArgs: pending.toolArgs,
-        toolResult,
+        toolResult: kind === "result" ? obj["result"] : undefined,
+        ...(pending.payment !== undefined ? { payment: pending.payment } : {}),
+        ...(evidence.x402Status !== undefined ? { x402Status: evidence.x402Status } : {}),
+        ...(kind === "error"
+          ? { downstreamError: evidence.downstreamError ?? { kind: "jsonrpc_error" as const } }
+          : {}),
       });
       if (!ok) {
-        // Fail-closed: receipt couldn't be written for an action that
-        // already ran downstream. We cannot "un-run" the action; surface
-        // the integrity failure to the client as a deny-style isError so
-        // the agent sees the call as failed at the gate, AND log loudly.
-        const errResp = denyToolResult(
-          id,
-          "gate receipt could not be written; result withheld (fail-closed)",
+        // Fail-closed: the receipt could not be written for a call that was
+        // forwarded and may have run and been paid for. We cannot "un-run"
+        // it, and "[gate denied]" would invite a retry that pays again, so
+        // the client gets the withheld answer.
+        deps.clientOut.write(encodeMessage(withheldToolResult(id, "gate receipt could not be written")));
+        return;
+      }
+      deps.clientOut.write(line + "\n");
+      return;
+    }
+
+    // L8: a line under an id the gate closed as unusable. Only a downstream
+    // request (method, and neither result nor error) is relayed; anything
+    // else could be read by the client as the closed call's answer.
+    if (obj !== null && id !== undefined && id !== null) {
+      const t = closedAt(id);
+      if (t !== undefined) {
+        if (hasMethod && !hasResult && !hasError) {
+          deps.clientOut.write(line + "\n");
+          return;
+        }
+        deps.log(
+          `[proxy] DROP downstream line with id=${logId(id)} (${lineShape(hasMethod, hasResult, hasError, obj)}): ` +
+            `the gate closed this call as unusable ${Math.round(clockMs() - t)} ms ago; not relayed, no receipt`,
         );
-        deps.clientOut.write(encodeMessage(errResp));
         return;
       }
     }
     deps.clientOut.write(line + "\n");
+  }
+
+  // The shape of a downstream line, for stderr.
+  function lineShape(
+    hasMethod: boolean,
+    hasResult: boolean,
+    hasError: boolean,
+    obj: Record<string, unknown>,
+  ): string {
+    if (hasMethod && hasResult) return "method with result";
+    if (hasMethod && hasError) return "method with error";
+    if (hasMethod) return "method, neither result nor error";
+    if (hasResult && hasError) return "both result and error";
+    if (!hasResult && !hasError) return "neither result nor error";
+    if (hasError && !isPlainObject(obj["error"])) return "an error that is not an object";
+    return hasResult ? "result" : "error";
+  }
+
+  // L5: a line under a pending id that is not a JSON-RPC response the gate
+  // can accept. The call was forwarded and may have run and been paid for:
+  // its ALLOW receipt is written "errored" (with payment_hash and its
+  // sidecar line when paid), the line is not relayed, the client gets the
+  // withheld answer, and the id enters the closed-id set (L8).
+  function closeUnusable(
+    id: string | number,
+    pending: PendingAllow,
+    shape: { hasMethod: boolean; hasResult: boolean; hasError: boolean },
+  ): void {
+    pendingAllows.delete(id);
+    const written = writeReceiptSafely({
+      decisionForReceipt: { kind: "allow" },
+      server: pending.server,
+      toolName: pending.toolName,
+      toolArgs: pending.toolArgs,
+      toolResult: undefined,
+      ...(pending.payment !== undefined ? { payment: pending.payment } : {}),
+      downstreamError: { kind: "unusable" },
+    });
+    closeId(id);
+    const reason = written
+      ? "the server's answer was not a JSON-RPC response"
+      : "the server's answer was not a JSON-RPC response and the gate receipt could not be written";
+    deps.clientOut.write(encodeMessage(withheldToolResult(id, reason)));
+    deps.log(
+      `[proxy] CLOSE id=${logId(id)} tool=${quote(pending.toolName)}: the downstream answered with a line that is ` +
+        `not a JSON-RPC response (${shapeText(shape)}); not relayed; withheld answer sent; ` +
+        `ALLOW receipt (outcome errored) ${written ? "written" : "NOT written"}` +
+        (pending.payment !== undefined ? ` payment_hash=${pending.payment.hash}` : ""),
+    );
+  }
+
+  function shapeText(s: { hasMethod: boolean; hasResult: boolean; hasError: boolean }): string {
+    if (s.hasMethod && s.hasResult) return "method with result";
+    if (s.hasMethod && s.hasError) return "method with error";
+    if (s.hasResult && s.hasError) return "both result and error";
+    if (!s.hasResult && !s.hasError) return "neither result nor error";
+    return "an error that is not an object";
   }
 
   deps.clientIn.on("data", onClientChunk);

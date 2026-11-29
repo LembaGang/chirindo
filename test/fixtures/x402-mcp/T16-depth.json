@@ -1,0 +1,27 @@
+{
+  "name": "T16-depth",
+  "row": "T16",
+  "description": "error nesting past MAX_VALUE_DEPTH (128), no PaymentRequired, unpaid",
+  "paid": false,
+  "client": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "method": "tools/call",
+    "params": {
+      "name": "get_weather",
+      "arguments": {
+        "city": "Harare"
+      }
+    }
+  },
+  "downstream": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32603,\"message\":\"deep\",\"data\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}",
+  "expect": {
+    "x402_status": null,
+    "outcome": "errored",
+    "payment_hash": null,
+    "payment_jcs": null,
+    "result_hash": null,
+    "error_hash": null
+  },
+  "kind": "error"
+}

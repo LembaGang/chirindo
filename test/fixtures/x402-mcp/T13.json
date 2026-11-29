@@ -1,0 +1,27 @@
+{
+  "name": "T13",
+  "row": "T13",
+  "description": "JSON-RPC error -32601 with no PaymentRequired, unpaid",
+  "paid": false,
+  "client": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "method": "tools/call",
+    "params": {
+      "name": "get_weather",
+      "arguments": {
+        "city": "Harare"
+      }
+    }
+  },
+  "downstream": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}",
+  "expect": {
+    "x402_status": null,
+    "outcome": "errored",
+    "payment_hash": null,
+    "payment_jcs": null,
+    "result_hash": null,
+    "error_hash": "sha256:5502437e9f778d4ba287b5d4e61fbc1327c16b3123080bd980c53f1b37487840"
+  },
+  "kind": "error"
+}

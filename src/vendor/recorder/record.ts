@@ -45,6 +45,10 @@ export type EventType =
 //   blocked    — a gate/policy stopped the action BEFORE dispatch.
 //   denied     — a human or policy refused the action BEFORE dispatch.
 //   errored    — the action ran and threw; final state unknown.
+//                Chirindo fork (B-525): on an mcp_call receipt written by the
+//                stdio proxy (src/proxy.ts) "errored" means the downstream
+//                answered with a JSON-RPC error, or with an answer the gate
+//                could not accept; the gate does not know whether the tool ran.
 //   timed_out  — the action exceeded its time budget.
 //
 // In observe-only mode, failed/blocked/denied attempts MUST still be
@@ -121,6 +125,22 @@ export interface ToolCallEvent {
   decision_source?: DecisionSource;
 }
 
+// Chirindo fork (B-525). This vendored file departs from the event schema of
+// draft-msebenzi-evidence-action-00 in types and comments only: McpCallEvent
+// gains three OPTIONAL members, payment_hash, x402_status and error_hash, and
+// the file gains the X402Status type. An absent member is not a member, so a
+// receipt without them has the bytes it had before B-525. On a proxy receipt
+// outcome "errored" has the proxy meaning given in the Outcome comment above.
+// See docs/spec/proxy-payment-evidence.md and the CHANGELOG.
+//
+// What the downstream's answer reported about an x402 payment, never what
+// happened to money (docs/spec/proxy-payment-evidence.md section 6).
+export type X402Status =
+  | "payment_required"
+  | "settle_reported_success"
+  | "settle_reported_failure"
+  | "indeterminate";
+
 export interface McpCallEvent {
   type: "mcp_call";
   outcome: Outcome;
@@ -130,6 +150,14 @@ export interface McpCallEvent {
   result_hash?: string;
   decision?: Decision;
   decision_source?: DecisionSource;
+  // "sha256:" + hex(SHA-256(JCS(value of params._meta["x402/payment"]))), on
+  // allowed proxy receipts whose request carried that member (B-525).
+  payment_hash?: string;
+  // The gate's reading of the downstream's answer (B-525).
+  x402_status?: X402Status;
+  // "sha256:" + hex(SHA-256(JCS(error member))) of a JSON-RPC error answer,
+  // where the strict rules allow; never an output commitment (B-525).
+  error_hash?: string;
 }
 
 export type RecordEvent =

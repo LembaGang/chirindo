@@ -331,5 +331,160 @@
       "expected_reason": "duplicate_member",
       "note": "No canonical form exists; parsers disagree (first-wins / last-wins / error). Strict ingest MUST reject duplicate member names at ANY depth before hashing."
     }
-  ]
+  ],
+  "b525_proxy_receipts": {
+    "_note": "SIGNATURES BELOW ARE AUTHENTIC. They are Ed25519 signatures by the key whose public JWK is signing_jwk_public, derived from the PUBLIC TEST SEED 32 bytes of 0x07 (Buffer.alloc(32, 7)). Anyone can derive the private key from that seed, so this key MUST NEVER sign a real chain. Two allowed stdio-proxy receipts in one chain (session b525-vector): seq 0 a JSON-RPC error answer (outcome errored, error_hash), seq 1 a paid call whose answer reported settlement success (payment_hash, x402_status settle_reported_success, result_hash). agent is pinned to version 0.0.0. The payment value is synthetic (a fake signature) and is not submittable. jcs[i] is the RFC 8785 canonical text of records[i] without sig; entry_hashes[i] = sha256(jcs[i]); records[0].prev_hash = genesis_prev_hash; records[1].prev_hash = entry_hashes[0]. These receipts are buyer-side and single-party: the seller signs nothing in them.",
+    "signing_jwk_public": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "x": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"
+    },
+    "kid": "--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck",
+    "session_id": "b525-vector",
+    "genesis_prev_hash": "sha256:053f3e9dd88b12d64e4de26fe051d85227f810038b8bc14825b8a83a68648baa",
+    "inputs": [
+      {
+        "row": "T13",
+        "ts": "2026-11-29T12:00:00.000Z",
+        "server": "x402-weather",
+        "tool_name": "get_weather",
+        "arguments": {
+          "city": "Harare"
+        },
+        "error": {
+          "code": -32601,
+          "message": "Method not found"
+        }
+      },
+      {
+        "row": "T3",
+        "ts": "2026-11-29T12:00:01.000Z",
+        "server": "x402-weather",
+        "tool_name": "get_weather",
+        "arguments": {
+          "city": "Harare"
+        },
+        "payment": {
+          "x402Version": 2,
+          "accepted": {
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "amount": "10000",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "payTo": "0x1111111111111111111111111111111111111111",
+            "maxTimeoutSeconds": 60,
+            "extra": {
+              "name": "USDC",
+              "version": "2"
+            }
+          },
+          "payload": {
+            "signature": "0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+            "authorization": {
+              "from": "0x2222222222222222222222222222222222222222",
+              "to": "0x1111111111111111111111111111111111111111",
+              "value": "10000",
+              "validAfter": "0",
+              "validBefore": "1767225600",
+              "nonce": "0x0000000000000000000000000000000000000000000000000000000000000001"
+            }
+          }
+        },
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Sunny, 31C"
+            }
+          ],
+          "isError": false,
+          "_meta": {
+            "x402/payment-response": {
+              "success": true,
+              "network": "eip155:84532",
+              "payer": "0x2222222222222222222222222222222222222222",
+              "transaction": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+            }
+          }
+        },
+        "x402_status": "settle_reported_success"
+      }
+    ],
+    "records": [
+      {
+        "v": "evidence.action/1",
+        "seq": 0,
+        "session_id": "b525-vector",
+        "ts": "2026-11-29T12:00:00.000Z",
+        "agent": {
+          "vendor": "chirindo",
+          "version": "0.0.0"
+        },
+        "event": {
+          "type": "mcp_call",
+          "outcome": "errored",
+          "server": "x402-weather",
+          "tool_name": "get_weather",
+          "args_hash": "sha256:86934e41264ca594889573206f3d1f74b50e6e10c5b96dd54223e2d921faac03",
+          "decision": "allow",
+          "decision_source": "config",
+          "error_hash": "sha256:5502437e9f778d4ba287b5d4e61fbc1327c16b3123080bd980c53f1b37487840"
+        },
+        "request_commitment": "sha256:088f46c88d04b1f59527feba874bd35e1c5d27051a639f08a1c5124efcd87f75",
+        "gate": {
+          "request_commitment": "sha256:088f46c88d04b1f59527feba874bd35e1c5d27051a639f08a1c5124efcd87f75",
+          "gate_receipt": "sha256:78dc94514e827c014bdceb6614587f9ba1cd62a9af735d9bb49ba23ca2709fda",
+          "gate_family": "permit",
+          "result": "act"
+        },
+        "key_thumbprint": "--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck",
+        "iss": "urn:chirindo:key:--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck",
+        "prev_hash": "sha256:053f3e9dd88b12d64e4de26fe051d85227f810038b8bc14825b8a83a68648baa",
+        "kid": "--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck",
+        "sig": "lu5nuI-9uVLoYMnmOXI5G2eOH2e4WPer9pE4FUIb0sWtQt2l-uJ7_eK61-NWyZcDNu0GLgBtsa0btIvpZ2W7BA"
+      },
+      {
+        "v": "evidence.action/1",
+        "seq": 1,
+        "session_id": "b525-vector",
+        "ts": "2026-11-29T12:00:01.000Z",
+        "agent": {
+          "vendor": "chirindo",
+          "version": "0.0.0"
+        },
+        "event": {
+          "type": "mcp_call",
+          "outcome": "executed",
+          "server": "x402-weather",
+          "tool_name": "get_weather",
+          "args_hash": "sha256:86934e41264ca594889573206f3d1f74b50e6e10c5b96dd54223e2d921faac03",
+          "decision": "allow",
+          "decision_source": "config",
+          "result_hash": "sha256:8da58c5b2277894f2bf6ce2be88e16c48f5d70e959c40bcdb8573c91af6937a7",
+          "payment_hash": "sha256:14c6921b1231615f1b34895a9264681a69aeb7a417f1cd90161e8e7504db9c30",
+          "x402_status": "settle_reported_success"
+        },
+        "request_commitment": "sha256:088f46c88d04b1f59527feba874bd35e1c5d27051a639f08a1c5124efcd87f75",
+        "gate": {
+          "request_commitment": "sha256:088f46c88d04b1f59527feba874bd35e1c5d27051a639f08a1c5124efcd87f75",
+          "gate_receipt": "sha256:f20fe7a10f50306ceb0f80e56af1c4d3a93b549d6ba269b4542ba58d0e46aca8",
+          "gate_family": "permit",
+          "result": "act"
+        },
+        "key_thumbprint": "--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck",
+        "iss": "urn:chirindo:key:--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck",
+        "prev_hash": "sha256:d0d8c2f50e0a3d1e5153f1c8b773268bec495026cc69a0f09d88e3585e465872",
+        "kid": "--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck",
+        "sig": "w4FWRy54845ea5A4i4_zlcrhd6jjMJZBTqEmtBdRXmUJN6SWAQJdfQ-mc-m7eUzTRcwem3N7sqMWMkRrsRAHCQ"
+      }
+    ],
+    "jcs": [
+      "{\"agent\":{\"vendor\":\"chirindo\",\"version\":\"0.0.0\"},\"event\":{\"args_hash\":\"sha256:86934e41264ca594889573206f3d1f74b50e6e10c5b96dd54223e2d921faac03\",\"decision\":\"allow\",\"decision_source\":\"config\",\"error_hash\":\"sha256:5502437e9f778d4ba287b5d4e61fbc1327c16b3123080bd980c53f1b37487840\",\"outcome\":\"errored\",\"server\":\"x402-weather\",\"tool_name\":\"get_weather\",\"type\":\"mcp_call\"},\"gate\":{\"gate_family\":\"permit\",\"gate_receipt\":\"sha256:78dc94514e827c014bdceb6614587f9ba1cd62a9af735d9bb49ba23ca2709fda\",\"request_commitment\":\"sha256:088f46c88d04b1f59527feba874bd35e1c5d27051a639f08a1c5124efcd87f75\",\"result\":\"act\"},\"iss\":\"urn:chirindo:key:--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck\",\"key_thumbprint\":\"--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck\",\"kid\":\"--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck\",\"prev_hash\":\"sha256:053f3e9dd88b12d64e4de26fe051d85227f810038b8bc14825b8a83a68648baa\",\"request_commitment\":\"sha256:088f46c88d04b1f59527feba874bd35e1c5d27051a639f08a1c5124efcd87f75\",\"seq\":0,\"session_id\":\"b525-vector\",\"ts\":\"2026-11-29T12:00:00.000Z\",\"v\":\"evidence.action/1\"}",
+      "{\"agent\":{\"vendor\":\"chirindo\",\"version\":\"0.0.0\"},\"event\":{\"args_hash\":\"sha256:86934e41264ca594889573206f3d1f74b50e6e10c5b96dd54223e2d921faac03\",\"decision\":\"allow\",\"decision_source\":\"config\",\"outcome\":\"executed\",\"payment_hash\":\"sha256:14c6921b1231615f1b34895a9264681a69aeb7a417f1cd90161e8e7504db9c30\",\"result_hash\":\"sha256:8da58c5b2277894f2bf6ce2be88e16c48f5d70e959c40bcdb8573c91af6937a7\",\"server\":\"x402-weather\",\"tool_name\":\"get_weather\",\"type\":\"mcp_call\",\"x402_status\":\"settle_reported_success\"},\"gate\":{\"gate_family\":\"permit\",\"gate_receipt\":\"sha256:f20fe7a10f50306ceb0f80e56af1c4d3a93b549d6ba269b4542ba58d0e46aca8\",\"request_commitment\":\"sha256:088f46c88d04b1f59527feba874bd35e1c5d27051a639f08a1c5124efcd87f75\",\"result\":\"act\"},\"iss\":\"urn:chirindo:key:--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck\",\"key_thumbprint\":\"--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck\",\"kid\":\"--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck\",\"prev_hash\":\"sha256:d0d8c2f50e0a3d1e5153f1c8b773268bec495026cc69a0f09d88e3585e465872\",\"request_commitment\":\"sha256:088f46c88d04b1f59527feba874bd35e1c5d27051a639f08a1c5124efcd87f75\",\"seq\":1,\"session_id\":\"b525-vector\",\"ts\":\"2026-11-29T12:00:01.000Z\",\"v\":\"evidence.action/1\"}"
+    ],
+    "entry_hashes": [
+      "sha256:d0d8c2f50e0a3d1e5153f1c8b773268bec495026cc69a0f09d88e3585e465872",
+      "sha256:46c44abf59f2f471f64934943fa4369691050795ada574f01ccebff5f696ac17"
+    ]
+  }
 }

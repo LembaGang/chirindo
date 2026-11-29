@@ -12,7 +12,7 @@
 
 import { canonify } from "@truestamp/canonify";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,9 +29,14 @@ const { strictJsonParse, StrictJsonParseError } = await import(
   "file:///" + resolve(REPO, "dist", "vendor", "recorder", "strict-json.js").replace(/\\/g, "/")
 );
 
-const fixture = JSON.parse(
-  readFileSync(resolve(REPO, "conformance", "vectors-v1.json"), "utf8"),
-);
+// Input path: conformance/vectors-v1.json by default; an optional argument
+// (relative to conformance/) checks a candidate instead, for the
+// candidate->promote cycle (B-525 D18).
+const FIXTURE_PATH = process.argv[2]
+  ? resolve(REPO, "conformance", process.argv[2])
+  : resolve(REPO, "conformance", "vectors-v1.json");
+console.log(`fixture: ${FIXTURE_PATH}`);
+const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8"));
 
 function sha256Hex(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -336,7 +341,67 @@ for (const r of rejectRows) {
   );
 }
 
+// --- B-525: the two authentic proxy receipts (b525_proxy_receipts) ---
+// For each record: JCS of contentOf(record) by @truestamp/canonify AND by
+// chirindo's jcs equals the frozen text; entry_hash recomputes; prev_hash
+// links (seq 0 to genesisPrevHash("b525-vector")); request_commitment
+// recomputes with canonify; the signature verifies with node:crypto against
+// the section's JWK. Any mismatch exits non-zero.
+let b525AnyFail = false;
+if (fixture.b525_proxy_receipts !== undefined) {
+  const { contentOf } = await import(
+    "file:///" + resolve(REPO, "dist", "vendor", "recorder", "record.js").replace(/\\/g, "/")
+  );
+  const { genesisPrevHash } = await import(
+    "file:///" + resolve(REPO, "dist", "vendor", "recorder", "hash.js").replace(/\\/g, "/")
+  );
+  const sec = fixture.b525_proxy_receipts;
+  console.log();
+  console.log("=".repeat(80));
+  console.log("B-525 proxy receipts (b525_proxy_receipts) — authentic signatures");
+  console.log("=".repeat(80));
+  const key = createPublicKey({ key: { kty: sec.signing_jwk_public.kty, crv: sec.signing_jwk_public.crv, x: sec.signing_jwk_public.x }, format: "jwk" });
+  const genesis = genesisPrevHash("b525-vector");
+  const problems = [];
+  if (sec.genesis_prev_hash !== genesis) problems.push(`genesis_prev_hash ${sec.genesis_prev_hash} != ${genesis}`);
+  if (!Array.isArray(sec.records) || sec.records.length !== 2) problems.push("records is not a list of two");
+  for (let i = 0; i < (sec.records ?? []).length; i++) {
+    const r = sec.records[i];
+    const bad = [];
+    const content = contentOf(r);
+    const ref = canonify(content);
+    const ours = ourJcs(content);
+    if (ref !== sec.jcs[i]) bad.push("canonify(content) != frozen jcs");
+    if (ours !== sec.jcs[i]) bad.push("chirindo jcs(content) != frozen jcs");
+    const eh = "sha256:" + sha256Hex(toBytes(sec.jcs[i]));
+    if (eh !== sec.entry_hashes[i]) bad.push(`entry_hash ${eh} != ${sec.entry_hashes[i]}`);
+    const expectPrev = i === 0 ? genesis : sec.entry_hashes[i - 1];
+    if (r.prev_hash !== expectPrev) bad.push(`prev_hash ${r.prev_hash} != ${expectPrev}`);
+    if (r.seq !== i) bad.push(`seq ${r.seq} != ${i}`);
+    const desc = { class: "mcp_call", server: r.event.server, tool: r.event.tool_name, args_hash: r.event.args_hash };
+    const rc = "sha256:" + sha256Hex(toBytes(canonify(desc)));
+    if (r.request_commitment !== rc) bad.push(`request_commitment ${r.request_commitment} != ${rc}`);
+    if (r.gate?.request_commitment !== rc) bad.push("gate.request_commitment != recomputed request_commitment");
+    // Over the canonical bytes recomputed from the record, not the frozen text.
+    const sigOk = cryptoVerify(null, toBytes(ref), key, Buffer.from(r.sig, "base64url"));
+    if (!sigOk) bad.push("signature does not verify against signing_jwk_public");
+    if (bad.length === 0) {
+      console.log(`PASS b525_proxy_receipts[${i}] seq=${r.seq} outcome=${r.event.outcome} entry_hash=${eh} (jcs x2, entry_hash, prev_hash, request_commitment, Ed25519 sig)`);
+    } else {
+      for (const b of bad) problems.push(`records[${i}]: ${b}`);
+    }
+  }
+  if (problems.length > 0) {
+    b525AnyFail = true;
+    for (const p of problems) console.log(`FAIL ${p}`);
+  }
+}
+
 console.log();
+if (b525AnyFail) {
+  console.error("!! b525_proxy_receipts FAILED A CHECK — STOP AND REPORT");
+  process.exit(2);
+}
 if (anyMismatch) {
   console.error("!! MISMATCH DETECTED — STOP AND REPORT");
   process.exit(2);

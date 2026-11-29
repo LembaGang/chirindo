@@ -516,6 +516,12 @@ one — and would require its own field and its own vector. This spec deliberate
 fixes delivered-output := the `{content, isError}` result envelope so the two
 implementations cannot drift on what was hashed.
 
+**`error_hash` is not the delivered-output commitment (B-525).** A proxy receipt
+for an allowed call the downstream answered with a JSON-RPC error carries
+`event.error_hash`, JCS + SHA-256 over the `error` member, and no `result_hash`.
+`error_hash` commits to the error the gate saw; it is not a delivered output and
+nothing in this spec reads it (docs/spec/proxy-payment-evidence.md).
+
 ---
 
 ## 5. Verifier semantics — three machine-readable outcomes
@@ -538,6 +544,9 @@ all (the chain fails earlier with `TAMPERED`/`INVALID`).
   as a delivery. It is the machine-checkable form of "settled, delivery unproven."
 - Outcome 3 is the status quo: absent field ⇒ the delivery logic is never entered;
   the receipt is a normal `evidence.action/1` record.
+- `event.error_hash` (B-525) never stands in for `event.result_hash`: a record with
+  `x402_payment_ref` and `error_hash` but no `result_hash` is outcome 2, and the
+  verifier reads only `result_hash` for the output column.
 
 ### 5.1 Verdict placement — dedicated surface, NOT `INVALID`
 
@@ -660,6 +669,15 @@ infrastructure.
    counter-sign the received-output hash (a second party in the preimage). That is
    an **open item**, not a shipped property of this spec. Until it exists, "proven"
    means "operator-committed and recomputable," never "agent-verified-received."
+
+   **Proxy chains are buyer-signed and single-party (B-525).** On a chain written by
+   Chirindo's stdio proxy in an x402 MCP call, the signing gate runs on the buyer's
+   (client's) host and the downstream is the seller; the seller signs nothing in the
+   receipt. Such a receipt is a **buyer-side commitment**: it is single-party and does
+   not meet item 3. "Delivery commitment proven" on a proxy chain would mean the
+   buyer's gate committed to a payment reference and to a hash of what came back to
+   it, not that the seller attested delivery. Proxy receipts carry no
+   `x402_payment_ref` in B-525, so the verifier reports delivery "none" for them.
 
 4. **What the value actually is today.** The commitment either exists and
    recomputes, or it does not — and crucially, its **absence after settlement is

@@ -450,6 +450,141 @@ for (let i = 0; i < derivedEntryHashes.length; i++) {
 console.log(`  checkpoint head_hash = ${fixture.receipt_chain.checkpoint_example.head_hash}`);
 console.log(`  N1.receipt.prev_hash = ${n1 ? n1.receipt.prev_hash : "(N1 not present)"}`);
 
+// --- B-525: two AUTHENTIC proxy receipts (b525_proxy_receipts) ---
+//
+// Built from dist primitives only, reproducing src/receipt.ts appendReceipt
+// step for step (event, request_commitment, partial content with gate_receipt
+// "self", provisional entry hash, final content, signature), with `agent`
+// pinned to { vendor: "chirindo", version: "0.0.0" } so the bytes do not move
+// with the package version. Ed25519 is deterministic (RFC 8032), so a bare
+// `node build-fixture.mjs` reproduces this section byte for byte. Appended
+// LAST, so every other top-level member keeps its serialized bytes.
+{
+  const imp = (f) => import(fileUrl(resolve(DIST, f)));
+  const { ed25519PrivateKeyFromSeed, publicKeyFromPrivate, publicKeyBase64Url } = await imp("key.js");
+  const { makeKid, rfc7638Thumbprint, defaultIssuer } = await imp("identity.js");
+  const { argsHash, resultHash, sha256Hex, entryHashOfCanonical, genesisPrevHash } = await imp("hash.js");
+  const { jcs, jcsBytes } = await imp("canonicalize.js");
+  const { requestCommitment } = await imp("request.js");
+  const { signEd25519 } = await imp("sign.js");
+  const { RECORD_VERSION, contentOf } = await imp("record.js");
+
+  const priv = ed25519PrivateKeyFromSeed(Buffer.alloc(32, 7));
+  const pub = publicKeyFromPrivate(priv);
+  const kid = makeKid(pub);
+  const thumb = rfc7638Thumbprint(pub);
+  const iss = defaultIssuer(thumb, undefined);
+  const SESSION = "b525-vector";
+  const AGENT = { vendor: "chirindo", version: "0.0.0" };
+  const SERVER = "x402-weather";
+  const TOOL = "get_weather";
+  const ARGS = { city: "Harare" };
+  const NETWORK = "eip155:84532";
+  const PAY_TO = "0x" + "11".repeat(20);
+  const PAYER = "0x" + "22".repeat(20);
+  const payment = {
+    x402Version: 2,
+    accepted: { scheme: "exact", network: NETWORK, amount: "10000", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", payTo: PAY_TO, maxTimeoutSeconds: 60, extra: { name: "USDC", version: "2" } },
+    payload: {
+      signature: "0x" + "ab".repeat(65),
+      authorization: { from: PAYER, to: PAY_TO, value: "10000", validAfter: "0", validBefore: "1767225600", nonce: "0x" + "00".repeat(31) + "01" },
+    },
+  };
+  const inputs = [
+    {
+      row: "T13",
+      ts: "2026-11-29T12:00:00.000Z",
+      server: SERVER,
+      tool_name: TOOL,
+      arguments: ARGS,
+      error: { code: -32601, message: "Method not found" },
+    },
+    {
+      row: "T3",
+      ts: "2026-11-29T12:00:01.000Z",
+      server: SERVER,
+      tool_name: TOOL,
+      arguments: ARGS,
+      payment,
+      result: {
+        content: [{ type: "text", text: "Sunny, 31C" }],
+        isError: false,
+        _meta: { "x402/payment-response": { success: true, network: NETWORK, payer: PAYER, transaction: "0x" + "cd".repeat(32) } },
+      },
+      x402_status: "settle_reported_success",
+    },
+  ];
+  const records = [];
+  const canonical = [];
+  const entryHashes = [];
+  let prev = genesisPrevHash(SESSION);
+  for (let seq = 0; seq < inputs.length; seq++) {
+    const inp = inputs[seq];
+    const event = {
+      type: "mcp_call",
+      outcome: inp.error !== undefined ? "errored" : "executed",
+      server: inp.server,
+      tool_name: inp.tool_name,
+      args_hash: argsHash(inp.arguments),
+      decision: "allow",
+      decision_source: "config",
+    };
+    if (inp.result !== undefined) event.result_hash = resultHash(inp.result);
+    if (inp.payment !== undefined) event.payment_hash = "sha256:" + sha256Hex(Buffer.from(jcs(inp.payment), "utf8"));
+    if (inp.x402_status !== undefined) event.x402_status = inp.x402_status;
+    if (inp.error !== undefined) event.error_hash = "sha256:" + sha256Hex(jcsBytes(inp.error));
+    const commitment = requestCommitment(event);
+    const partial = {
+      v: RECORD_VERSION,
+      seq,
+      session_id: SESSION,
+      ts: inp.ts,
+      agent: AGENT,
+      event,
+      request_commitment: commitment,
+      gate: { request_commitment: commitment, gate_receipt: "self", gate_family: "permit", result: "act" },
+      key_thumbprint: thumb,
+      iss,
+      prev_hash: prev,
+      kid,
+    };
+    const provisional = entryHashOfCanonical(jcsBytes(partial));
+    const content = { ...partial, gate: { ...partial.gate, gate_receipt: provisional } };
+    const canon = jcsBytes(content);
+    const record = { ...content, sig: signEd25519(priv, canon) };
+    // Self-check: contentOf strips only sig.
+    if (!jcsBytes(contentOf(record)).equals(canon)) throw new Error("b525: contentOf(record) != content");
+    const eh = entryHashOfCanonical(canon);
+    records.push(record);
+    canonical.push(canon.toString("utf8"));
+    entryHashes.push(eh);
+    prev = eh;
+  }
+  fixture.b525_proxy_receipts = {
+    _note:
+      "SIGNATURES BELOW ARE AUTHENTIC. They are Ed25519 signatures by the key whose public JWK is " +
+      "signing_jwk_public, derived from the PUBLIC TEST SEED 32 bytes of 0x07 (Buffer.alloc(32, 7)). " +
+      "Anyone can derive the private key from that seed, so this key MUST NEVER sign a real chain. " +
+      "Two allowed stdio-proxy receipts in one chain (session b525-vector): seq 0 a JSON-RPC error " +
+      "answer (outcome errored, error_hash), seq 1 a paid call whose answer reported settlement " +
+      "success (payment_hash, x402_status settle_reported_success, result_hash). agent is pinned to " +
+      "version 0.0.0. The payment value is synthetic (a fake signature) and is not submittable. " +
+      "jcs[i] is the RFC 8785 canonical text of records[i] without sig; entry_hashes[i] = sha256(jcs[i]); " +
+      "records[0].prev_hash = genesis_prev_hash; records[1].prev_hash = entry_hashes[0]. " +
+      "These receipts are buyer-side and single-party: the seller signs nothing in them.",
+    signing_jwk_public: { kty: "OKP", crv: "Ed25519", x: publicKeyBase64Url(pub) },
+    kid,
+    session_id: SESSION,
+    genesis_prev_hash: genesisPrevHash(SESSION),
+    inputs,
+    records,
+    jcs: canonical,
+    entry_hashes: entryHashes,
+  };
+  console.log("b525_proxy_receipts (authentic, public test seed 0x07):");
+  for (let i = 0; i < entryHashes.length; i++) console.log(`  [${i}] ${entryHashes[i]}`);
+}
+
 // --- write file: UTF-8, no BOM ---
 const json = JSON.stringify(fixture, null, 2) + "\n";
 writeFileSync(OUT, json, { encoding: "utf8" });

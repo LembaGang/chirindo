@@ -1,0 +1,27 @@
+{
+  "name": "T8",
+  "row": "T8",
+  "description": "settle failure in result._meta, isError true, unpaid",
+  "paid": false,
+  "client": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "method": "tools/call",
+    "params": {
+      "name": "get_weather",
+      "arguments": {
+        "city": "Harare"
+      }
+    }
+  },
+  "downstream": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"aborted after settlement\"}],\"isError\":true,\"_meta\":{\"x402/payment-response\":{\"success\":false,\"network\":\"eip155:84532\",\"payer\":\"0x2222222222222222222222222222222222222222\",\"transaction\":\"\"}}}}",
+  "expect": {
+    "x402_status": "indeterminate",
+    "outcome": "executed",
+    "payment_hash": null,
+    "payment_jcs": null,
+    "result_hash": "sha256:69d09463b97f8c4a691c45a260b7f14c1976da7b3a281e6eac975c8724a18631",
+    "error_hash": null
+  },
+  "kind": "result"
+}

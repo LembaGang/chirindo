@@ -347,3 +347,40 @@ confirmed byte-identical to HEAD afterwards.
    prose and code with no automated drift check between them (D9 standing gap).
    Untouched by this pass.
 
+
+## B-525 proxy receipts — 2026-11-29
+
+`vectors-v1.json` gains one top-level member, `b525_proxy_receipts`, through
+the candidate->promote cycle (`build-fixture.mjs vectors-v1.candidate.json`,
+check, copy over the frozen file). Two receipts in one chain (session
+`b525-vector`): seq 0 a JSON-RPC error answer (outcome `errored`,
+`error_hash`), seq 1 a paid call whose answer reported settlement success
+(`payment_hash`, `x402_status` `settle_reported_success`, `result_hash`).
+
+- **Signatures are AUTHENTIC**, unlike `receipt_chain` (§4): Ed25519 by the key
+  derived from the public test seed of 32 bytes of 0x07, whose public JWK the
+  section names. That key must never sign a real chain.
+- **Every other top-level member is unchanged**: `jcs_canonicalization`,
+  `key_binding`, `receipt_chain`, `negative` and `strict_parse` are deep-equal
+  and byte-equal in serialized form to the a885f850 file, and the promoted file
+  without the new member serializes to the a885f850 bytes exactly.
+- **Bare `node build-fixture.mjs` reproduces the promoted file byte for byte**
+  (agent pinned to version 0.0.0; RFC 8032 signatures are deterministic).
+- **`check-vectors.mjs`** now takes an optional input path (default
+  `vectors-v1.json`) and checks the section: for each record, JCS of the record
+  without `sig` by `@truestamp/canonify` 2.1.0 and by chirindo's `jcs` both
+  equal the frozen text, `entry_hash` recomputes, `prev_hash` links (seq 0 to
+  `genesisPrevHash("b525-vector")`), `request_commitment` recomputes with
+  canonify, and the signature verifies with `node:crypto` against the
+  section's JWK over the recomputed canonical bytes. Exit 0 on the candidate
+  and on the promoted file, with a PASS line for each record. Red case: the
+  same file with records[1].event.x402_status changed exits 2 with three FAIL
+  lines (both JCS checks and the signature).
+- `check-chain.mjs`, `check-thumbprint.mjs` and `ref-self-test.mjs` exit 0.
+- `export-b525-chain.mjs <outdir>` writes the section as `chain.jsonl` plus an
+  `identity.json`; `chirindo verify` reports it VALID with delivery "none"
+  (proxy receipts carry no `x402_payment_ref`).
+
+What this pass does NOT cover: the receipts are synthetic (no live x402 MCP
+capture), stdio only, and buyer-side single-party; nothing here checks a
+seller's signature or an on-chain transaction.

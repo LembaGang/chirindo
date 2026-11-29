@@ -1,0 +1,27 @@
+{
+  "name": "T1",
+  "row": "T1",
+  "description": "result, isError not true, no settle member, unpaid",
+  "paid": false,
+  "client": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "method": "tools/call",
+    "params": {
+      "name": "get_weather",
+      "arguments": {
+        "city": "Harare"
+      }
+    }
+  },
+  "downstream": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Sunny, 31C\"}],\"isError\":false}}",
+  "expect": {
+    "x402_status": null,
+    "outcome": "executed",
+    "payment_hash": null,
+    "payment_jcs": null,
+    "result_hash": "sha256:f8c5ba74717f7c0518059c0f589e8647772da652952d7802a1583d5b5361e849",
+    "error_hash": null
+  },
+  "kind": "result"
+}

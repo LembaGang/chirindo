@@ -29,6 +29,13 @@ gate's **published** key, so a receipt is a recomputable, tamper-evident
 record of what this operator's gate decided — not a neutral third party's
 attestation, and not proof that the underlying action was "safe."
 
+In an x402 paid tool call the gate runs on the buyer's side (the agent's
+host), and the downstream server is the seller. A proxy receipt is
+therefore a **buyer-side commitment** and is **single-party**: the gate
+signs it, and the seller signs nothing in it. It records what the buyer's
+gate sent and what came back; it is not a receipt the seller issued (see
+[docs/spec/proxy-payment-evidence.md](docs/spec/proxy-payment-evidence.md)).
+
 ## Posture: fail-closed (the opposite of the recorder)
 
 The recorder is observe-only: it never blocks the agent, even when its
@@ -235,7 +242,48 @@ Field notes:
   `denied` / `deny` / `halt` and omits `result_hash` — there was no
   downstream response to hash. `args_hash` and `result_hash` are RFC 8785
   JCS + SHA-256 over the argument and result values (recomputable by any
-  verifier, not `JSON.stringify`).
+  verifier, not `JSON.stringify`). `executed` means allowed, forwarded and
+  answered with a JSON-RPC `result`; it does not mean the tool ran (an
+  `isError` result, including an x402 PaymentRequired answer, is still
+  `executed`). `result_hash` commits to what came back, not to its
+  correctness.
+- **`outcome: "errored"`** on a proxy receipt means **the downstream
+  answered with a JSON-RPC error, or with an answer the gate could not
+  accept; the gate does not know whether the tool ran.** An error answer
+  carries **`error_hash`**, JCS + SHA-256 over the `error` member, when the
+  answer line passes the strict parse (no duplicate member, no unsafe
+  integer) and the error holds no non-finite number and does not nest past
+  128 levels; it is never an output commitment and never stands in for
+  `result_hash`. An answer the gate could not accept (a line under the
+  call's id with `method` and `result`, both `result` and `error`, neither,
+  or a non-object `error`) gets `errored` with no `result_hash` and no
+  `error_hash`.
+- **`payment_hash`** (allowed calls only) is `"sha256:"` + hex(SHA-256(JCS
+  of the value of `params._meta["x402/payment"]`)), present when the
+  request carried that member, whatever its value: it commits to what the
+  agent sent, valid payment or not. The value itself goes to a local
+  sidecar, `x402-preimages/<chain file>.x402.ndjson` beside the chain, so a
+  holder can recompute the hash. That sidecar holds still-submittable
+  payment authorizations (an `exact` EVM payment is a signed EIP-3009
+  authorization valid until `validBefore`) and is the operator's to
+  protect; it is never sent to the witness. Deny and refusal receipts never
+  carry `payment_hash`, so its absence does not mean no payment was offered.
+  `_meta` is not checked for case variants, so a payment under another key
+  is not hashed.
+- **`x402_status`** is the gate's reading of what the downstream's answer
+  **reported** about payment, never what happened to money:
+  `payment_required`, `settle_reported_success`, `settle_reported_failure`
+  or `indeterminate`. The seller writes the answer, so the seller chooses
+  the label, and one duplicate member anywhere in the answer line removes
+  it; `settle_reported_success` is the seller's word, and the gate checks
+  no transaction.
+- **`[gate withheld] ...`**, for agent builders: when the gate withholds a
+  result (an answer it could not accept, or a receipt it could not write),
+  the client gets an `isError` result whose text begins `[gate withheld]
+  this call was forwarded to the server and may have run and may have been
+  paid for; do not assume it did not run.` Do not treat it as a refusal and
+  retry blindly: unlike `[gate denied]`, the call **was** forwarded, and a
+  retry of a paid call can pay a second time.
 - **`gate.request_commitment`** MUST equal the top-level
   `request_commitment` (the continuity invariant); **`gate.gate_receipt`**
   is the hash of the receipt computed while `gate_receipt` still held the
@@ -1061,8 +1109,15 @@ Each MCP session writes a chain file:
 ls <ABSOLUTE-PATH-TO-CHIRINDO>/.gate/sessions/
 ```
 
-One JSONL line per `tools/call`. Each line is a signed receipt covering
-the request and its outcome. Inspect one:
+One JSONL line per `tools/call` the gate refused, denied or closed (closed:
+answered by the downstream, or closed by the gate as unusable). A forwarded
+call that never gets an answer (the downstream hangs or exits) has no line;
+its `payment_hash`, if it carried a payment, is only in the gate's stderr
+`ALLOW` line. Each line is a signed receipt covering the request and its
+outcome. A paid call's receipt shows the hash of the payment the agent
+sent (`payment_hash`), what the seller's answer reported (`x402_status`)
+and the hash of that answer; it does not show that money moved, that the
+seller received or accepted the payment, or that the tool ran. Inspect one:
 
 ```
 head -n 1 <ABSOLUTE-PATH-TO-CHIRINDO>/.gate/sessions/<session-id>.jsonl
