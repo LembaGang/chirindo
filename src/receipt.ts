@@ -322,6 +322,9 @@ function guardB525(inputs: ReceiptInputs): void {
   }
   if (status === undefined) return;
   if (!isX402Status(status)) fail(`x402_status outside the four labels: ${String(status)}`);
+  // A label reports what a forwarded call's answer said; a deny receipt is
+  // for a call that was never forwarded, with or without a toolResult.
+  if (!allow) fail("x402_status on a deny receipt");
   if (de?.kind === "jsonrpc_error" && status !== "payment_required") {
     fail(`x402_status ${status} on a JSON-RPC error answer`);
   }

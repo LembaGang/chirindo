@@ -9,7 +9,9 @@ messages.
 
 B-525: the stdio proxy records what an agent sent to pay and what came back.
 These are behaviour fixes to proxy receipts; receipts for calls with none of
-the new inputs keep their bytes. Proxy receipts are buyer-side commitments and
+the new inputs keep their bytes, except the L3 change below (a call whose
+answer follows a downstream request under its id now gets its receipt from
+the real answer, with result_hash). Proxy receipts are buyer-side commitments and
 single-party (the seller signs nothing in them). Full rules:
 docs/spec/proxy-payment-evidence.md.
 

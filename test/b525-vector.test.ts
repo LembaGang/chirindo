@@ -8,15 +8,15 @@
 // "0.0.0" (the pattern of test/purchase-receipts-vector.test.ts) and asserts
 // the mock took effect, so it cannot silently pass against the real version.
 
-import { spawnSync } from "node:child_process";
 import { createPublicKey } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { GATE_AGENT, appendReceipt } from "../src/receipt.js";
 import {
   IDENTITY_FILENAME,
   PRIVATE_KEY_FILENAME,
+  buildIdentityFile,
   contentOf,
   ed25519PrivateKeyFromSeed,
   entryHashOfCanonical,
@@ -101,13 +101,17 @@ describe("13.1: the two B-525 vector records through appendReceipt", () => {
 });
 
 describe("D17 (i): the exported chain verifies in-suite", () => {
-  it("runVerify returns VALID with delivery none for export-b525-chain.mjs output", () => {
+  it("runVerify returns VALID with delivery none for the section exported as export-b525-chain.mjs does", () => {
+    // The same two files conformance/verify-harness/export-b525-chain.mjs
+    // writes, built here in-process from src/ (that script loads dist/, which
+    // no test may depend on: the suite must pass from a checkout with no
+    // dist/). The script itself is run against built verifiers for D17 (ii).
     const out = makeTmpDir("b525-export-");
     dirs.push(out);
-    const r = spawnSync(process.execPath, [join(REPO, "conformance", "verify-harness", "export-b525-chain.mjs"), out], {
-      encoding: "utf8",
-    });
-    expect(r.status, r.stderr).toBe(0);
+    const { kty, crv, x } = sec.signing_jwk_public;
+    const publicKey = createPublicKey({ key: { kty, crv, x }, format: "jwk" });
+    writeFileSync(join(out, "chain.jsonl"), sec.records.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+    writeFileSync(join(out, "identity.json"), JSON.stringify(buildIdentityFile(publicKey), null, 2) + "\n", "utf8");
     const v = runVerify({ chainPath: join(out, "chain.jsonl"), identityPath: join(out, "identity.json") });
     expect(v).toMatchObject({ kind: "valid", count: 2, delivery: "none" });
   });

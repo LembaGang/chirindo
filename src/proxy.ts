@@ -978,9 +978,12 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
 
   // Receipt writing is wrapped so that an IO/signing failure does NOT
   // leak as a thrown error into the proxy loop. Fail-closed semantics
-  // for receipt failures: if we cannot record the decision, we DENY (we
-  // never let an un-receipted ALLOW through). That's handled by the
-  // caller — this helper just logs and returns whether writing succeeded.
+  // for receipt failures, handled by the caller (this helper just logs and
+  // returns whether writing succeeded): we never let an un-receipted result
+  // through. On the allow path the call was already forwarded and may have
+  // run and been paid for, so its result is WITHHELD ("[gate withheld] ...",
+  // withheldToolResult), never answered "[gate denied]". A refusal or policy
+  // deny is never forwarded, so its receipt failure changes no answer.
   function writeReceiptSafely(args: {
     decisionForReceipt: GateDecision;
     server: string;

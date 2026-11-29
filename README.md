@@ -1113,11 +1113,17 @@ One JSONL line per `tools/call` the gate refused, denied or closed (closed:
 answered by the downstream, or closed by the gate as unusable). A forwarded
 call that never gets an answer (the downstream hangs or exits) has no line;
 its `payment_hash`, if it carried a payment, is only in the gate's stderr
-`ALLOW` line. Each line is a signed receipt covering the request and its
-outcome. A paid call's receipt shows the hash of the payment the agent
-sent (`payment_hash`), what the seller's answer reported (`x402_status`)
-and the hash of that answer; it does not show that money moved, that the
-seller received or accepted the payment, or that the tool ran. Inspect one:
+`ALLOW` line. An answered call whose receipt or payment-sidecar write
+failed also has no line: its client got the `[gate withheld]` answer
+instead of the result, and the failure is in the gate's stderr. Each line
+is a signed receipt covering the request and its outcome. A paid call's
+receipt shows the hash of the payment the agent sent (`payment_hash`) and
+what the seller's answer reported (`x402_status`); for an answer the gate
+accepted and could hash, it also shows the hash of that answer
+(`result_hash` for a result, `error_hash` for an error that passed the
+strict rules). A call the gate closed as unusable has neither. A receipt
+does not show that money moved, that the seller received or accepted the
+payment, or that the tool ran. Inspect one:
 
 ```
 head -n 1 <ABSOLUTE-PATH-TO-CHIRINDO>/.gate/sessions/<session-id>.jsonl

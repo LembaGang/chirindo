@@ -49,6 +49,21 @@ describe("D16: appendReceipt guards", () => {
     for (const [name, extra] of throwing) {
       expect(() => appendReceipt({ ...b, ...extra } as ReceiptInputs), name).toThrow(/receipt refused/);
     }
+    // Review note 3: a deny decision with any x402Status throws, with or
+    // without a toolResult, and the message pins that it is this guard that
+    // refuses it, not a later one (such as "with no payment_hash").
+    for (const s of ["payment_required", "settle_reported_success", "settle_reported_failure", "indeterminate"] as const) {
+      for (const withResult of [true, false]) {
+        const extra: Partial<ReceiptInputs> = {
+          decision: deny,
+          x402Status: s,
+          ...(withResult ? { toolResult: {} } : {}),
+        };
+        expect(() => appendReceipt({ ...b, ...extra } as ReceiptInputs), `deny ${s} ${withResult}`).toThrow(
+          /receipt refused: x402_status on a deny receipt/,
+        );
+      }
+    }
     // None of them wrote anything.
     expect(readChainFileOrEmpty(b.chainPath).records).toHaveLength(0);
   });
