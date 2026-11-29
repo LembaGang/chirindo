@@ -61,6 +61,21 @@ paths = ['''(^|/)conformance/vectors-v1\.json$''']
 regexes = ['''^NvrZE4rGdm3rW7l4aFU_Y4r_KGtb8s-b6BAxEdC-vT0$''']
 
 [[allowlists]]
+# B-525 section of the same frozen corpus (b525_proxy_receipts). Its two
+# receipts sign with the deterministic test key derived from the PUBLIC TEST
+# SEED 32 bytes of 0x07 (the same key test/byte-invariance-payment-ref.test.ts
+# uses, allowlisted below for that file). The value is that key's RFC 7638
+# thumbprint, carried in each receipt's key_thumbprint and iss fields. Public
+# by construction: the full public JWK sits in the same section, no private
+# half anywhere in the file. Anyone can derive the private key from the seed,
+# so this key MUST NEVER sign a real chain.
+description = "Frozen conformance corpus, B-525 section: public test-seed key thumbprint, published by design"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)conformance/vectors-v1\.json$''']
+regexes = ['''^--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck$''']
+
+[[allowlists]]
 # Pre-promotion path of the same bytes. Absent from HEAD but still reachable in
 # history (promoted to vectors-v1.json in 391581e), and a full-history scan
 # walks the commit that introduced it — so this path must stay allowlisted even
