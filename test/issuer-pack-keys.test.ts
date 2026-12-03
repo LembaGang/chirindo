@@ -33,7 +33,7 @@ describe("B2 issuer-pack check: computed thumbprints and the instruction", () =>
   it("B2-01 a valid pack passes with the computed thumbprint", { timeout: 2 * CLI_TIMEOUT }, async () => {
     const c = await checkIssuerPack(good.zip);
     expect(c.lines).toContain(`OK MANIFEST.sig verifies against keys/provider-jwk.json (computed RFC 7638 thumbprint ${good.provider.tp})`);
-    expect(c.lines.filter((l) => l.startsWith("OK instructions/"))).toEqual([expect.stringContaining(`whose thumbprint ${good.provider.tp} is the signing key's`)]);
+    expect(c.lines.filter((l) => l.startsWith('OK "instructions/'))).toEqual([expect.stringContaining(`whose thumbprint ${good.provider.tp} is the signing key's`)]);
     expect([c.verdict, c.ok, last(c.lines)]).toEqual(["OK", true, "VERDICT OK"]);
     expect([c.provider_thumbprint, c.gate_thumbprint]).toEqual([good.provider.tp, good.gate.tp]);
     const r = cli(good, good.zip, "b2-01.zip");
@@ -69,7 +69,7 @@ describe("B2 issuer-pack check: computed thumbprints and the instruction", () =>
     const c = await checkIssuerPack(zip);
     expect(c.lines).toContain(`OK MANIFEST.sig verifies against keys/provider-jwk.json (computed RFC 7638 thumbprint ${other.tp})`);
     const ins = c.lines.filter((l) => l.includes("instructions/"));
-    expect(ins).toEqual([expect.stringMatching(/^FAIL instructions\//)]);
+    expect(ins).toEqual([expect.stringMatching(/^FAIL "instructions\//)]);
     expect(ins[0]).toContain(`its principal's thumbprint ${good.provider.tp} is not the signing key's computed thumbprint ${other.tp}`);
     expect(c.verdict).toBe("FAIL");
   });
@@ -96,7 +96,7 @@ describe("B2 issuer-pack check: computed thumbprints and the instruction", () =>
     const pin = newKey().tp;
     const c = await checkIssuerPack(good.zip, { expectThumbprints: [pin] });
     expect(c.lines).toContain(`FAIL gate key thumbprint ${good.gate.tp} is not among the pinned thumbprints (${pin})`);
-    expect(c.lines.some((l) => l.startsWith("FAIL chains/") && l.includes("untrusted_key"))).toBe(true);
+    expect(c.lines.some((l) => l.startsWith('FAIL "chains/') && l.includes("untrusted_key"))).toBe(true);
     expect(c.verdict).toBe("FAIL");
     const r = cli(good, good.zip, "b2-07.zip", ["--expect-thumbprint", pin]);
     expect([r.status, r.stdout.trimEnd().split("\n").pop()]).toEqual([1, "VERDICT FAIL"]);
@@ -129,7 +129,7 @@ describe("B2 issuer-pack check: computed thumbprints and the instruction", () =>
     // Built by the builder itself from step-2 denies (instruction-invalid:bad-signature).
     const c = await checkIssuerPack(unverified.zip);
     const ins = c.lines.filter((l) => l.includes("instructions/"));
-    expect(ins).toEqual([expect.stringMatching(/^NOT-VERIFIED instructions\/[0-9a-f]{64}\.json: does not verify under its principal \(bad-signature\)/)]);
+    expect(ins).toEqual([expect.stringMatching(/^NOT-VERIFIED "instructions\/[0-9a-f]{64}\.json": does not verify under its principal \(bad-signature\)/)]);
     expect(c.lines.some((l) => l.includes("principal's thumbprint") || l.includes("is the signing key's"))).toBe(false);
     expect(c.lines).not.toContain("VERDICT OK");
     expect([c.verdict, c.ok, last(c.lines)]).toEqual(["NOT-VERIFIED", false, "VERDICT NOT-VERIFIED"]);

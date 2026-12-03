@@ -7,8 +7,8 @@ import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, describe, expect, it } from "vitest";
-import { createPurchaseCheck, receiptIsForRecord, type PurchaseCheck } from "../src/purchase/check.js";
-import { readSidecar, sidecarPathFor } from "../src/witness.js";
+import { createPurchaseCheck, deliverWitnessOutcome, receiptIsForRecord, witnessStatusOf, type PurchaseCheck, type WitnessStatus, type WitnessWait } from "../src/purchase/check.js";
+import { readSidecar, sidecarPathFor, type WitnessReceipt } from "../src/witness.js";
 import { cleanupTmpDir } from "./helpers.js";
 import { AT, chainPathOf, checkDir, constraintsOf, order, signedText } from "./purchase-helpers.js";
 import { signWitnessReceipt, startStubWitness, STUB_WITNESS_NAME } from "./witness-stub.js";
@@ -285,6 +285,29 @@ describe("B1 purchase check: checkWitnessed", () => {
       await pc.close();
     } finally {
       await own.close();
+    }
+
+    // Direct part: through the real path the first checkpoint's own outcome
+    // always settles the first wait before the second receipt exists, so the
+    // matcher itself is driven here. A later checkpoint's outcome must leave
+    // the earlier wait unanswered; a "count or later" matcher fails this.
+    const h0 = "sha256:" + "a".repeat(64);
+    const h1 = "sha256:" + "b".repeat(64);
+    const got: Record<number, WitnessStatus[]> = { 0: [], 1: [] };
+    const waits = new Set<WitnessWait>();
+    for (const [seq, entryHash] of [[0, h0], [1, h1]] as const) {
+      const w: WitnessWait = { seq, entryHash, timer: setTimeout(() => {}, 0), finish: (s) => (got[seq]!.push(s), waits.delete(w)) };
+      clearTimeout(w.timer);
+      waits.add(w);
+    }
+    const receipt: WitnessReceipt = { count: "2", last_entry_hash: h1, fork: "false" };
+    expect(receiptIsForRecord(receipt, 1, h1)).toBe(true);
+    deliverWitnessOutcome(waits, { count: 2, last_entry_hash: h1 }, { receipt, error: null });
+    expect(got[0]).toEqual([]);
+    expect(got[1]).toEqual([{ status: "witnessed", receipt }]);
+    for (const seq of [0, 1]) {
+      const later: WitnessReceipt = { count: String(seq + 2), last_entry_hash: seq === 0 ? h0 : h1, fork: "false" };
+      expect([seq, witnessStatusOf({ receipt: later, error: null }, seq, seq === 0 ? h0 : h1)]).toEqual([seq, { status: "unwitnessed", reason: "mismatch" }]);
     }
   });
 

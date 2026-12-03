@@ -7,10 +7,11 @@ messages.
 
 ## Unreleased
 
-- Purchase check: `checkWitnessed(input)`, with the new `awaitWitness: { timeoutMs }` option, waits up to 3,500 ms for the witness receipt of the decision's own record and returns it as `witness`; the decision never depends on the witness. The option needs `witness.pinnedKey`. `check()` is unchanged. Library only.
+- Purchase check: `checkWitnessed(input)`, with the new `awaitWitness: { timeoutMs }` option, waits up to `timeoutMs` (at most 3,500 ms) for the witness receipt of the decision's own record and returns it as `witness`; the decision never depends on the witness. The option needs `witness.pinnedKey`. `check()` is unchanged. Library only.
 - `issuer-pack-check`: computes the RFC 7638 thumbprints of the provider and gate keys and fails on a stated kid that differs; verifies the pack's instruction under its principal (OK, FAIL or NOT-VERIFIED) and compares that principal with the signing key; `--expect-thumbprint` pins the gate key; ends with a `VERDICT` line and exits 0 only for OK.
 - `issuer-pack-check`: refuses absolute, drive-letter, `..` and backslash member names, and any name outside its temp folder, before it writes anything to disk.
 - `issuer-pack-check --json`: one JSON object, `v` `issuer-pack-check-result/1`.
+- `issuer-pack-check`: refuses control, separator and bidi characters in member names, and names that differ only by case, Unicode normalization or a `::$DATA` suffix; quotes every name it prints; verifies each chain from its member's own bytes; fails a pack with a misnamed member under `chains/`, a member under `witness/` that belongs to no carried chain, or no chain; and gives crafted packs a FAIL result with its `VERDICT` line rather than crashing.
 
 ## 0.7.0 - 2026-11-02
 

@@ -253,7 +253,7 @@ describe("B-439 issuer-pack: spec §8", () => {
     const members = [...z.entries()].map(([path, data]) => ({ path, data: path === "pack.json" ? Buffer.concat([data, Buffer.from(" ")]) : data }));
     const c = await checkIssuerPack(writeZip(members, new Date(NOW)));
     expect(c.ok).toBe(false);
-    expect(c.lines).toContain("FAIL pack.json: sha256 or bytes differ from the manifest");
+    expect(c.lines).toContain('FAIL "pack.json": sha256 or bytes differ from the manifest');
   });
 
   it("3. MANIFEST.sig verifies against the provider's key, which is the instruction's principal key (ruling 4)", async () => {

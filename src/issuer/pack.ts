@@ -53,7 +53,7 @@ import {
   type MappingRow,
   type PackLimit,
 } from "./texts.js";
-import { writeZip } from "./zip.js";
+import { quoteName, REFUSED_CHARS, unsafeNameReason, writeZip } from "./zip.js";
 
 export type Selection =
   | { kind: "range"; from: string; to: string }
@@ -628,6 +628,32 @@ function thumbprintOfX(x: unknown): string {
   return rfc7638Thumbprint(createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: String(x) }, format: "jwk" }));
 }
 
+const REFUSED_ALL = new RegExp(REFUSED_CHARS.source, "g");
+const CHAIN_MEMBER_RE = /^chains\/[0-9a-f]{32}\.jsonl$/;
+const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+// Why a parsed MANIFEST.json cannot be read as a list of members, or null:
+// a plain object whose members is a list of plain objects, each with a path
+// readZip would accept, a string sha256 and a non-negative integer bytes.
+function manifestProblem(manifest: unknown): string | null {
+  if (!isPlainObject(manifest)) return "MANIFEST.json is not a JSON object";
+  const list = manifest["members"];
+  if (!Array.isArray(list)) return "MANIFEST.json members is not a list";
+  for (let i = 0; i < list.length; i++) {
+    const e: unknown = list[i];
+    const at = `MANIFEST.json members[${i}]`;
+    if (!isPlainObject(e)) return `${at} is not an object`;
+    const path = e["path"];
+    if (typeof path !== "string") return `${at}.path is not a string`;
+    const why = unsafeNameReason(path);
+    if (why !== null) return `${at}.path ${quoteName(path)} ${why}`;
+    if (typeof e["sha256"] !== "string") return `${at}.sha256 is not a string`;
+    const bytes = e["bytes"];
+    if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0) return `${at}.bytes is not a non-negative integer`;
+  }
+  return null;
+}
+
 // Offline: the zip's member names, the members against the manifest, the
 // manifest's signature and the stated key ids against the thumbprint computed
 // from keys/provider-jwk.json, the gate key, the instruction under its
@@ -642,9 +668,13 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
   const lines: string[] = [];
   let providerTp: string | null = null;
   let gateTp: string | null = null;
+  // The last line of defence (B-1): whatever the source of a message (a
+  // JSON.parse error, a verifier line, a thrown error), no refused character
+  // reaches `lines` or `checks` raw; each is written as its \uXXXX escape.
   const add = (id: PackCheckId, state: PackCheckState, message: string) => {
-    checks.push({ id, state, message });
-    lines.push(`${LINE_PREFIX[state]} ${message}`);
+    const safe = message.replace(REFUSED_ALL, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+    checks.push({ id, state, message: safe });
+    lines.push(`${LINE_PREFIX[state]} ${safe}`);
   };
   const bad = (id: PackCheckId, message: string) => add(id, "FAIL", message);
   const failed = () => checks.some((c) => c.state === "FAIL");
@@ -665,154 +695,204 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
   try {
     z = readZip(zipBytes);
   } catch (e) {
-    if (e instanceof UnsafeMemberNameError) bad("member-names", `unsafe member name ${JSON.stringify(e.member)}: ${e.reason}; nothing was written to disk`);
-    else bad("zip", (e as Error).message);
+    if (e instanceof UnsafeMemberNameError) bad("member-names", `unsafe member name ${quoteName(e.member)}: ${e.reason}; nothing was written to disk`);
+    else bad("zip", errorText(e));
     return done();
   }
-  // Every name is checked against the folder it would be written to before
-  // that folder exists, so a refused pack writes nothing at all.
-  const dir = join(tmpdir(), `chirindo-issuer-check-${randomBytes(8).toString("hex")}`);
-  for (const p of z.keys()) {
-    if (!memberPathInside(dir, p)) {
-      bad("member-names", `unsafe member name ${JSON.stringify(p)}: resolves outside the checker's temp folder; nothing was written to disk`);
+  // A crafted pack gives a FAIL result with its VERDICT line, never a crash.
+  const body = async (): Promise<PackCheck> => {
+    // Every name is checked against the folder it would be written to before
+    // that folder exists, so a refused pack writes nothing at all.
+    const dir = join(tmpdir(), `chirindo-issuer-check-${randomBytes(8).toString("hex")}`);
+    for (const p of z.keys()) {
+      if (!memberPathInside(dir, p)) {
+        bad("member-names", `unsafe member name ${quoteName(p)}: does not resolve to a path inside the checker's temp folder; nothing was written to disk`);
+        return done();
+      }
+    }
+
+    const mBytes = z.get("MANIFEST.json");
+    const sBytes = z.get("MANIFEST.sig");
+    if (mBytes === undefined || sBytes === undefined) {
+      bad("manifest", "MANIFEST.json or MANIFEST.sig is missing");
       return done();
     }
-  }
-
-  const mBytes = z.get("MANIFEST.json");
-  const sBytes = z.get("MANIFEST.sig");
-  if (mBytes === undefined || sBytes === undefined) {
-    bad("manifest", "MANIFEST.json or MANIFEST.sig is missing");
-    return done();
-  }
-  let manifest: Obj;
-  try {
-    manifest = JSON.parse(mBytes.toString("utf8")) as Obj;
-    if (jcs(manifest) !== mBytes.toString("utf8")) {
-      bad("manifest", "MANIFEST.json is not in its JCS form");
-      return done();
-    }
-  } catch (e) {
-    bad("manifest", `MANIFEST.json does not read (${(e as Error).message})`);
-    return done();
-  }
-  const listed = (manifest["members"] as { path: string; sha256: string; bytes: number }[]) ?? [];
-  const names = new Set(listed.map((m) => m.path));
-  for (const m of listed) {
-    const b = z.get(m.path);
-    if (b === undefined) bad("members", `${m.path}: listed in the manifest, not in the zip`);
-    else if (`sha256:${sha256Hex(b)}` !== m.sha256 || b.length !== m.bytes) bad("members", `${m.path}: sha256 or bytes differ from the manifest`);
-  }
-  for (const p of z.keys()) if (p !== "MANIFEST.json" && p !== "MANIFEST.sig" && !names.has(p)) bad("members", `${p}: in the zip, not in the manifest`);
-  if (!failed()) add("members", "PASS", `${listed.length} members match the manifest`);
-
-  // The provider key: the manifest signature, then every stated kid against
-  // the thumbprint computed here. The file's own kid is never printed as checked.
-  try {
-    const sig = JSON.parse(sBytes.toString("utf8")) as Obj;
-    const jwk = JSON.parse(z.get("keys/provider-jwk.json")!.toString("utf8")) as Obj;
-    const pub = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: jwk["x"] as string }, format: "jwk" });
-    providerTp = rfc7638Thumbprint(pub);
-    if (sig["alg"] !== "Ed25519") bad("manifest-sig", `MANIFEST.sig alg is ${JSON.stringify(sig["alg"] ?? null)}, not "Ed25519"`);
-    else if (edVerify(null, mBytes, pub, Buffer.from(String(sig["sig"]), "base64url"))) {
-      add("manifest-sig", "PASS", `MANIFEST.sig verifies against keys/provider-jwk.json (computed RFC 7638 thumbprint ${providerTp})`);
-    } else bad("manifest-sig", "MANIFEST.sig does not verify against keys/provider-jwk.json");
-    const signedBy = isPlainObject(manifest["signed_by"]) ? manifest["signed_by"]["kid"] : undefined;
-    const before = checks.length;
-    if (jwk["kid"] !== undefined && jwk["kid"] !== providerTp) {
-      bad("provider-kid", `keys/provider-jwk.json states kid ${JSON.stringify(jwk["kid"])}; the computed thumbprint is ${providerTp}`);
-    }
-    if (signedBy !== providerTp) bad("provider-kid", `MANIFEST.json signed_by.kid is ${JSON.stringify(signedBy ?? null)}; the computed thumbprint is ${providerTp}`);
-    if (sig["kid"] !== providerTp) bad("provider-kid", `MANIFEST.sig kid is ${JSON.stringify(sig["kid"] ?? null)}; the computed thumbprint is ${providerTp}`);
-    if (checks.length === before) add("provider-kid", "PASS", `MANIFEST.json signed_by.kid and MANIFEST.sig kid equal the computed thumbprint ${providerTp}`);
-  } catch (e) {
-    bad("manifest-sig", `MANIFEST.sig or keys/provider-jwk.json does not read (${(e as Error).message})`);
-  }
-
-  // The gate key, read as runVerify reads it (public_key_pem).
-  try {
-    const gBytes = z.get("keys/gate-identity.json");
-    if (gBytes === undefined) throw new Error("keys/gate-identity.json is missing");
-    const g = JSON.parse(gBytes.toString("utf8")) as Obj;
-    const gPub = createPublicKey({ key: String(g["public_key_pem"]), format: "pem" });
-    gateTp = rfc7638Thumbprint(gPub);
-    const before = checks.length;
-    if (g["kid"] !== undefined && g["kid"] !== gateTp) bad("gate-key", `keys/gate-identity.json states kid ${JSON.stringify(g["kid"])}; the computed thumbprint is ${gateTp}`);
-    if (g["public_key_b64url"] !== undefined && g["public_key_b64url"] !== publicKeyBase64Url(gPub)) {
-      bad("gate-key", "keys/gate-identity.json public_key_b64url names another key than its public_key_pem");
-    }
-    if (checks.length === before) add("gate-key", "PASS", `keys/gate-identity.json: computed RFC 7638 thumbprint ${gateTp}`);
-  } catch (e) {
-    gateTp = null;
-    bad("gate-key", `keys/gate-identity.json does not read (${(e as Error).message})`);
-  }
-  if (pins.length > 0) {
-    if (gateTp !== null && pins.includes(gateTp)) add("gate-pin", "PASS", `gate key thumbprint ${gateTp} is among the pinned thumbprints`);
-    else bad("gate-pin", `gate key thumbprint ${gateTp ?? "(not computed)"} is not among the pinned thumbprints (${pins.join(", ")})`);
-  } else lines.push(GATE_NOT_PINNED_NOTE);
-
-  // The instruction, verified under its own principal. Only an instruction
-  // that verifies says who signed it, so only then is the principal compared
-  // with the signing key.
-  const instructionNames = [...z.keys()].filter((k) => k.startsWith("instructions/")).sort();
-  if (instructionNames.length === 0) bad("instruction", "the pack carries no instruction (no member under instructions/)");
-  for (const p of instructionNames) {
-    const r = readInstruction(z.get(p)!.toString("utf8"));
-    if (!r.ok) {
-      add("instruction", "NOT-VERIFIED", `${p}: does not parse as an instruction (${r.problem})`);
-      continue;
-    }
-    let m: { ok: true } | { ok: false; problem: string };
+    let manifest: Obj;
     try {
-      m = m6Check(r.value);
-    } catch {
-      m = { ok: false, problem: "unexpected-error" };
+      manifest = JSON.parse(mBytes.toString("utf8")) as Obj;
+      if (jcs(manifest) !== mBytes.toString("utf8")) {
+        bad("manifest", "MANIFEST.json is not in its JCS form");
+        return done();
+      }
+    } catch (e) {
+      bad("manifest", `MANIFEST.json does not read (${(e as Error).message})`);
+      return done();
     }
-    if (!m.ok) {
-      add("instruction", "NOT-VERIFIED", `${p}: does not verify under its principal (${m.problem}), so it does not say who signed it`);
-      continue;
+    const problem = manifestProblem(manifest);
+    if (problem !== null) {
+      bad("manifest", problem);
+      return done();
     }
-    const principal = (r.value as Obj)["principal"] as Obj;
-    const principalTp = thumbprintOfX((principal["public_key_jwk"] as Obj)["x"]);
-    if (providerTp !== null && principalTp === providerTp) add("instruction", "PASS", `${p}: verifies under its principal, whose thumbprint ${principalTp} is the signing key's`);
-    else bad("instruction", `${p}: its principal's thumbprint ${principalTp} is not the signing key's computed thumbprint ${providerTp ?? "(not computed)"}`);
-  }
+    const listed = manifest["members"] as { path: string; sha256: string; bytes: number }[];
+    const names = new Set(listed.map((m) => m.path));
+    for (const m of listed) {
+      const b = z.get(m.path);
+      if (b === undefined) bad("members", `${quoteName(m.path)}: listed in the manifest, not in the zip`);
+      else if (`sha256:${sha256Hex(b)}` !== m.sha256 || b.length !== m.bytes) bad("members", `${quoteName(m.path)}: sha256 or bytes differ from the manifest`);
+    }
+    for (const p of z.keys()) if (p !== "MANIFEST.json" && p !== "MANIFEST.sig" && !names.has(p)) bad("members", `${quoteName(p)}: in the zip, not in the manifest`);
+    if (!failed()) add("members", "PASS", `${listed.length} members match the manifest`);
 
-  mkdirSync(dir, { mode: 0o700 });
-  try {
-    for (const [p, b] of z) {
-      mkdirSync(join(dir, ...p.split("/").slice(0, -1)), { recursive: true });
-      writeFileSync(join(dir, ...p.split("/")), b);
+    // The provider key: the manifest signature, then every stated kid against
+    // the thumbprint computed here. The file's own kid is never printed as checked.
+    try {
+      const sig = JSON.parse(sBytes.toString("utf8")) as Obj;
+      const jwk = JSON.parse(z.get("keys/provider-jwk.json")!.toString("utf8")) as Obj;
+      const pub = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: jwk["x"] as string }, format: "jwk" });
+      providerTp = rfc7638Thumbprint(pub);
+      if (sig["alg"] !== "Ed25519") bad("manifest-sig", `MANIFEST.sig alg is ${JSON.stringify(sig["alg"] ?? null)}, not "Ed25519"`);
+      else if (edVerify(null, mBytes, pub, Buffer.from(String(sig["sig"]), "base64url"))) {
+        add("manifest-sig", "PASS", `MANIFEST.sig verifies against keys/provider-jwk.json (computed RFC 7638 thumbprint ${providerTp})`);
+      } else bad("manifest-sig", "MANIFEST.sig does not verify against keys/provider-jwk.json");
+      const signedBy = isPlainObject(manifest["signed_by"]) ? manifest["signed_by"]["kid"] : undefined;
+      const before = checks.length;
+      if (jwk["kid"] !== undefined && jwk["kid"] !== providerTp) {
+        bad("provider-kid", `keys/provider-jwk.json states kid ${JSON.stringify(jwk["kid"])}; the computed thumbprint is ${providerTp}`);
+      }
+      if (signedBy !== providerTp) bad("provider-kid", `MANIFEST.json signed_by.kid is ${JSON.stringify(signedBy ?? null)}; the computed thumbprint is ${providerTp}`);
+      if (sig["kid"] !== providerTp) bad("provider-kid", `MANIFEST.sig kid is ${JSON.stringify(sig["kid"] ?? null)}; the computed thumbprint is ${providerTp}`);
+      if (checks.length === before) add("provider-kid", "PASS", `MANIFEST.json signed_by.kid and MANIFEST.sig kid equal the computed thumbprint ${providerTp}`);
+    } catch (e) {
+      bad("manifest-sig", `MANIFEST.sig or keys/provider-jwk.json does not read (${(e as Error).message})`);
     }
-    for (const p of [...z.keys()].filter((k) => /^chains\/[0-9a-f]{32}\.jsonl$/.test(k)).sort()) {
-      const session = p.slice("chains/".length, -".jsonl".length);
-      const chainPath = join(dir, "chains", `${session}.jsonl`);
-      const r = runVerify({ chainPath, identityPath: join(dir, "keys", "gate-identity.json"), ...(pins.length > 0 ? { expectThumbprints: pins } : {}) });
-      const f = formatVerifyResult(r);
-      if (r.kind !== "valid" || f.exitCode !== 0) {
-        bad("chain", `chains/${session}.jsonl: ${f.line.split("\n")[0]}`);
+
+    // The gate key, read as runVerify reads it (public_key_pem).
+    try {
+      const gBytes = z.get("keys/gate-identity.json");
+      if (gBytes === undefined) throw new Error("keys/gate-identity.json is missing");
+      const g = JSON.parse(gBytes.toString("utf8")) as Obj;
+      const gPub = createPublicKey({ key: String(g["public_key_pem"]), format: "pem" });
+      gateTp = rfc7638Thumbprint(gPub);
+      const before = checks.length;
+      if (g["kid"] !== undefined && g["kid"] !== gateTp) bad("gate-key", `keys/gate-identity.json states kid ${JSON.stringify(g["kid"])}; the computed thumbprint is ${gateTp}`);
+      if (g["public_key_b64url"] !== undefined && g["public_key_b64url"] !== publicKeyBase64Url(gPub)) {
+        bad("gate-key", "keys/gate-identity.json public_key_b64url names another key than its public_key_pem");
+      }
+      if (checks.length === before) add("gate-key", "PASS", `keys/gate-identity.json: computed RFC 7638 thumbprint ${gateTp}`);
+    } catch (e) {
+      gateTp = null;
+      bad("gate-key", `keys/gate-identity.json does not read (${(e as Error).message})`);
+    }
+    if (pins.length > 0) {
+      if (gateTp !== null && pins.includes(gateTp)) add("gate-pin", "PASS", `gate key thumbprint ${gateTp} is among the pinned thumbprints`);
+      else bad("gate-pin", `gate key thumbprint ${gateTp ?? "(not computed)"} is not among the pinned thumbprints (${pins.join(", ")})`);
+    } else lines.push(GATE_NOT_PINNED_NOTE);
+
+    // The instruction, verified under its own principal. Only an instruction
+    // that verifies says who signed it, so only then is the principal compared
+    // with the signing key.
+    const instructionNames = [...z.keys()].filter((k) => k.startsWith("instructions/")).sort();
+    if (instructionNames.length === 0) bad("instruction", "the pack carries no instruction (no member under instructions/)");
+    for (const p of instructionNames) {
+      const r = readInstruction(z.get(p)!.toString("utf8"));
+      if (!r.ok) {
+        add("instruction", "NOT-VERIFIED", `${quoteName(p)}: does not parse as an instruction (${r.problem})`);
         continue;
       }
-      const sidecar = `witness/${session}.witness.ndjson`;
-      const keyJson = z.get("witness/witness-key.json");
-      if (z.has(sidecar) && z.has("witness/witness-key.jwk") && keyJson !== undefined) {
-        const { parseWitnessKeyArg, witnessPubFromRaw } = await import("../witness.js");
-        const k = JSON.parse(keyJson.toString("utf8")) as Obj;
-        const raw = parseWitnessKeyArg(join(dir, "witness", "witness-key.jwk")).raw;
-        const wv = await verifyAgainstWitness({
-          chainPath,
-          validText: f.line,
-          validExit: f.exitCode,
-          witnessName: String(k["witness_name"]),
-          sidecarPath: join(dir, ...sidecar.split("/")),
-          pinned: { pubObj: witnessPubFromRaw(raw), hex: raw.toString("hex"), id: String(k["public_key_id"]) },
-        });
-        if (wv.code !== 0) bad("chain", `chains/${session}.jsonl with ${sidecar}: ${wv.text.split("\n")[0]}`);
-        else add("chain", "PASS", `chains/${session}.jsonl: ${wv.text.split("\n").join(" | ")}`);
-      } else add("chain", "PASS", `chains/${session}.jsonl: ${f.line.split("\n")[0]} (no witness sidecar in the pack)`);
+      let m: { ok: true } | { ok: false; problem: string };
+      try {
+        m = m6Check(r.value);
+      } catch {
+        m = { ok: false, problem: "unexpected-error" };
+      }
+      if (!m.ok) {
+        add("instruction", "NOT-VERIFIED", `${quoteName(p)}: does not verify under its principal (${m.problem}), so it does not say who signed it`);
+        continue;
+      }
+      const principal = (r.value as Obj)["principal"] as Obj;
+      const principalTp = thumbprintOfX((principal["public_key_jwk"] as Obj)["x"]);
+      if (providerTp !== null && principalTp === providerTp) add("instruction", "PASS", `${quoteName(p)}: verifies under its principal, whose thumbprint ${principalTp} is the signing key's`);
+      else bad("instruction", `${quoteName(p)}: its principal's thumbprint ${principalTp} is not the signing key's computed thumbprint ${providerTp ?? "(not computed)"}`);
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+
+    // Which members are chains. A member under chains/ with another name, or
+    // under witness/ for no chain the pack carries, fails; none is skipped.
+    const chainNames: string[] = [];
+    for (const p of [...z.keys()].filter((k) => k.startsWith("chains/")).sort()) {
+      if (CHAIN_MEMBER_RE.test(p)) chainNames.push(p);
+      else bad("chain", `${quoteName(p)}: a member under chains/ that is not named chains/<32 lower-case hex>.jsonl`);
+    }
+    if (chainNames.length === 0) bad("chain", "the pack carries no chain (no member named chains/<32 lower-case hex>.jsonl)");
+    for (const p of [...z.keys()].filter((k) => k.startsWith("witness/")).sort()) {
+      if (p === "witness/witness-key.json" || p === "witness/witness-key.jwk") continue;
+      const session = p.endsWith(".witness.ndjson") ? p.slice("witness/".length, -".witness.ndjson".length) : p.endsWith(".receipts.json") ? p.slice("witness/".length, -".receipts.json".length) : null;
+      if (session !== null && z.has(`chains/${session}.jsonl`)) continue;
+      bad("chain", `${quoteName(p)}: a member under witness/ that belongs to no chain carried in the pack`);
+    }
+
+    // Each chain is verified from its member's own bytes, written under a name
+    // this checker picks: no path written here is built from a member name.
+    mkdirSync(dir, { mode: 0o700 });
+    try {
+      const identityPath = join(dir, "gate-identity.json");
+      const gBytes = z.get("keys/gate-identity.json");
+      if (gBytes !== undefined) writeFileSync(identityPath, gBytes);
+      const keyJson = z.get("witness/witness-key.json");
+      const keyJwk = z.get("witness/witness-key.jwk");
+      const keyPath = join(dir, "witness-key.jwk");
+      let keyWritten = false;
+      for (const [i, p] of chainNames.entries()) {
+        try {
+          const session = p.slice("chains/".length, -".jsonl".length);
+          const chainPath = join(dir, `chain-${i}.jsonl`);
+          writeFileSync(chainPath, z.get(p)!);
+          const r = runVerify({ chainPath, identityPath, ...(pins.length > 0 ? { expectThumbprints: pins } : {}) });
+          const f = formatVerifyResult(r);
+          if (r.kind !== "valid" || f.exitCode !== 0) {
+            bad("chain", `${quoteName(p)}: ${f.line.split("\n")[0]}`);
+            continue;
+          }
+          const sidecar = `witness/${session}.witness.ndjson`;
+          const sidecarBytes = z.get(sidecar);
+          if (sidecarBytes !== undefined && keyJwk !== undefined && keyJson !== undefined) {
+            const { parseWitnessKeyArg, witnessPubFromRaw } = await import("../witness.js");
+            const k = JSON.parse(keyJson.toString("utf8")) as Obj;
+            if (!keyWritten) {
+              writeFileSync(keyPath, keyJwk);
+              keyWritten = true;
+            }
+            const raw = parseWitnessKeyArg(keyPath).raw;
+            const sidecarPath = join(dir, `sidecar-${i}.ndjson`);
+            writeFileSync(sidecarPath, sidecarBytes);
+            const wv = await verifyAgainstWitness({
+              chainPath,
+              validText: f.line,
+              validExit: f.exitCode,
+              witnessName: String(k["witness_name"]),
+              sidecarPath,
+              pinned: { pubObj: witnessPubFromRaw(raw), hex: raw.toString("hex"), id: String(k["public_key_id"]) },
+            });
+            if (wv.code !== 0) bad("chain", `${quoteName(p)} with ${quoteName(sidecar)}: ${wv.text.split("\n")[0]}`);
+            else add("chain", "PASS", `${quoteName(p)}: ${wv.text.split("\n").join(" | ")}`);
+          } else add("chain", "PASS", `${quoteName(p)}: ${f.line.split("\n")[0]} (no witness sidecar in the pack)`);
+        } catch (e) {
+          bad("chain", `${quoteName(p)}: ${errorText(e)}`);
+        }
+      }
+    } finally {
+      // The cleanup never replaces the result.
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        lines.push(`NOTE temp folder could not be removed: ${quoteName(dir)}`);
+      }
+    }
+    return done();
+  };
+  try {
+    return await body();
+  } catch (e) {
+    bad("zip", `unexpected error: ${errorText(e)}`);
+    return done();
   }
-  return done();
 }

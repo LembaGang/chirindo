@@ -1550,8 +1550,10 @@ async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
     process.stderr.write("usage: chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]\n");
     return 2;
   }
-  // A pin given with no value is a usage error, never an unpinned check.
-  if (args.flags.get("expect-thumbprint") === true) {
+  // A pin given with no value is a usage error, never an unpinned check; so is
+  // --json given a value (--json=1), which takes none.
+  const json = args.flags.get("json");
+  if (args.flags.get("expect-thumbprint") === true || (json !== undefined && json !== true)) {
     process.stderr.write("usage: chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]\n");
     return 2;
   }
@@ -1564,7 +1566,7 @@ async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
     return 2;
   }
   const c = await checkIssuerPack(bytes, { expectThumbprints });
-  if (args.flags.get("json") === true) {
+  if (json === true) {
     process.stdout.write(
       JSON.stringify({
         v: "issuer-pack-check-result/1",

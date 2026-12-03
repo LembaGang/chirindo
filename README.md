@@ -940,10 +940,10 @@ const r = await pc.checkWitnessed({ instruction: instructionJsonText, order });
 ```
 
 - It makes the same decision and writes the same record as `check()`, then waits up to `timeoutMs` for the witness receipt of that record. The decision never depends on the witness.
-- `r.witness` is one of `{ status: "witnessed", receipt }`, `{ status: "unwitnessed", reason, code? }` (reason `timeout`, `error`, `refused`, `mismatch`, `fork`, `closed` or `repeat`; `code` is the witness client's error string) or `{ status: "no-record" }` for an answer that writes no record.
+- `r.witness` is one of `{ status: "witnessed", receipt }`, `{ status: "unwitnessed", reason, code? }` (reason `timeout`, `error`, `refused`, `mismatch`, `fork`, `closed` or `repeat`; `code` is the witness client's error string or, on a non-2xx answer, the witness server's own error string passed through verbatim, so it is text from the witness, not a fixed list) or `{ status: "no-record" }` for an answer that writes no record.
 - Only a receipt for the decision's own record counts: its `last_entry_hash` must be the answer's `receipt.entry_hash` and its `count` the string of `receipt.seq + 1`. A receipt for a later checkpoint, which also covers this record, does not mark it witnessed. A receipt the witness marks as a fork does not either.
 - `awaitWitness` is refused at construction without a witness, without `witness.pinnedKey`, or with a `timeoutMs` that is not a positive integer of at most 3,500. A larger value is refused, not reduced. Without the option, `checkWitnessed` rejects.
-- This option is not the trial recorder's `awaitWitness` method: that one is answered by any receipt at the entry's count or later and reduces a larger wait to 3,500 ms.
+- This option is not the trial recorder's `awaitWitness` method: that one is answered by any non-fork receipt at the entry's count or later and reduces a larger wait to 3,500 ms.
 - Waiting adds up to `timeoutMs` to every purchase checked this way. The witness's daily limits described under "Witness" still apply.
 - Checkpoints go to the witness one at a time, and the wait is capped at 3,500 ms, so under load many answers will come back `timeout` even when the witness is working.
 - The wait is in the library only. `POST /v1/check` does not wait.
@@ -1250,15 +1250,15 @@ chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--j
 It checks a pack from its members alone, offline. Each check is OK, FAIL or NOT-VERIFIED, and the last line is `VERDICT OK`, `VERDICT FAIL` or `VERDICT NOT-VERIFIED`. It exits 0 only for OK, 1 for FAIL or NOT-VERIFIED, and 2 for a usage or read error.
 
 What it shows when the verdict is OK:
-- Every member matches the manifest, and `MANIFEST.sig` verifies over `MANIFEST.json` under `keys/provider-jwk.json`. It prints that key's RFC 7638 thumbprint, computed from the key itself, and fails if the key file, `signed_by.kid` in the manifest or the kid in `MANIFEST.sig` states another one.
+- Every member in the zip is listed in the manifest with its sha256 and size, and every listed member is in the zip; no two member names differ only by case, Unicode normalization or a `::$DATA` suffix. `MANIFEST.sig` verifies over `MANIFEST.json` under `keys/provider-jwk.json`. It prints that key's RFC 7638 thumbprint, computed from the key itself, and fails if the key file, `signed_by.kid` in the manifest or the kid in `MANIFEST.sig` states another one.
 - The pack's instruction verifies under its own principal, and that principal is the key that signed the manifest.
-- Each chain verifies under the gate key in `keys/gate-identity.json`, whose thumbprint it also computes and prints. With `--expect-thumbprint` (repeatable), the gate key must be one of the given thumbprints; without it a `NOTE` line says the chains were verified under the gate key carried in the pack.
+- The pack carries at least one chain, and every member under `chains/` is named `chains/<32 lower-case hex>.jsonl`. Each chain is verified from that member's own bytes under the gate key in `keys/gate-identity.json`, whose thumbprint it also computes and prints. A member under `witness/` that belongs to no chain carried in the pack fails the pack. With `--expect-thumbprint` (repeatable), the gate key must be one of the given thumbprints; without it a `NOTE` line says the chains were verified under the gate key carried in the pack.
 
 What NOT-VERIFIED means: the pack's instruction does not verify under its principal, so it does not say who signed it, and the principal is not compared with the signing key. A pack built from decisions refused for a bad instruction (for example `instruction-invalid:bad-signature`) reads this way. Its verdict is never OK. A pack with no instruction fails.
 
 What it does not show: that the provider key belongs to the provider. Compare the printed thumbprint with one you obtained from the provider directly, not from the pack. Without `--expect-thumbprint`, the gate key is the one the pack carries. The witness key is also taken from the pack.
 
-Before it writes anything to disk, the checker refuses a pack whose member names are absolute, carry a drive letter, contain a `..` segment or a backslash, or would land outside its temp folder. Such a pack fails as a whole, and the name is printed in JSON quotes.
+Before it writes anything to disk, the checker refuses a pack whose member names are absolute, carry a drive letter, contain a `..` segment or a backslash, hold a control, line or paragraph separator, or bidi character, are empty or contain an empty or `.` segment, are longer than 1024 bytes or have a segment longer than 255 bytes, name a file that is also the folder of another member, or would land outside its temp folder. Such a pack fails as a whole. Every member name the checker prints is JSON-quoted, with any such character written as an escape.
 
 With `--json` it prints one JSON object on one line instead of the lines: `{"v":"issuer-pack-check-result/1","verdict","provider_thumbprint","gate_thumbprint","gate_pinned","checks":[{"id","state","message"}]}`, with the same exit codes.
 

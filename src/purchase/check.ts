@@ -112,12 +112,15 @@ export interface CheckResult {
 // What checkWitnessed learned about the witness for this decision's record.
 export type WitnessStatus =
   // The receipt the witness client accepted for this record's own checkpoint,
-  // every member as received (the object written to the sidecar line).
+  // every member as received. If the sidecar write failed, the sidecar line
+  // lacks it, so the caller should keep the receipt from this answer.
   | { status: "witnessed"; receipt: WitnessReceipt }
   | {
       status: "unwitnessed";
       reason: "timeout" | "error" | "refused" | "mismatch" | "fork" | "closed" | "repeat";
-      // The witness client's error string, verbatim, when the reason came from one.
+      // When the reason came from one: the witness client's error string or, on
+      // a non-2xx answer, the witness server's own error string passed through
+      // verbatim. It is text from the witness, not a fixed list.
       code?: string;
     }
   // The answer wrote no record (a step 1 refusal or record-failed).
@@ -338,11 +341,22 @@ export function witnessStatusOf(outcome: Recorded, seq: number, entryHash: strin
   return { status: "unwitnessed", reason: "refused", code };
 }
 
-interface WitnessWait {
+export interface WitnessWait {
   seq: number;
   entryHash: string;
   timer: NodeJS.Timeout;
   finish: (s: WitnessStatus) => void;
+}
+
+// Internal (not a package export): answers the pending waits with the outcome
+// of one checkpoint. Only a wait whose own record is that checkpoint (its
+// entry hash at count seq + 1) is answered. The set is copied first, because
+// `finish` deletes from it.
+export function deliverWitnessOutcome(waits: Iterable<WitnessWait>, cp: { count: number; last_entry_hash: string }, outcome: Recorded): void {
+  for (const w of [...waits]) {
+    if (w.entryHash !== cp.last_entry_hash || w.seq + 1 !== cp.count) continue;
+    w.finish(witnessStatusOf(outcome, w.seq, w.entryHash));
+  }
 }
 
 // Internal: opens a check from validated options.
@@ -426,12 +440,7 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
   // checkWitnessed's pending waits. Each is answered only by the outcome of
   // its own record's checkpoint (that entry hash at count seq + 1).
   const waits = new Set<WitnessWait>();
-  const onOutcome = (cp: { count: number; last_entry_hash: string }, outcome: Recorded): void => {
-    for (const w of [...waits]) {
-      if (w.entryHash !== cp.last_entry_hash || w.seq + 1 !== cp.count) continue;
-      w.finish(witnessStatusOf(outcome, w.seq, w.entryHash));
-    }
-  };
+  const onOutcome = (cp: { count: number; last_entry_hash: string }, outcome: Recorded): void => deliverWitnessOutcome(waits, cp, outcome);
   const checkpointer =
     o.witness !== undefined
       ? new ProxyCheckpointer({
