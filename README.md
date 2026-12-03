@@ -923,6 +923,33 @@ await pc.close();
 
 **`signInstruction(body, privateKey)`** signs an instruction body with the provider's Ed25519 key, as principal.
 
+### Waiting for the witness
+
+`check()` answers before the witness has seen anything. Its record's checkpoint is sent to the witness after the answer, and a witness failure never changes it. A provider that charges as soon as `check()` answers may charge before the witness stores the checkpoint, or the witness may never store it. For a decision made through `check()`, "recorded before the charge" cannot be shown.
+
+`checkWitnessed` is an opt-in method for that. It is in this repository, not in the 0.7.0 package on npm.
+
+```js
+const pc = createPurchaseCheck({
+  dir: "/var/lib/chirindo",
+  witness: { baseUrl, name, pinnedKey }, // pinnedKey is required for the wait
+  awaitWitness: { timeoutMs: 2000 },
+});
+const r = await pc.checkWitnessed({ instruction: instructionJsonText, order });
+// r is check()'s answer plus r.witness
+```
+
+- It makes the same decision and writes the same record as `check()`, then waits up to `timeoutMs` for the witness receipt of that record. The decision never depends on the witness.
+- `r.witness` is one of `{ status: "witnessed", receipt }`, `{ status: "unwitnessed", reason, code? }` (reason `timeout`, `error`, `refused`, `mismatch`, `fork`, `closed` or `repeat`; `code` is the witness client's error string) or `{ status: "no-record" }` for an answer that writes no record.
+- Only a receipt for the decision's own record counts: its `last_entry_hash` must be the answer's `receipt.entry_hash` and its `count` the string of `receipt.seq + 1`. A receipt for a later checkpoint, which also covers this record, does not mark it witnessed. A receipt the witness marks as a fork does not either.
+- `awaitWitness` is refused at construction without a witness, without `witness.pinnedKey`, or with a `timeoutMs` that is not a positive integer of at most 3,500. A larger value is refused, not reduced. Without the option, `checkWitnessed` rejects.
+- This option is not the trial recorder's `awaitWitness` method: that one is answered by any receipt at the entry's count or later and reduces a larger wait to 3,500 ms.
+- Waiting adds up to `timeoutMs` to every purchase checked this way. The witness's daily limits described under "Witness" still apply.
+- Checkpoints go to the witness one at a time, and the wait is capped at 3,500 ms, so under load many answers will come back `timeout` even when the witness is working.
+- The wait is in the library only. `POST /v1/check` does not wait.
+
+When "recorded before the charge" can be shown: only for a decision made through `checkWitnessed` whose answer came back `witnessed`, where the provider charged after receiving that answer. The answer carries the witness receipt itself. Even then it is a comparison of two clocks: the receipt's `received_at` (Headless Oracle's clock) against the authorization time the processor states. The witness is run by Headless Oracle; it is separate from the provider, not from Headless Oracle. For an `unwitnessed` answer, as for `check()`, the record may be witnessed after the charge or never. An evidence bundle reads `RECORDED-BEFORE-CHARGE` only in an `--online` run.
+
 ### The HTTP form
 
 ```
@@ -1214,7 +1241,26 @@ A refusal writes no zip and prints one JSON line, `{"refusal", "message"}`:
 | `request/`, `charge/` | as supplied |
 | `LIMITS.txt` | the limits below, verbatim |
 
-`chirindo issuer-pack-check <pack.zip>` checks a pack from its members alone, offline: each member against the manifest, the signature against `keys/provider-jwk.json`, and each chain with the pack's gate key and witness sidecar. It exits 0 when every check passes.
+### Checking a pack
+
+```
+chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]
+```
+
+It checks a pack from its members alone, offline. Each check is OK, FAIL or NOT-VERIFIED, and the last line is `VERDICT OK`, `VERDICT FAIL` or `VERDICT NOT-VERIFIED`. It exits 0 only for OK, 1 for FAIL or NOT-VERIFIED, and 2 for a usage or read error.
+
+What it shows when the verdict is OK:
+- Every member matches the manifest, and `MANIFEST.sig` verifies over `MANIFEST.json` under `keys/provider-jwk.json`. It prints that key's RFC 7638 thumbprint, computed from the key itself, and fails if the key file, `signed_by.kid` in the manifest or the kid in `MANIFEST.sig` states another one.
+- The pack's instruction verifies under its own principal, and that principal is the key that signed the manifest.
+- Each chain verifies under the gate key in `keys/gate-identity.json`, whose thumbprint it also computes and prints. With `--expect-thumbprint` (repeatable), the gate key must be one of the given thumbprints; without it a `NOTE` line says the chains were verified under the gate key carried in the pack.
+
+What NOT-VERIFIED means: the pack's instruction does not verify under its principal, so it does not say who signed it, and the principal is not compared with the signing key. A pack built from decisions refused for a bad instruction (for example `instruction-invalid:bad-signature`) reads this way. Its verdict is never OK. A pack with no instruction fails.
+
+What it does not show: that the provider key belongs to the provider. Compare the printed thumbprint with one you obtained from the provider directly, not from the pack. Without `--expect-thumbprint`, the gate key is the one the pack carries. The witness key is also taken from the pack.
+
+Before it writes anything to disk, the checker refuses a pack whose member names are absolute, carry a drive letter, contain a `..` segment or a backslash, or would land outside its temp folder. Such a pack fails as a whole, and the name is printed in JSON quotes.
+
+With `--json` it prints one JSON object on one line instead of the lines: `{"v":"issuer-pack-check-result/1","verdict","provider_thumbprint","gate_thumbprint","gate_pinned","checks":[{"id","state","message"}]}`, with the same exit codes.
 
 ### What the pack carries for each category
 

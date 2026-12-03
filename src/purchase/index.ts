@@ -3,6 +3,7 @@
 
 export { createPurchaseCheck } from "./check.js";
 export type { CheckInput, CheckResult, PurchaseCheck, PurchaseCheckOptions } from "./check.js";
+export type { AwaitWitnessOptions, WitnessStatus, WitnessedCheckResult } from "./check.js";
 export { evaluatePurchase } from "./limits.js";
 export type { CardLimitRow, Evaluation, LimitResult, PurchaseOptions } from "./limits.js";
 export { signInstruction } from "./m6.js";

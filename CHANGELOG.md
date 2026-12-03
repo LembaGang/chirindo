@@ -5,6 +5,13 @@ Published versions and their dates are listed on npm
 Releases before 0.5.1 have no entry here; their notes are their commit
 messages.
 
+## Unreleased
+
+- Purchase check: `checkWitnessed(input)`, with the new `awaitWitness: { timeoutMs }` option, waits up to 3,500 ms for the witness receipt of the decision's own record and returns it as `witness`; the decision never depends on the witness. The option needs `witness.pinnedKey`. `check()` is unchanged. Library only.
+- `issuer-pack-check`: computes the RFC 7638 thumbprints of the provider and gate keys and fails on a stated kid that differs; verifies the pack's instruction under its principal (OK, FAIL or NOT-VERIFIED) and compares that principal with the signing key; `--expect-thumbprint` pins the gate key; ends with a `VERDICT` line and exits 0 only for OK.
+- `issuer-pack-check`: refuses absolute, drive-letter, `..` and backslash member names, and any name outside its temp folder, before it writes anything to disk.
+- `issuer-pack-check --json`: one JSON object, `v` `issuer-pack-check-result/1`.
+
 ## 0.7.0 - 2026-11-02
 
 This release adds one package export: the payment check (B-464).

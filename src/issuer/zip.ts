@@ -92,8 +92,30 @@ export function writeZip(members: ZipMember[], at: Date): Buffer {
   return Buffer.concat([...locals, cd, end]);
 }
 
+// A member name readZip refuses. The name is kept raw here; every message
+// prints it through JSON.stringify, so no control character reaches a terminal.
+export class UnsafeMemberNameError extends Error {
+  constructor(
+    readonly member: string,
+    readonly reason: string,
+  ) {
+    super(`zip: unsafe member name ${JSON.stringify(member)}: ${reason}`);
+  }
+}
+
+// Why a name read from a zip may not be used as a path, or null. Applied on
+// read whatever wrote the zip: a pack comes from a third party.
+export function unsafeNameReason(name: string): string | null {
+  if (name.startsWith("/")) return "is absolute";
+  if (/^[A-Za-z]:/.test(name)) return "has a drive letter";
+  if (name.split("/").some((s) => s === "..")) return "contains a .. segment";
+  if (name.includes("\\")) return "contains a backslash";
+  return null;
+}
+
 // Reads a zip this module wrote: stored members only, each local header
-// agreeing with the central directory, each CRC matching. Throws otherwise.
+// agreeing with the central directory, each CRC matching, and no name that
+// unsafeNameReason refuses. Throws otherwise.
 export function readZip(buf: Buffer): Map<string, Buffer> {
   if (buf.length < 22) throw new Error("zip: too short");
   const endAt = buf.length - 22;
@@ -115,21 +137,24 @@ export function readZip(buf: Buffer): Map<string, Buffer> {
     const commentLen = buf.readUInt16LE(p + 32);
     const localAt = buf.readUInt32LE(p + 42);
     const name = buf.subarray(p + 46, p + 46 + nameLen).toString("utf8");
-    if (method !== 0 || extraLen !== 0 || commentLen !== 0) throw new Error(`zip: ${name}: not a stored member without extras`);
-    if (localAt !== expectLocal) throw new Error(`zip: ${name}: members are not contiguous`);
-    if (buf.readUInt32LE(localAt) !== 0x04034b50) throw new Error(`zip: ${name}: bad local header`);
+    const unsafe = unsafeNameReason(name);
+    if (unsafe !== null) throw new UnsafeMemberNameError(name, unsafe);
+    const q = JSON.stringify(name);
+    if (method !== 0 || extraLen !== 0 || commentLen !== 0) throw new Error(`zip: ${q}: not a stored member without extras`);
+    if (localAt !== expectLocal) throw new Error(`zip: ${q}: members are not contiguous`);
+    if (buf.readUInt32LE(localAt) !== 0x04034b50) throw new Error(`zip: ${q}: bad local header`);
     const lNameLen = buf.readUInt16LE(localAt + 26);
     const lExtra = buf.readUInt16LE(localAt + 28);
     if (lNameLen !== nameLen || lExtra !== 0 || buf.subarray(localAt + 30, localAt + 30 + nameLen).toString("utf8") !== name) {
-      throw new Error(`zip: ${name}: local header disagrees with the central directory`);
+      throw new Error(`zip: ${q}: local header disagrees with the central directory`);
     }
     if (buf.readUInt32LE(localAt + 14) !== crc || buf.readUInt32LE(localAt + 18) !== size || buf.readUInt32LE(localAt + 22) !== size) {
-      throw new Error(`zip: ${name}: local sizes or CRC disagree with the central directory`);
+      throw new Error(`zip: ${q}: local sizes or CRC disagree with the central directory`);
     }
     const dataAt = localAt + 30 + nameLen;
     const data = buf.subarray(dataAt, dataAt + size);
-    if (data.length !== size || crc32(data) !== crc) throw new Error(`zip: ${name}: CRC mismatch`);
-    if (out.has(name)) throw new Error(`zip: duplicate member ${name}`);
+    if (data.length !== size || crc32(data) !== crc) throw new Error(`zip: ${q}: CRC mismatch`);
+    if (out.has(name)) throw new Error(`zip: duplicate member ${q}`);
     out.set(name, Buffer.from(data));
     expectLocal = dataAt + size;
     p += 46 + nameLen;

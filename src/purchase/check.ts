@@ -15,7 +15,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { ProxyCheckpointer } from "../checkpoint.js";
+import { ProxyCheckpointer, type Recorded } from "../checkpoint.js";
 import { appendReceipt } from "../receipt.js";
 import { ensureDir, ensureFile, lockIsLive } from "../trial/files.js";
 import type { TrialWitnessOptions } from "../trial/types.js";
@@ -25,6 +25,7 @@ import {
   isWitnessAccountKey,
   parseWitnessKeyArg,
   witnessPubFromRaw,
+  type WitnessReceipt,
   type WitnessTarget,
 } from "../witness.js";
 import {
@@ -54,6 +55,16 @@ const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
 // earlier than one before it is a regression, so it is never written.
 const MAX_SKEW_MS = 5_000;
 const CLOSE_WITNESS_WAIT_MS = 5_000;
+// The trial recorder's MAX_AWAIT_MS (src/trial/recorder.ts). The recorder
+// clamps a larger value; checkWitnessed refuses it at construction instead,
+// so a caller never waits less than it asked for without knowing.
+const MAX_WITNESS_WAIT_MS = 3_500;
+
+export interface AwaitWitnessOptions {
+  // How long checkWitnessed waits for this decision's own witness receipt:
+  // a positive integer of at most 3,500 ms.
+  timeoutMs: number;
+}
 
 export interface PurchaseCheckOptions {
   // The data directory; `chirindo init --dir <dir>` creates its identity.
@@ -65,6 +76,10 @@ export interface PurchaseCheckOptions {
   // Checkpoints of the chain head go to this witness, asynchronously; a
   // witness failure is a sidecar line and never changes an answer.
   witness?: TrialWitnessOptions;
+  // Off by default. When set, checkWitnessed waits up to timeoutMs for the
+  // witness receipt of the decision's own record. It needs `witness` with a
+  // pinnedKey. check() is unchanged by it.
+  awaitWitness?: AwaitWitnessOptions;
   // The gate clock, for tests. A clock that throws or answers no ISO UTC
   // calendar instant makes every answer deny record-failed (T0 ruling 4).
   now?: () => string;
@@ -94,11 +109,34 @@ export interface CheckResult {
   repeat: boolean;
 }
 
+// What checkWitnessed learned about the witness for this decision's record.
+export type WitnessStatus =
+  // The receipt the witness client accepted for this record's own checkpoint,
+  // every member as received (the object written to the sidecar line).
+  | { status: "witnessed"; receipt: WitnessReceipt }
+  | {
+      status: "unwitnessed";
+      reason: "timeout" | "error" | "refused" | "mismatch" | "fork" | "closed" | "repeat";
+      // The witness client's error string, verbatim, when the reason came from one.
+      code?: string;
+    }
+  // The answer wrote no record (a step 1 refusal or record-failed).
+  | { status: "no-record" };
+
+export interface WitnessedCheckResult extends CheckResult {
+  witness: WitnessStatus;
+}
+
 export interface PurchaseCheck {
   readonly session_id: string;
   readonly dir: string;
   // Synchronous; never throws.
   check(input: CheckInput): CheckResult;
+  // The same decision and record as check(), then a wait of up to
+  // awaitWitness.timeoutMs for the witness receipt of that record. Rejects
+  // when the awaitWitness option is not set. The decision never depends on
+  // the witness.
+  checkWitnessed(input: CheckInput): Promise<WitnessedCheckResult>;
   // Final witness checkpoint (at most 5 s), then the lock is released.
   close(): Promise<void>;
 }
@@ -109,6 +147,8 @@ export interface ResolvedPurchaseOptions {
   serverLabel: string;
   jwksUri?: string;
   witness?: WitnessTarget;
+  // Set only by a valid awaitWitness option.
+  awaitWitnessMs?: number;
   now: () => string;
   log: (line: string) => void;
   appendEntry?: typeof appendReceipt;
@@ -125,7 +165,7 @@ function fail(msg: string): never {
 // verify; nothing after it throws.
 export function createPurchaseCheck(options: PurchaseCheckOptions): PurchaseCheck {
   if (typeof options !== "object" || options === null) fail("options must be an object");
-  const { dir, serverLabel = "purchase-check", jwksUri, witness, now } = options;
+  const { dir, serverLabel = "purchase-check", jwksUri, witness, awaitWitness, now } = options;
   if (typeof dir !== "string" || dir === "") fail("dir must be a non-empty string");
   if (typeof serverLabel !== "string" || serverLabel === "") fail("serverLabel must be a non-empty string");
   if (jwksUri !== undefined) {
@@ -138,14 +178,32 @@ export function createPurchaseCheck(options: PurchaseCheckOptions): PurchaseChec
     if (u.protocol !== "https:") fail("jwksUri must be an https:// URL");
   }
   if (now !== undefined && typeof now !== "function") fail("now must be a function");
+  const awaitWitnessMs = awaitWitness !== undefined ? awaitWitnessMsOf(awaitWitness, witness) : undefined;
   return openPurchaseCheck({
     dir: isAbsolute(dir) ? dir : resolve(process.cwd(), dir),
     serverLabel,
     ...(jwksUri !== undefined ? { jwksUri } : {}),
     ...(witness !== undefined ? { witness: witnessTarget(witness) } : {}),
+    ...(awaitWitnessMs !== undefined ? { awaitWitnessMs } : {}),
     now: now ?? (() => new Date().toISOString()),
     log: (l) => process.stderr.write(l + "\n"),
   });
+}
+
+// The awaitWitness option. A wait is only worth the receipt it returns, so it
+// needs a witness whose key is pinned: without a pin the client takes the key
+// from the same host that signs the receipt (src/witness.ts fetchWitnessKey).
+function awaitWitnessMsOf(a: AwaitWitnessOptions, witness: TrialWitnessOptions | undefined): number {
+  if (typeof a !== "object" || a === null) fail("awaitWitness must be an object { timeoutMs }");
+  if (witness === undefined) fail("awaitWitness needs a witness: set the witness option too");
+  if (typeof witness === "object" && witness !== null && witness.pinnedKey === undefined) {
+    fail("awaitWitness needs witness.pinnedKey: a witness receipt is only checked against a pinned witness key");
+  }
+  const ms = a.timeoutMs;
+  if (!Number.isSafeInteger(ms) || ms <= 0 || ms > MAX_WITNESS_WAIT_MS) {
+    fail(`awaitWitness.timeoutMs must be a positive integer of at most ${MAX_WITNESS_WAIT_MS} ms (a larger value is refused, not reduced)`);
+  }
+  return ms;
 }
 
 // The trial recorder's witness options, read the same way.
@@ -250,6 +308,43 @@ function recordProblem(r: SignedRecord, sessionId: string): string | null {
   return null;
 }
 
+// Internal (not a package export): whether a witness receipt is for this
+// record's own checkpoint. `seq` and `entryHash` are the answer's receipt.
+// The count is compared as the exact string String(seq + 1): never converted
+// to a number, so "03", "3.0" or a later count never match. A receipt for a
+// later checkpoint covers this record but is not this record's.
+export function receiptIsForRecord(receipt: Record<string, unknown>, seq: number, entryHash: string): boolean {
+  const count = receipt["count"];
+  return receipt["last_entry_hash"] === entryHash && typeof count === "string" && count === String(seq + 1);
+}
+
+// Internal (not a package export): the WitnessStatus of a recorded outcome for
+// this record's checkpoint. The reason is mapped from the witness client's
+// error string alone: a witness may itself send a code that reads like one of
+// the client's own (witness_timeout, witness_receipt_mismatch), and it is then
+// labelled as that string says. Every such answer is unwitnessed either way.
+export function witnessStatusOf(outcome: Recorded, seq: number, entryHash: string): WitnessStatus {
+  if (outcome.receipt !== null) {
+    if (!receiptIsForRecord(outcome.receipt, seq, entryHash)) return { status: "unwitnessed", reason: "mismatch" };
+    // The witness saw another hash at this count: not a receipt for this record alone.
+    if (outcome.receipt["fork"] === "true") return { status: "unwitnessed", reason: "fork" };
+    return { status: "witnessed", receipt: outcome.receipt };
+  }
+  const code = outcome.error;
+  // No receipt and no error happens only without a witness, which awaitWitness refuses.
+  if (code === null) return { status: "unwitnessed", reason: "error" };
+  if (code === "witness_timeout" || code === "witness_unreachable") return { status: "unwitnessed", reason: "error", code };
+  if (code === "witness_receipt_mismatch") return { status: "unwitnessed", reason: "mismatch", code };
+  return { status: "unwitnessed", reason: "refused", code };
+}
+
+interface WitnessWait {
+  seq: number;
+  entryHash: string;
+  timer: NodeJS.Timeout;
+  finish: (s: WitnessStatus) => void;
+}
+
 // Internal: opens a check from validated options.
 export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
   const identityPath = join(o.dir, IDENTITY_FILENAME);
@@ -328,6 +423,15 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
   let lastTsMs: number | null = null;
   let closing: Promise<void> | null = null;
   let closed = false;
+  // checkWitnessed's pending waits. Each is answered only by the outcome of
+  // its own record's checkpoint (that entry hash at count seq + 1).
+  const waits = new Set<WitnessWait>();
+  const onOutcome = (cp: { count: number; last_entry_hash: string }, outcome: Recorded): void => {
+    for (const w of [...waits]) {
+      if (w.entryHash !== cp.last_entry_hash || w.seq + 1 !== cp.count) continue;
+      w.finish(witnessStatusOf(outcome, w.seq, w.entryHash));
+    }
+  };
   const checkpointer =
     o.witness !== undefined
       ? new ProxyCheckpointer({
@@ -339,6 +443,8 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
           now: () => new Date().toISOString(),
           // Signed from the in-memory head, never by re-reading the chain (T2 ruling 3).
           head: () => ({ sessionId, count: head.seq, lastEntryHash: head.prevHash }),
+          // Only with awaitWitness, so check() without it runs exactly as before.
+          ...(o.awaitWitnessMs !== undefined ? { onOutcome } : {}),
         })
       : null;
 
@@ -497,18 +603,50 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
     return write(j.reasons.length === 0 ? "allow" : "deny", j.reasons, j.exceeded, j.card_limits, p.digest, p.order, at);
   };
 
+  const checkOnce = (input: CheckInput): CheckResult => {
+    try {
+      return run(input);
+    } catch {
+      return recordFailed(null);
+    }
+  };
+
   return {
     session_id: sessionId,
     dir: o.dir,
     check(input) {
-      try {
-        return run(input);
-      } catch {
-        return recordFailed(null);
-      }
+      return checkOnce(input);
+    },
+    async checkWitnessed(input) {
+      const ms = o.awaitWitnessMs;
+      if (ms === undefined) throw new Error("checkWitnessed: the awaitWitness option is not set; pass awaitWitness: { timeoutMs } (with a pinned witness key) to createPurchaseCheck");
+      // The same decision and record as check(), through the same path.
+      const r = checkOnce(input);
+      if (r.receipt === null) return { ...r, witness: { status: "no-record" } };
+      // A repeat wrote nothing new; its receipt is the earlier allow's.
+      if (r.repeat) return { ...r, witness: { status: "unwitnessed", reason: "repeat" } };
+      const { seq, entry_hash } = r.receipt;
+      // Registered in this synchronous turn, before any await: the POST starts
+      // only after setImmediate, so no outcome can arrive before this wait.
+      return await new Promise<WitnessedCheckResult>((done) => {
+        const w: WitnessWait = {
+          seq,
+          entryHash: entry_hash,
+          timer: setTimeout(() => w.finish({ status: "unwitnessed", reason: "timeout" }), ms),
+          finish: (s) => {
+            clearTimeout(w.timer);
+            waits.delete(w);
+            done({ ...r, witness: s });
+          },
+        };
+        waits.add(w);
+      });
     },
     close() {
       if (closing !== null) return closing;
+      // Pending waits read closed, before the shutdown below can record a
+      // witness_timeout for their checkpoints; no timer is left open.
+      for (const w of [...waits]) w.finish({ status: "unwitnessed", reason: "closed" });
       closing = (async () => {
         try {
           await checkpointer?.shutdown(head.seq, CLOSE_WITNESS_WAIT_MS);

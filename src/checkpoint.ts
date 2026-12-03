@@ -72,7 +72,7 @@ export function appendSidecarLine(sidecarPath: string, line: SidecarLine): void 
 }
 
 // Without --witness a checkpoint is recorded with neither receipt nor error.
-type Recorded = WitnessOutcome | { receipt: null; error: null };
+export type Recorded = WitnessOutcome | { receipt: null; error: null };
 
 export interface ProxyCheckpointOptions {
   chainPath: string;
@@ -87,6 +87,12 @@ export interface ProxyCheckpointOptions {
   // bytes equal the re-read path's for the same head and ts. The proxy does
   // not set it; the purchase check does (B-432 T2 ruling 3).
   head?: () => { sessionId: string; count: number; lastEntryHash: string };
+  // OPTIONAL: called once for each checkpoint whose outcome is recorded, after
+  // the sidecar write was attempted (whether it succeeded or not), with the
+  // outcome exactly as written there. It is how the purchase check's
+  // checkWitnessed learns its own checkpoint's receipt without reading the
+  // sidecar. A throw inside it is caught here. The proxy does not set it.
+  onOutcome?: (cp: SignedCheckpoint, outcome: Recorded) => void;
 }
 
 // The proxy's checkpoint driver. Building a checkpoint is synchronous (it must
@@ -211,6 +217,7 @@ export class ProxyCheckpointer {
       });
     } catch (e) {
       this.o.log(`[chirindo] sidecar write failed: ${(e as Error).message}`);
+      this.notify(cp, outcome);
       return;
     }
     if (this.last !== null && this.last.count === cp.count && this.last.hash === cp.last_entry_hash) {
@@ -224,6 +231,18 @@ export class ProxyCheckpointer {
         this.upgradeHinted = true;
         this.o.log(upgradeHintLine(outcome.error, outcome.upgrade));
       }
+    }
+    this.notify(cp, outcome);
+  }
+
+  // The hook never throws into the queue: a waiter's bug must not stop later
+  // checkpoints from being recorded.
+  private notify(cp: SignedCheckpoint, outcome: Recorded): void {
+    if (this.o.onOutcome === undefined) return;
+    try {
+      this.o.onOutcome(cp, outcome);
+    } catch {
+      /* caught here, never reaches the queue */
     }
   }
 }

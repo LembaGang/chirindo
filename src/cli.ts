@@ -149,7 +149,7 @@ Usage:
                        [--witness <base-url> --witness-key <hex|jwk-file> --witness-name <name>
                         | --witness-file-only --witness-key <hex|jwk-file> [--witness-name <name>]]
                        [--now <Z-instant>] [--allow-failed] [--same-party]
-  chirindo issuer-pack-check <pack.zip>
+  chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]
   chirindo payment verify <attestation.json> --rpc <url> [--rpc <url2>]
                        --pay-to <0x-address> [--receipt <file>]
                        [--keys <file|https-url>] [--json]
@@ -224,7 +224,10 @@ Issuer pack:
   exits 2 invalid-input, 3 chain-broken, 4 decision-without-instruction or
   decision-without-args, 5 no-records, 6 consent-missing, 7 shared-chain or
   several-instructions (one customer per pack). issuer-pack-check checks a
-  pack offline from its members alone: exit 0 when every check passes.
+  pack offline from its members alone and ends with VERDICT OK, FAIL or
+  NOT-VERIFIED: exit 0 only for OK, 1 for FAIL or NOT-VERIFIED.
+  --expect-thumbprint (repeatable) pins the gate key; --json prints one JSON
+  object (v issuer-pack-check-result/1) instead of the lines.
 
 Purchase check:
   purchase-check serves POST /v1/check ({ "instruction": "<JSON text>",
@@ -1544,9 +1547,15 @@ async function cmdIssuerPack(args: ParsedArgs): Promise<number> {
 async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
   const p = args.positional[0];
   if (p === undefined) {
-    process.stderr.write("usage: chirindo issuer-pack-check <pack.zip>\n");
+    process.stderr.write("usage: chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]\n");
     return 2;
   }
+  // A pin given with no value is a usage error, never an unpinned check.
+  if (args.flags.get("expect-thumbprint") === true) {
+    process.stderr.write("usage: chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]\n");
+    return 2;
+  }
+  const expectThumbprints = args.multi.get("expect-thumbprint") ?? [];
   let bytes: Buffer;
   try {
     bytes = readFileSync(resolvePath(p));
@@ -1554,8 +1563,19 @@ async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
     process.stderr.write(`chirindo issuer-pack-check: cannot read ${p} (${(e as NodeJS.ErrnoException).code ?? "error"})\n`);
     return 2;
   }
-  const c = await checkIssuerPack(bytes);
-  process.stdout.write(c.lines.join("\n") + "\n");
+  const c = await checkIssuerPack(bytes, { expectThumbprints });
+  if (args.flags.get("json") === true) {
+    process.stdout.write(
+      JSON.stringify({
+        v: "issuer-pack-check-result/1",
+        verdict: c.verdict,
+        provider_thumbprint: c.provider_thumbprint,
+        gate_thumbprint: c.gate_thumbprint,
+        gate_pinned: c.gate_pinned,
+        checks: c.checks.map((k) => ({ id: k.id, state: k.state, message: k.message })),
+      }) + "\n",
+    );
+  } else process.stdout.write(c.lines.join("\n") + "\n");
   return c.ok ? 0 : 1;
 }
 
