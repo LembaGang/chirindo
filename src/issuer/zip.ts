@@ -140,9 +140,11 @@ export function unsafeNameReason(name: string): string | null {
 }
 
 // Names that one file system may take for the same file: case, NFC against
-// NFD, and an NTFS ::$DATA stream suffix all fold to one key.
-function aliasKey(name: string): string {
-  return name.replace(/::\$DATA$/i, "").normalize("NFC").toUpperCase().toLowerCase();
+// NFD, and an NTFS ::$DATA stream suffix all fold to one key. Lower case comes
+// first, so the small sharp s (U+00DF) and the capital (U+1E9E) fold together.
+// Internal (not a package export): the checker's folder test uses it too.
+export function aliasKey(name: string): string {
+  return name.replace(/::\$DATA$/i, "").normalize("NFC").toLowerCase().toUpperCase().toLowerCase();
 }
 
 // Reads a zip this module wrote: stored members only, each local header

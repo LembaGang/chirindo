@@ -53,7 +53,7 @@ import {
   type MappingRow,
   type PackLimit,
 } from "./texts.js";
-import { quoteName, REFUSED_CHARS, unsafeNameReason, writeZip } from "./zip.js";
+import { aliasKey, quoteName, REFUSED_CHARS, unsafeNameReason, writeZip } from "./zip.js";
 
 export type Selection =
   | { kind: "range"; from: string; to: string }
@@ -630,6 +630,8 @@ function thumbprintOfX(x: unknown): string {
 
 const REFUSED_ALL = new RegExp(REFUSED_CHARS.source, "g");
 const CHAIN_MEMBER_RE = /^chains\/[0-9a-f]{32}\.jsonl$/;
+// The folders the checker reads by their exact lower-case names.
+const CHECKED_FOLDERS = ["chains/", "witness/", "instructions/", "keys/"];
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 // Why a parsed MANIFEST.json cannot be read as a list of members, or null:
@@ -639,6 +641,7 @@ function manifestProblem(manifest: unknown): string | null {
   if (!isPlainObject(manifest)) return "MANIFEST.json is not a JSON object";
   const list = manifest["members"];
   if (!Array.isArray(list)) return "MANIFEST.json members is not a list";
+  const seen = new Map<string, number>();
   for (let i = 0; i < list.length; i++) {
     const e: unknown = list[i];
     const at = `MANIFEST.json members[${i}]`;
@@ -647,6 +650,9 @@ function manifestProblem(manifest: unknown): string | null {
     if (typeof path !== "string") return `${at}.path is not a string`;
     const why = unsafeNameReason(path);
     if (why !== null) return `${at}.path ${quoteName(path)} ${why}`;
+    const j = seen.get(path);
+    if (j !== undefined) return `${at}.path ${quoteName(path)} is already listed at members[${j}]`;
+    seen.set(path, i);
     if (typeof e["sha256"] !== "string") return `${at}.sha256 is not a string`;
     const bytes = e["bytes"];
     if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0) return `${at}.bytes is not a non-negative integer`;
@@ -709,6 +715,13 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
         bad("member-names", `unsafe member name ${quoteName(p)}: does not resolve to a path inside the checker's temp folder; nothing was written to disk`);
         return done();
       }
+    }
+    // A member whose top folder differs from one the checker reads only by
+    // case or Unicode normalization is read under none of them, and a file
+    // system that folds case would put it in that folder, so it fails.
+    for (const p of [...z.keys()].sort()) {
+      const folder = CHECKED_FOLDERS.find((f) => aliasKey(p).startsWith(f));
+      if (folder !== undefined && !p.startsWith(folder)) bad("member-names", `${quoteName(p)}: a member under a folder that differs from ${folder} only by case or Unicode normalization`);
     }
 
     const mBytes = z.get("MANIFEST.json");
@@ -874,6 +887,12 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
             });
             if (wv.code !== 0) bad("chain", `${quoteName(p)} with ${quoteName(sidecar)}: ${wv.text.split("\n")[0]}`);
             else add("chain", "PASS", `${quoteName(p)}: ${wv.text.split("\n").join(" | ")}`);
+          } else if (sidecarBytes !== undefined) {
+            // A sidecar the pack carries but cannot check is never called
+            // absent: the chain is NOT-VERIFIED, so the verdict is too unless
+            // a check fails (done(), above).
+            const missing = [keyJson === undefined ? "witness/witness-key.json" : null, keyJwk === undefined ? "witness/witness-key.jwk" : null].filter((m) => m !== null);
+            add("chain", "NOT-VERIFIED", `${quoteName(p)}: ${f.line.split("\n")[0]}; witness sidecar ${quoteName(sidecar)} is in the pack but was not checked, because the witness key is not in the pack (missing ${missing.join(" and ")})`);
           } else add("chain", "PASS", `${quoteName(p)}: ${f.line.split("\n")[0]} (no witness sidecar in the pack)`);
         } catch (e) {
           bad("chain", `${quoteName(p)}: ${errorText(e)}`);
