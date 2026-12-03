@@ -159,3 +159,9 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(^|/)test/otel-receiver\.test\.ts$''']
 regexes = ['''^vk-b481-secret$''']
+[[allowlists]]
+description = "Conformance corpus payment-ref vectors (B-525): the same deterministic test-key thumbprint as the byte-invariance fixtures, public by construction"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)conformance/vectors-v1\.json$''']
+regexes = ['''^--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck$''']
