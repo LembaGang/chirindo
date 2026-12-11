@@ -34,6 +34,7 @@ import {
   readIdentityFile,
   rfc7638Thumbprint,
   runVerify,
+  strictJsonParse,
   type SignedRecord,
 } from "../vendor/recorder/index.js";
 import { collectReceiptsFromWitness, sidecarPathFor, verifyAgainstWitness, type WitnessPub } from "../witness.js";
@@ -583,6 +584,7 @@ export type PackCheckId =
   | "gate-key"
   | "gate-pin"
   | "instruction"
+  | "witness-key"
   | "chain";
 export interface PackCheckEntry {
   id: PackCheckId;
@@ -852,8 +854,50 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
       if (gBytes !== undefined) writeFileSync(identityPath, gBytes);
       const keyJson = z.get("witness/witness-key.json");
       const keyJwk = z.get("witness/witness-key.jwk");
-      const keyPath = join(dir, "witness-key.jwk");
-      let keyWritten = false;
+      const { parseWitnessKeyArg, witnessPubFromRaw } = await import("../witness.js");
+
+      // The witness key, used only when both key files read and name one key:
+      // public_key_hex is the JWK's x, public_key_id is the JWK's kid when the
+      // JWK states one, and witness_name is a name. Either file disagreeing or
+      // not reading fails the pack, and no witness evidence is checked under it.
+      let wkey: { pinned: WitnessPub; name: string } | null = null;
+      if (keyJson !== undefined && keyJwk !== undefined) {
+        const before = checks.length;
+        let jwk: { raw: Buffer; jwkKid?: string } | null = null;
+        try {
+          const keyPath = join(dir, "witness-key.jwk");
+          writeFileSync(keyPath, keyJwk);
+          jwk = parseWitnessKeyArg(keyPath);
+        } catch (e) {
+          bad("witness-key", `witness/witness-key.jwk does not read (${errorText(e)})`);
+        }
+        let k: Obj | null = null;
+        try {
+          const parsed = strictJsonParse(keyJson.toString("utf8"));
+          if (!isPlainObject(parsed)) throw new Error("not a JSON object");
+          k = parsed;
+        } catch (e) {
+          bad("witness-key", `witness/witness-key.json does not read (${errorText(e)})`);
+        }
+        if (jwk !== null && k !== null) {
+          const jwkHex = jwk.raw.toString("hex");
+          const hex = k["public_key_hex"];
+          const id = k["public_key_id"];
+          const name = k["witness_name"];
+          if (hex !== jwkHex) {
+            const shown = typeof hex === "string" && /^[0-9a-f]{64}$/.test(hex) ? hex : JSON.stringify(hex ?? null);
+            bad("witness-key", `witness/witness-key.json public_key_hex ${shown} is not the key in witness/witness-key.jwk (${jwkHex})`);
+          }
+          if (typeof id !== "string" || id.length === 0) bad("witness-key", `witness/witness-key.json public_key_id is ${JSON.stringify(id ?? null)}, not a key id`);
+          else if (jwk.jwkKid !== undefined && id !== jwk.jwkKid) bad("witness-key", `witness/witness-key.json public_key_id ${JSON.stringify(id)} is not the kid in witness/witness-key.jwk (${JSON.stringify(jwk.jwkKid)})`);
+          if (typeof name !== "string" || name.length === 0) bad("witness-key", `witness/witness-key.json witness_name is ${JSON.stringify(name ?? null)}, not a witness name`);
+          if (checks.length === before) {
+            wkey = { pinned: { pubObj: witnessPubFromRaw(jwk.raw), hex: jwkHex, id: id as string }, name: name as string };
+            add("witness-key", "PASS", `witness/witness-key.json and witness/witness-key.jwk name one key: ${jwkHex}, key id ${JSON.stringify(id)}, witness ${JSON.stringify(name)}`);
+          }
+        }
+      }
+
       for (const [i, p] of chainNames.entries()) {
         try {
           const session = p.slice("chains/".length, -".jsonl".length);
@@ -865,35 +909,54 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
             bad("chain", `${quoteName(p)}: ${f.line.split("\n")[0]}`);
             continue;
           }
+          // The chain's witness evidence: the sidecar the gate wrote, and the
+          // receipts the pack's builder collected from the witness. Each one the
+          // pack carries is checked; none is skipped, and one that passes does
+          // not cover for another that does not.
           const sidecar = `witness/${session}.witness.ndjson`;
+          const receiptsName = `witness/${session}.receipts.json`;
           const sidecarBytes = z.get(sidecar);
-          if (sidecarBytes !== undefined && keyJwk !== undefined && keyJson !== undefined) {
-            const { parseWitnessKeyArg, witnessPubFromRaw } = await import("../witness.js");
-            const k = JSON.parse(keyJson.toString("utf8")) as Obj;
-            if (!keyWritten) {
-              writeFileSync(keyPath, keyJwk);
-              keyWritten = true;
-            }
-            const raw = parseWitnessKeyArg(keyPath).raw;
-            const sidecarPath = join(dir, `sidecar-${i}.ndjson`);
-            writeFileSync(sidecarPath, sidecarBytes);
-            const wv = await verifyAgainstWitness({
-              chainPath,
-              validText: f.line,
-              validExit: f.exitCode,
-              witnessName: String(k["witness_name"]),
-              sidecarPath,
-              pinned: { pubObj: witnessPubFromRaw(raw), hex: raw.toString("hex"), id: String(k["public_key_id"]) },
-            });
-            if (wv.code !== 0) bad("chain", `${quoteName(p)} with ${quoteName(sidecar)}: ${wv.text.split("\n")[0]}`);
-            else add("chain", "PASS", `${quoteName(p)}: ${wv.text.split("\n").join(" | ")}`);
-          } else if (sidecarBytes !== undefined) {
-            // A sidecar the pack carries but cannot check is never called
+          const receiptsBytes = z.get(receiptsName);
+          if (sidecarBytes === undefined && receiptsBytes === undefined) {
+            add("chain", "PASS", `${quoteName(p)}: ${f.line.split("\n")[0]} (no witness sidecar in the pack)`);
+            continue;
+          }
+          if (wkey === null) {
+            // Evidence the pack carries but cannot check is never called
             // absent: the chain is NOT-VERIFIED, so the verdict is too unless
             // a check fails (done(), above).
+            const what = [sidecarBytes !== undefined ? `witness sidecar ${quoteName(sidecar)}` : null, receiptsBytes !== undefined ? `witness receipts ${quoteName(receiptsName)}` : null].filter((m) => m !== null);
+            const [is, was] = what.length > 1 ? ["are", "were"] : ["is", "was"];
             const missing = [keyJson === undefined ? "witness/witness-key.json" : null, keyJwk === undefined ? "witness/witness-key.jwk" : null].filter((m) => m !== null);
-            add("chain", "NOT-VERIFIED", `${quoteName(p)}: ${f.line.split("\n")[0]}; witness sidecar ${quoteName(sidecar)} is in the pack but was not checked, because the witness key is not in the pack (missing ${missing.join(" and ")})`);
-          } else add("chain", "PASS", `${quoteName(p)}: ${f.line.split("\n")[0]} (no witness sidecar in the pack)`);
+            const why = missing.length > 0 ? `the witness key is not in the pack (missing ${missing.join(" and ")})` : "the witness key files in the pack do not read or do not agree (see the witness-key check)";
+            add("chain", "NOT-VERIFIED", `${quoteName(p)}: ${f.line.split("\n")[0]}; ${what.join(" and ")} ${is} in the pack but ${was} not checked, because ${why}`);
+            continue;
+          }
+          const common = { chainPath, validText: f.line, validExit: f.exitCode, witnessName: wkey.name, pinned: wkey.pinned };
+          if (sidecarBytes !== undefined) {
+            const sidecarPath = join(dir, `sidecar-${i}.ndjson`);
+            writeFileSync(sidecarPath, sidecarBytes);
+            const wv = await verifyAgainstWitness({ ...common, sidecarPath });
+            if (wv.code !== 0) bad("chain", `${quoteName(p)} with ${quoteName(sidecar)}: ${wv.text.split("\n")[0]}`);
+            else add("chain", "PASS", `${quoteName(p)}: ${wv.text.split("\n").join(" | ")}`);
+          }
+          if (receiptsBytes !== undefined) {
+            const at = `${quoteName(p)} with ${quoteName(receiptsName)}`;
+            let list: unknown;
+            try {
+              list = strictJsonParse(receiptsBytes.toString("utf8"));
+            } catch (e) {
+              bad("chain", `${at}: ${quoteName(receiptsName)} does not read as JSON (${errorText(e)})`);
+              continue;
+            }
+            if (!Array.isArray(list)) {
+              bad("chain", `${at}: ${quoteName(receiptsName)} is not a JSON list of witness receipts`);
+              continue;
+            }
+            const wv = await verifyAgainstWitness({ ...common, receipts: list, receiptsLabel: "receipts carried in the pack" });
+            if (wv.code !== 0) bad("chain", `${at}: ${wv.text.split("\n")[0]}`);
+            else add("chain", "PASS", `${at}: ${wv.text.split("\n").join(" | ")}`);
+          }
         } catch (e) {
           bad("chain", `${quoteName(p)}: ${errorText(e)}`);
         }

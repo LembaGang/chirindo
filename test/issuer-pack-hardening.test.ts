@@ -103,7 +103,7 @@ function witnessMembers(opts: { badJson?: boolean; badJwk?: boolean }): Record<s
   const hex = Buffer.from(k.x, "base64url").toString("hex");
   return {
     [`witness/${session}.witness.ndjson`]: Buffer.from("\n"),
-    "witness/witness-key.json": opts.badJson === true ? Buffer.from("{not json") : bytesOf({ public_key_hex: hex, public_key_id: "own-witness", witness_name: "own" }),
+    "witness/witness-key.json": opts.badJson === true ? Buffer.from("{not json") : bytesOf({ public_key_hex: hex, public_key_id: k.tp, witness_name: "own" }),
     "witness/witness-key.jwk": opts.badJwk === true ? bytesOf({ kty: "OKP", crv: "Ed25519", x: "short" }) : bytesOf(publicJwkOf(k)),
   };
 }
@@ -231,7 +231,10 @@ const longSegment = "a".repeat(256);
 const longName = [1, 2, 3, 4].map((n) => String(n).repeat(255)).join("/") + "/c";
 function s1Packs(): Record<string, Crafted[]> {
   const [chain] = chainOf(good.zip);
-  const chainFail = [{ id: "chain", state: "FAIL", message: expect.stringMatching(new RegExp(`^${quoteName(chain!).replace(/[/.]/g, "\\$&")}: `)) }];
+  const keyFail = (file: string) => [
+    { id: "witness-key", state: "FAIL", message: expect.stringMatching(new RegExp(`^${file.replace(/[/.]/g, "\\$&")} does not read \\(`)) },
+    { id: "chain", state: "NOT-VERIFIED", message: expect.stringMatching(new RegExp(`^${quoteName(chain!).replace(/[/.]/g, "\\$&")}: .*because the witness key files in the pack do not read or do not agree`)) },
+  ];
   const named = (name: string, reason: string): Crafted => ({ zip: craftZip([["readme.txt", Buffer.from("hello")], [name, Buffer.from("payload")]]), expected: [memberNamesFail(name, reason)] });
   return {
     "TF2-S1-01": [{ zip: withManifest(Buffer.from("null")), expected: [{ id: "manifest", state: "FAIL", message: "MANIFEST.json is not a JSON object" }] }],
@@ -245,8 +248,10 @@ function s1Packs(): Record<string, Crafted[]> {
       { zip: writeZip([{ path: longName, data: Buffer.from("1") }], new Date(NOW)), expected: [memberNamesFail(longName, "is longer than 1024 bytes")] },
     ],
     "TF2-S1-08": [named("a\u0001b.txt", "contains the character U+0001"), named("a\u0009b.txt", "contains the character U+0009"), named("a\u001fb.txt", "contains the character U+001F")],
-    "TF2-S1-09": [{ zip: withMembers(witnessMembers({ badJson: true })), expected: chainFail }],
-    "TF2-S1-10": [{ zip: withMembers(witnessMembers({ badJwk: true })), expected: chainFail }],
+    // The bad key file fails the pack under its own check, and the chain's
+    // sidecar is then not checked under either key file (NOT-VERIFIED).
+    "TF2-S1-09": [{ zip: withMembers(witnessMembers({ badJson: true })), expected: keyFail("witness/witness-key.json") }],
+    "TF2-S1-10": [{ zip: withMembers(witnessMembers({ badJwk: true })), expected: keyFail("witness/witness-key.jwk") }],
   };
 }
 

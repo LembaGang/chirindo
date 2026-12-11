@@ -4,7 +4,7 @@
 // examples), one customer instruction per chain, every chain witnessed by the
 // in-process stub witness.
 
-import { createHash, createPublicKey, verify as edVerify, type KeyObject } from "node:crypto";
+import { createHash, createPublicKey, sign as edSign, verify as edVerify, type KeyObject } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -15,7 +15,7 @@ import { readZip, writeZip } from "../src/issuer/zip.js";
 import { createPurchaseCheck } from "../src/purchase/check.js";
 import { mapBasisTheoryAllowance, mapCrossmintOrderIntent, mapPravaMandate } from "../src/purchase/mappers.js";
 import { signInstruction, jcsSha256 } from "../src/purchase/m6.js";
-import { writeIdentity } from "../src/vendor/recorder/index.js";
+import { jcs, writeIdentity } from "../src/vendor/recorder/index.js";
 import { cleanupTmpDir, makeTmpDir, runCli } from "./helpers.js";
 import { GATE, keyFromSeed, type Key } from "./purchase-helpers.js";
 import { ROOT } from "./trial-helpers.js";
@@ -530,3 +530,65 @@ describe("B-439 issuer-pack: the zip", () => {
     rmSync(out, { force: true });
   });
 });
+
+describe("issuer-pack: a pack built online carries the witness's receipts, and the checker reads them", () => {
+  const online = (): Partial<IssuerPackOptions> => ({
+    witness: { mode: "online", baseUrl: stub.url, pinned: { pubObj: createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(stub.publicKeyHex, "hex").toString("base64url") }, format: "jwk" }), hex: stub.publicKeyHex, id: stub.keyId }, name: STUB_WITNESS_NAME },
+  });
+
+  it("an online pack's receipts.json passes as built, with and without the sidecar beside it", { timeout: 2 * CLI_TIMEOUT }, async () => {
+    const e = ex[0]!;
+    const r = await buildIssuerPack(opts(e, online()));
+    if (!r.ok) throw new Error(`expected a pack, got ${r.refusal}: ${r.message}`);
+    const receipts = `witness/${e.session}.receipts.json`;
+    const sidecar = `witness/${e.session}.witness.ndjson`;
+    const z = readZip(r.zip);
+    expect([z.has(receipts), z.has(sidecar)]).toEqual([true, true]);
+    expect((JSON.parse(z.get(receipts)!.toString("utf8")) as unknown[]).length).toBeGreaterThan(0);
+    const c = await checkIssuerPack(r.zip);
+    expect(c.checks.filter((k) => k.state !== "PASS")).toEqual([]);
+    expect(c.checks.filter((k) => k.id === "chain" && k.message.includes(receipts) && k.message.includes("WITNESSED through count 3"))).toHaveLength(1);
+    expect(c.verdict).toBe("OK");
+    // The builder's receipts alone, the sidecar taken out of the pack.
+    const alone = resign(r.zip, e.key.priv, (m) => m.delete(sidecar));
+    const a = await checkIssuerPack(alone);
+    expect(a.checks.filter((k) => k.state !== "PASS")).toEqual([]);
+    expect(a.verdict).toBe("OK");
+  });
+
+  it("the same pack with its receipts.json replaced by junk, and re-signed by the provider, fails", { timeout: 2 * CLI_TIMEOUT }, async () => {
+    const e = ex[0]!;
+    const r = await buildIssuerPack(opts(e, online()));
+    if (!r.ok) throw new Error(`expected a pack, got ${r.refusal}: ${r.message}`);
+    const receipts = `witness/${e.session}.receipts.json`;
+    const sidecar = `witness/${e.session}.witness.ndjson`;
+    for (const junk of [Buffer.from("garbage"), Buffer.alloc(0), Buffer.from("[]"), Buffer.from('{"receipts":[]}')]) {
+      for (const dropSidecar of [false, true]) {
+        const zip = resign(r.zip, e.key.priv, (m) => {
+          m.set(receipts, junk);
+          if (dropSidecar) m.delete(sidecar);
+        });
+        const c = await checkIssuerPack(zip);
+        expect([junk.toString(), dropSidecar, c.verdict, c.lines[c.lines.length - 1]]).toEqual([junk.toString(), dropSidecar, "FAIL", "VERDICT FAIL"]);
+        expect(c.checks.filter((k) => k.state === "FAIL").map((k) => k.id)).toEqual(["chain"]);
+      }
+    }
+  });
+});
+
+// The pack after `edit` changes its members, with every manifest entry brought
+// up to date and MANIFEST.json re-signed by `signer` (the provider's key).
+function resign(zip: Buffer, signer: KeyObject, edit: (members: Map<string, Buffer>) => void): Buffer {
+  const z = readZip(zip);
+  edit(z);
+  const manifest = JSON.parse(z.get("MANIFEST.json")!.toString("utf8")) as { members: { path: string; sha256: string; bytes: number }[] } & Obj;
+  manifest.members = manifest.members
+    .filter((m) => z.has(m.path))
+    .map((m) => ({ ...m, sha256: `sha256:${createHash("sha256").update(z.get(m.path)!).digest("hex")}`, bytes: z.get(m.path)!.length }));
+  const mBytes = Buffer.from(jcs(manifest), "utf8");
+  const sig = JSON.parse(z.get("MANIFEST.sig")!.toString("utf8")) as Obj;
+  sig["sig"] = edSign(null, mBytes, signer).toString("base64url");
+  z.set("MANIFEST.json", mBytes);
+  z.set("MANIFEST.sig", Buffer.from(JSON.stringify(sig), "utf8"));
+  return writeZip([...z.entries()].map(([path, data]) => ({ path, data })), new Date(NOW));
+}

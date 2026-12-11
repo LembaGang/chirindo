@@ -52,7 +52,7 @@ describe("TF2 S2 issuer-pack check: the files it writes", () => {
     const zip = resign(good.zip, good.provider.priv, (z, m) => {
       const add: Record<string, Buffer> = {
         [`witness/${session}.witness.ndjson`]: Buffer.from("\n"),
-        "witness/witness-key.json": bytesOf({ public_key_hex: Buffer.from(k.x, "base64url").toString("hex"), public_key_id: "own-witness", witness_name: "own" }),
+        "witness/witness-key.json": bytesOf({ public_key_hex: Buffer.from(k.x, "base64url").toString("hex"), public_key_id: k.tp, witness_name: "own" }),
         "witness/witness-key.jwk": bytesOf(publicJwkOf(k)),
       };
       for (const [p, b] of Object.entries(add)) {
