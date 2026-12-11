@@ -559,7 +559,12 @@ export interface WitnessVerifyInput {
   witnessName: string;
   baseUrl?: string; // --witness
   sidecarPath?: string; // --witness-file
-  pinned?: WitnessPub; // --witness-key (required with --witness-file)
+  // Receipts already read from a file (the issuer-pack checker's
+  // witness/<session>.receipts.json), checked exactly as a sidecar's are.
+  // Requires `pinned`.
+  receipts?: unknown[];
+  receiptsLabel?: string; // printed where a sidecar prints "sidecar supplied by the operator"
+  pinned?: WitnessPub; // --witness-key (required with --witness-file and with receipts)
 }
 
 export async function verifyAgainstWitness(
@@ -569,12 +574,15 @@ export async function verifyAgainstWitness(
   const kid = records[0]!.kid;
   const sessionId = records[0]!.session_id;
   const entryHashes = records.map((r) => entryHashOfCanonical(jcsBytes(contentOf(r))));
-  const fromSidecar = input.baseUrl === undefined;
+  const fromReceipts = input.receipts !== undefined;
+  const fromSidecar = !fromReceipts && input.baseUrl === undefined;
   const noWitness = `NO WITNESS: chain VALID, no witness receipts for kid ${kid} session ${sessionId}`;
 
-  const collected = fromSidecar
-    ? collectReceiptsFromSidecar(input.sidecarPath!)
-    : await collectReceiptsFromWitness(input.baseUrl!, kid, sessionId);
+  const collected: Collected = fromReceipts
+    ? { ok: true, receipts: input.receipts! }
+    : fromSidecar
+      ? collectReceiptsFromSidecar(input.sidecarPath!)
+      : await collectReceiptsFromWitness(input.baseUrl!, kid, sessionId);
   if (!collected.ok) {
     return { text: `UNVERIFIABLE — witness receipts unavailable: ${collected.reason}`, code: 1 };
   }
@@ -585,6 +593,10 @@ export async function verifyAgainstWitness(
   let wk = input.pinned;
   let unpinnedNote: string | undefined;
   if (wk === undefined) {
+    // Only a witness URL can supply a key; receipts from a file need a pin.
+    if (input.baseUrl === undefined) {
+      return { text: "UNVERIFIABLE — witness receipts unavailable: no witness key given", code: 1 };
+    }
     const keyId = collected.receipts
       .map((r) =>
         typeof r === "object" && r !== null ? (r as Record<string, unknown>)["public_key_id"] : undefined,
@@ -612,7 +624,7 @@ export async function verifyAgainstWitness(
       input.validText,
       `WITNESSED through count ${check.throughCount}, received_at ${check.receivedAt}, witness key ${wk.hex}`,
       `${check.unprotected} records after the last witnessed checkpoint are not witness-protected` +
-        (fromSidecar ? " (sidecar supplied by the operator)" : ""),
+        (fromSidecar ? " (sidecar supplied by the operator)" : fromReceipts ? ` (${input.receiptsLabel ?? "receipts supplied from a file"})` : ""),
     );
     code = input.validExit;
   } else if (check.kind === "none") {
