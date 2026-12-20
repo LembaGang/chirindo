@@ -6,7 +6,8 @@
 // with a commit and push of the history directory after each:
 //
 //   node scripts/key-history-job.mjs --phase observe --dir <history-dir>
-//        --url <jwks-url> [--url ...] --witness-key <hex|jwk-file>
+//        --url <jwks-url> [--url ...] [--grant-issuers <file>]
+//        --witness-key <hex|jwk-file>
 //        [--witness <base-url>] [--witness-name <name>] [--observer <iss>]
 //   (commit and push <history-dir>; stop the job if the push fails)
 //   node scripts/key-history-job.mjs --phase witness --dir <history-dir>
@@ -14,6 +15,13 @@
 //        [--witness <base-url>] [--witness-name <name>] [--observer <iss>]
 //        [--no-git-check]
 //   (commit and push <history-dir> again)
+//
+// --grant-issuers (L-18) records the registered JWK Set of each Workload
+// Identity Provider in a grant issuers file (a JSON list of { iss, jwks }, the
+// file the purchase check's grant option and issuer-pack --grant-issuers
+// read), each under urn:chirindo:registered-jwks:<iss>. A platform that
+// publishes its keys at a URL is recorded with --url instead. Either or both;
+// at least one --url or --grant-issuers for observe.
 //
 // observe sends no checkpoint and takes no account key. witness observes
 // nothing (no --url) and first checks that <history-dir> is committed and its
@@ -31,7 +39,7 @@
 // usage or setup error, including a store the run refuses to touch and, for
 // witness, a history that is not committed and pushed. Nothing is sent on 2.
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -53,6 +61,7 @@ try {
       phase: { type: "string" },
       dir: { type: "string" },
       url: { type: "string", multiple: true },
+      "grant-issuers": { type: "string" },
       "witness-key": { type: "string" },
       "account-key-file": { type: "string" },
       witness: { type: "string", default: "https://api.headlessoracle.com" },
@@ -68,8 +77,19 @@ try {
 const phase = a.phase ?? "both";
 if (!["observe", "witness", "both"].includes(phase)) usage("--phase must be observe or witness");
 if (!a.dir || !a["witness-key"]) usage("--dir and --witness-key are required");
-if (phase === "witness" && a.url?.length) usage("--phase witness observes nothing: give no --url");
-if (phase !== "witness" && !a.url?.length) usage("--url is required");
+if (phase === "witness" && (a.url?.length || a["grant-issuers"])) usage("--phase witness observes nothing: give no --url and no --grant-issuers");
+if (phase !== "witness" && !a.url?.length && !a["grant-issuers"]) usage("--url or --grant-issuers is required");
+let registered = [];
+if (a["grant-issuers"]) {
+  const { readIssuers } = await import(pathToFileURL(join(ROOT, "dist", "wag", "verify.js")).href);
+  try {
+    registered = JSON.parse(readFileSync(a["grant-issuers"], "utf8"));
+    readIssuers(registered);
+  } catch (e) {
+    usage(`--grant-issuers ${a["grant-issuers"]}: ${e.message}`);
+  }
+  registered = registered.map((e) => ({ iss: e.iss, jwks: e.jwks }));
+}
 // observe never sends a checkpoint, so it never needs the account key.
 if (phase === "observe" && a["account-key-file"]) usage("--phase observe sends nothing: give no --account-key-file");
 if (phase !== "witness" && a["no-git-check"]) usage("--no-git-check applies to --phase witness only");
@@ -86,6 +106,7 @@ try {
     dir,
     phase,
     urls: a.url ?? [],
+    registered,
     observer: a.observer,
     witnesses: [
       {

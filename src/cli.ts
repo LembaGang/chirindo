@@ -165,8 +165,13 @@ Usage:
                         | --witness-file-only --witness-key <hex|jwk-file> [--witness-name <name>]]
                        [--now <Z-instant>] [--allow-failed] [--same-party]
                        [--grant-issuers <issuers.json>] [--grant-required-scope <scope>]
+                       [--grant-key-proofs <dir>]
   chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]...
-                       [--expect-grant-issuer-thumbprint <thumbprint>]... [--json]
+                       [--expect-grant-issuer-thumbprint <thumbprint>]...
+                       [--expect-key-history-observer <thumbprint>]...
+                       [--key-history-witness-key <hex|jwk-file>
+                        [--key-history-witness-name <name>] [--key-history-witness <base-url>]]
+                       [--require-grant-key-history] [--json]
   chirindo issuer-proof-check <bundle.json> [--expect-thumbprint <tp>]
                        [--witness-key <hex|jwk-file>]... [--witness <base-url>]...
                        [--witness-name <name>]... [--require <k>] [--offline] [--json]
@@ -255,11 +260,21 @@ Issuer pack:
   A pack whose chains hold purchase-check/0.2 receipts (grant checking on)
   is issuer-pack/2: it carries each cited grant under grants/, the
   --grant-issuers file as grants/issuers.json (required then), and each
-  chain's policy digest state. issuer-pack-check checks a
+  chain's policy digest state. --grant-key-proofs <dir> (L-18) carries, for
+  each decision citing a grant, the key history proof in <dir> (made by
+  KeyHistory.proveKey) of the grant issuer's key set at the decision time,
+  about the key the grant verified under; a pack carrying any is
+  issuer-pack/3. issuer-pack-check checks a
   pack offline from its members alone and ends with VERDICT OK, FAIL or
   NOT-VERIFIED: exit 0 only for OK, 1 for FAIL or NOT-VERIFIED.
   --expect-thumbprint (repeatable) pins the gate key;
   --expect-grant-issuer-thumbprint (repeatable) pins the grant issuer keys;
+  for each decision citing a grant it reports the grant key IN HISTORY, NOT
+  IN HISTORY, NO HISTORY (a NOTE; FAIL with --require-grant-key-history) or
+  PROOF FAILS. A history reads OK only with its observer pinned
+  (--expect-key-history-observer, repeatable) and its witness asked
+  (--key-history-witness-key with --key-history-witness); otherwise it is
+  checked under the pack's own witness key, offline, and reads NOT-VERIFIED;
   --json prints one JSON object (v issuer-pack-check-result/1) instead of
   the lines.
 
@@ -442,7 +457,7 @@ interface ParsedArgs {
 // <chain>` would swallow the chain path as the flag's value and the command
 // would fail with a confusing usage error — the flag must work in any
 // position, because a scripted caller will not be careful about ordering.
-const BOOLEAN_FLAGS = new Set(["offline", "allow-unproven-delivery", "allow-nonstandard-tool-names", "json", "consent-missing-ok", "allow-failed", "witness-file-only", "same-party", "no-retain", "no-witness"]);
+const BOOLEAN_FLAGS = new Set(["offline", "allow-unproven-delivery", "allow-nonstandard-tool-names", "json", "consent-missing-ok", "allow-failed", "witness-file-only", "same-party", "no-retain", "no-witness", "require-grant-key-history"]);
 
 function parseArgs(argv: string[]): ParsedArgs {
   const command = argv[0];
@@ -1596,7 +1611,7 @@ async function cmdIssuerPack(args: ParsedArgs): Promise<number> {
     const v = args.flags.get(name);
     return typeof v === "string" ? v : undefined;
   };
-  for (const name of ["dir", "out", "instructions-dir", "request-file", "consent-file", "provider-key", "from", "to", "order-ref", "instruction", "charge-file", "key", "jwks", "witness", "witness-key", "witness-name", "now", "grant-issuers", "grant-required-scope"]) {
+  for (const name of ["dir", "out", "instructions-dir", "request-file", "consent-file", "provider-key", "from", "to", "order-ref", "instruction", "charge-file", "key", "jwks", "witness", "witness-key", "witness-name", "now", "grant-issuers", "grant-required-scope", "grant-key-proofs"]) {
     if (args.flags.get(name) === true) return usage(`--${name} takes a value`);
   }
   for (const name of ["dir", "out", "instructions-dir", "request-file", "consent-file", "provider-key"]) {
@@ -1660,6 +1675,7 @@ async function cmdIssuerPack(args: ParsedArgs): Promise<number> {
     ...(str("now") !== undefined ? { now: str("now")! } : {}),
     ...(str("grant-issuers") !== undefined ? { grantIssuersFile: resolvePath(str("grant-issuers")!) } : {}),
     ...(str("grant-required-scope") !== undefined ? { grantRequiredScope: str("grant-required-scope")! } : {}),
+    ...(str("grant-key-proofs") !== undefined ? { grantKeyProofsDir: resolvePath(str("grant-key-proofs")!) } : {}),
   });
   if (!r.ok) {
     out({ refusal: r.refusal, message: r.message });
@@ -1675,20 +1691,48 @@ async function cmdIssuerPack(args: ParsedArgs): Promise<number> {
 }
 
 async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
+  const usageLine =
+    "usage: chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--expect-grant-issuer-thumbprint <thumbprint>]... [--expect-key-history-observer <thumbprint>]... [--key-history-witness-key <hex|jwk-file> [--key-history-witness-name <name>] [--key-history-witness <base-url>]] [--require-grant-key-history] [--json]\n";
   const p = args.positional[0];
   if (p === undefined) {
-    process.stderr.write("usage: chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]\n");
+    process.stderr.write(usageLine);
     return 2;
   }
   // A pin given with no value is a usage error, never an unpinned check; so is
   // --json given a value (--json=1), which takes none.
   const json = args.flags.get("json");
-  if (args.flags.get("expect-thumbprint") === true || args.flags.get("expect-grant-issuer-thumbprint") === true || (json !== undefined && json !== true)) {
-    process.stderr.write("usage: chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]\n");
+  const requireKh = args.flags.get("require-grant-key-history");
+  const valued = ["expect-thumbprint", "expect-grant-issuer-thumbprint", "expect-key-history-observer", "key-history-witness-key", "key-history-witness-name", "key-history-witness"];
+  if (valued.some((n) => args.flags.get(n) === true) || (json !== undefined && json !== true) || (requireKh !== undefined && requireKh !== true)) {
+    process.stderr.write(usageLine);
     return 2;
   }
   const expectThumbprints = args.multi.get("expect-thumbprint") ?? [];
   const expectGrantIssuerThumbprints = args.multi.get("expect-grant-issuer-thumbprint") ?? [];
+  const expectKeyHistoryObserverThumbprints = args.multi.get("expect-key-history-observer") ?? [];
+  const khKeys = args.multi.get("key-history-witness-key") ?? [];
+  const khNames = args.multi.get("key-history-witness-name") ?? [];
+  const khUrls = args.multi.get("key-history-witness") ?? [];
+  if (khKeys.length > 1 || khNames.length > 1 || khUrls.length > 1 || ((khNames.length > 0 || khUrls.length > 0) && khKeys.length === 0)) {
+    process.stderr.write("chirindo issuer-pack-check: give --key-history-witness-key once, and --key-history-witness-name and --key-history-witness only with it\n");
+    process.stderr.write(usageLine);
+    return 2;
+  }
+  let keyHistoryWitnessKeys: ProofWitnessKey[] | undefined;
+  if (khKeys.length === 1) {
+    const pinned = loadPinnedWitnessKey(khKeys[0]!, undefined, "issuer-pack-check");
+    if (pinned === null) return 2;
+    let baseUrl: string | undefined;
+    if (khUrls.length === 1) {
+      try {
+        baseUrl = checkWitnessBaseUrl(khUrls[0]!);
+      } catch (e) {
+        process.stderr.write(`chirindo issuer-pack-check: ${(e as Error).message}\n`);
+        return 2;
+      }
+    }
+    keyHistoryWitnessKeys = [{ name: khNames[0] ?? DEFAULT_WITNESS_NAME, publicKeyHex: pinned.hex, keyId: pinned.id, ...(baseUrl !== undefined ? { baseUrl } : {}) }];
+  }
   let bytes: Buffer;
   try {
     bytes = readFileSync(resolvePath(p));
@@ -1696,8 +1740,15 @@ async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
     process.stderr.write(`chirindo issuer-pack-check: cannot read ${p} (${(e as NodeJS.ErrnoException).code ?? "error"})\n`);
     return 2;
   }
-  const c = await checkIssuerPack(bytes, { expectThumbprints, expectGrantIssuerThumbprints });
+  const c = await checkIssuerPack(bytes, {
+    expectThumbprints,
+    expectGrantIssuerThumbprints,
+    expectKeyHistoryObserverThumbprints,
+    ...(keyHistoryWitnessKeys !== undefined ? { keyHistoryWitnessKeys } : {}),
+    requireGrantKeyHistory: requireKh === true,
+  });
   if (json === true) {
+    const v23 = c.pack_version === "issuer-pack/2" || c.pack_version === "issuer-pack/3";
     process.stdout.write(
       JSON.stringify({
         v: "issuer-pack-check-result/1",
@@ -1705,8 +1756,10 @@ async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
         provider_thumbprint: c.provider_thumbprint,
         gate_thumbprint: c.gate_thumbprint,
         gate_pinned: c.gate_pinned,
-        // issuer-pack/2 only, so the result for an issuer-pack/1 pack is as before.
-        ...(c.pack_version === "issuer-pack/2" ? { pack_version: c.pack_version, grant_issuer_pinned: c.grant_issuer_pinned, policy_digests: c.policy_digests } : {}),
+        // issuer-pack/2 and /3 only, so the result for an issuer-pack/1 pack is as before.
+        ...(v23 ? { pack_version: c.pack_version, grant_issuer_pinned: c.grant_issuer_pinned, policy_digests: c.policy_digests } : {}),
+        // L-18: issuer-pack/3, or any pack checked with --require-grant-key-history.
+        ...(c.pack_version === "issuer-pack/3" || requireKh === true ? { grant_key_history: c.grant_key_history } : {}),
         checks: c.checks.map((k) => ({ id: k.id, state: k.state, message: k.message })),
       }) + "\n",
     );

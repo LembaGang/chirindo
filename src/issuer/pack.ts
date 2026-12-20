@@ -42,15 +42,22 @@ import { isPlainObject, jcsSha256, m6Check, parseStrictJson, readInstruction } f
 import { compareInstants, TIME_RE } from "../purchase/time.js";
 import { checkPolicyDigests, type PolicyDigestReport } from "../policy-digest.js";
 import { agentKey, readIssuers, sha256Of, verifyWag, type WagIssuer } from "../wag/verify.js";
+import { registeredIssuerOf } from "../issuer-records/key-history.js";
+import { KEY_PROOF_VERSION, KEY_PROOF_VERSION_2, verifyKeyProof, type KeyProofResult } from "../issuer-records/key-proof.js";
+import type { ProofWitnessKey } from "../issuer-records/proof.js";
 import { renderPdf, PDF_MAX_BYTES, type PdfLine } from "./pdf.js";
 import {
   CONSENT_NOT_SUPPLIED,
   FIRST_SCREEN_LIMITS,
   FIRST_SCREEN_LIMITS_2,
+  FIRST_SCREEN_LIMITS_3,
   ISSUER_PACK_2_MARKER,
   ISSUER_PACK_2_MARKER_PATH,
+  ISSUER_PACK_3_MARKER,
+  ISSUER_PACK_3_MARKER_PATH,
   ISSUER_PACK_VERSION,
   ISSUER_PACK_VERSION_2,
+  ISSUER_PACK_VERSION_3,
   NOT_CONSENT,
   NOT_ENDORSED,
   NOT_THIS_FORMAT,
@@ -94,6 +101,15 @@ export interface IssuerPackOptions {
   // The scope the provider states its gate required of every grant; the
   // checker then reports it present or absent. Absent: "not stated".
   grantRequiredScope?: string;
+  // L-18. A directory of key history proofs (key-history-proof/1 or /2, as
+  // KeyHistory.proveKey() writes them) about the grant issuers' key sets. For
+  // each decision citing a grant, the pack carries the proof whose thumbprint
+  // is the key the grant verified under and whose `at` is the decision's gate
+  // time, when the directory holds one, at grants/key-history/<entry hash>.json;
+  // a pack carrying any is issuer-pack/3. A proof of a URL is preferred to one
+  // of a registered set; a registered set of another issuer is never carried.
+  // The builder does not verify the proofs: issuer-pack-check does.
+  grantKeyProofsDir?: string;
 }
 
 export type Refusal =
@@ -192,6 +208,8 @@ interface Decision {
   check_version?: string;
   grant?: Obj | null;
   grant_reasons?: string[];
+  // issuer-pack/3 only: the key history member for this decision's grant, or null.
+  grant_key_history?: string | null;
 }
 
 const checkOf = (r: SignedRecord) => (r as unknown as { check?: Obj }).check;
@@ -331,7 +349,10 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
   const anyV2Record = carried.some((c) => c.records.some((r) => checkOf(r)?.["v"] === "purchase-check/0.2"));
   const policy = new Map<string, PolicyDigestReport>(carried.map((c) => [c.sessionId, checkPolicyDigests(c.records, [])]));
   const v2 = anyV2Record || grantRecords.length > 0 || [...policy.values()].some((r) => r.state !== "absent");
+  // Set once the grant key histories are read, below: true when any is carried.
+  let v3 = false;
   const grantFiles = new Map<string, Buffer>();
+  const keyQueries: { entryHex: string; iss: string; thumbprint: string; at: string }[] = [];
   let grantIssuers: unknown = null;
   if (opts.grantRequiredScope !== undefined && !/^[\x21\x23-\x5B\x5D-\x7E]+$/.test(opts.grantRequiredScope)) refuse("invalid-input", "--grant-required-scope must be one scope token");
   if (grantRecords.length > 0) {
@@ -367,8 +388,39 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
         refuse("invalid-input", `--grant-issuers does not verify the grant ${at} cites (${r.ok ? "its claims differ from the receipt's" : r.problem})`);
       }
       grantFiles.set(`grants/${hexOf(sha)}.jwt`, bytes);
+      keyQueries.push({ entryHex: hexOf(entryHashOfCanonical(jcsBytes(contentOf(record)))), iss: v!.iss, thumbprint: v!.key_thumbprint, at: new Date(record.ts).toISOString() });
     }
   }
+
+  // ---- grant issuer key histories (L-18) -------------------------------------------
+  const keyHistoryFiles = new Map<string, Buffer>();
+  const keyHistoryOf = new Map<string, string>();
+  if (opts.grantKeyProofsDir !== undefined) {
+    let proofNames: string[];
+    try {
+      proofNames = readdirSync(opts.grantKeyProofsDir).filter((n) => n.endsWith(".json")).sort();
+    } catch (e) {
+      return refuse("invalid-input", `cannot read --grant-key-proofs ${opts.grantKeyProofsDir} (${(e as NodeJS.ErrnoException).code ?? "unreadable"})`);
+    }
+    const proofs = proofNames.map((n) => {
+      const { bytes, value } = readJsonFile(join(opts.grantKeyProofsDir!, n), "--grant-key-proofs file");
+      if (!isPlainObject(value) || (value["v"] !== KEY_PROOF_VERSION && value["v"] !== KEY_PROOF_VERSION_2) || !isStr(value["url"]) || !isStr(value["thumbprint"]) || !isStr(value["at"])) {
+        refuse("invalid-input", `--grant-key-proofs file ${n} is not a key history proof (${KEY_PROOF_VERSION} or ${KEY_PROOF_VERSION_2} with url, thumbprint and at)`);
+      }
+      const o = value as Obj;
+      return { bytes, url: o["url"] as string, thumbprint: o["thumbprint"] as string, at: o["at"] as string };
+    });
+    for (const q of keyQueries) {
+      const fits = proofs.filter((p) => p.thumbprint === q.thumbprint && p.at === q.at && (registeredIssuerOf(p.url) === null || registeredIssuerOf(p.url) === q.iss));
+      const best = fits.find((p) => registeredIssuerOf(p.url) === null) ?? fits[0];
+      if (best === undefined) continue;
+      const member = `grants/key-history/${q.entryHex}.json`;
+      keyHistoryFiles.set(member, best.bytes);
+      keyHistoryOf.set(q.entryHex, member);
+    }
+  }
+
+  v3 = keyHistoryFiles.size > 0;
 
   // ---- verification ------------------------------------------------------------
   const failures: string[] = [];
@@ -483,6 +535,7 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
       args_hash: ah as string,
       witness,
       ...(v2 ? { check_version: String(c["v"]), grant: isPlainObject(c["grant"]) ? c["grant"] : null, grant_reasons: Array.isArray(c["grant_reasons"]) ? (c["grant_reasons"] as string[]) : [] } : {}),
+      ...(v3 ? { grant_key_history: keyHistoryOf.get(hexOf(entryHash)) ?? null } : {}),
     });
   }
   decisions.sort((a, b) => compareInstants(a.at, b.at) || (a.session_id < b.session_id ? -1 : a.session_id > b.session_id ? 1 : a.seq - b.seq));
@@ -493,8 +546,8 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
   // ---- the members ---------------------------------------------------------------
   const constraints = isPlainObject(ins!.value["constraints"]) ? ins!.value["constraints"] : {};
   const mapping = mappingRows(consent?.app_login_id !== undefined);
-  const limits = packLimits(opts.sameParty === true, v2);
-  const packVersion = v2 ? ISSUER_PACK_VERSION_2 : ISSUER_PACK_VERSION;
+  const limits = packLimits(opts.sameParty === true, v2, v3);
+  const packVersion = v3 ? ISSUER_PACK_VERSION_3 : v2 ? ISSUER_PACK_VERSION_2 : ISSUER_PACK_VERSION;
   const witnessName = opts.witness?.name ?? null;
   const bundleNote =
     charge === null
@@ -527,8 +580,10 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
   if (charge !== null) members.set("charge/charge.json", charge.bytes);
   members.set("LIMITS.txt", Buffer.from(limitsText(limits), "utf8"));
   if (v2) {
-    members.set(ISSUER_PACK_2_MARKER_PATH, Buffer.from(ISSUER_PACK_2_MARKER, "utf8"));
+    if (v3) members.set(ISSUER_PACK_3_MARKER_PATH, Buffer.from(ISSUER_PACK_3_MARKER, "utf8"));
+    else members.set(ISSUER_PACK_2_MARKER_PATH, Buffer.from(ISSUER_PACK_2_MARKER, "utf8"));
     for (const [path, b] of grantFiles) members.set(path, b);
+    for (const [path, b] of keyHistoryFiles) members.set(path, b);
     if (grantIssuers !== null) members.set("grants/issuers.json", asJson(grantIssuers));
   }
 
@@ -571,14 +626,23 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
             required_scope: opts.grantRequiredScope ?? null,
             required_scope_statement_of: "the provider",
             members: [...grantFiles.keys()].sort(),
+            ...(v3
+              ? {
+                  key_history: {
+                    members: [...keyHistoryFiles.keys()].sort(),
+                    statement_of: "the observer whose key signed each history; the provider chose which proofs to carry",
+                    at: "each decision's gate time (the receipt's ts)",
+                  },
+                }
+              : {}),
           },
         }
       : {}),
   };
   members.set("pack.json", asJson(packJson));
 
-  let pdf = renderPdf(summaryLines(packJson, decisions, mapping, limits, consent, failure, false, v2));
-  if (pdf.replaced > 0) pdf = renderPdf(summaryLines(packJson, decisions, mapping, limits, consent, failure, true, v2));
+  let pdf = renderPdf(summaryLines(packJson, decisions, mapping, limits, consent, failure, false, v2, v3));
+  if (pdf.replaced > 0) pdf = renderPdf(summaryLines(packJson, decisions, mapping, limits, consent, failure, true, v2, v3));
   if (pdf.bytes.length >= PDF_MAX_BYTES) refuse("invalid-input", `summary.pdf would be ${pdf.bytes.length} bytes, not under ${PDF_MAX_BYTES}`);
   members.set("summary.pdf", pdf.bytes);
 
@@ -625,7 +689,7 @@ function limitsText(limits: PackLimit[]): string {
 }
 
 function summaryLines(
-  p: { request: Obj; selection: Selection; instruction: Obj; witness_name: string | null; bundle_verdict_note: string; chains: { session_id: string; records: number; verify: { label: string; exit: number; first_line: string }; policy_digest?: Obj }[]; grants?: { required_scope: string | null; members: string[] } },
+  p: { request: Obj; selection: Selection; instruction: Obj; witness_name: string | null; bundle_verdict_note: string; chains: { session_id: string; records: number; verify: { label: string; exit: number; first_line: string }; policy_digest?: Obj }[]; grants?: { required_scope: string | null; members: string[]; key_history?: { members: string[] } } },
   decisions: Decision[],
   mapping: MappingRow[],
   limits: PackLimit[],
@@ -633,6 +697,7 @@ function summaryLines(
   failure: string | null,
   replacedNote: boolean,
   v2 = false,
+  v3 = false,
 ): PdfLine[] {
   const L: PdfLine[] = [];
   const h = (t: string) => L.push({ text: "" }, { text: t, bold: true });
@@ -646,7 +711,7 @@ function summaryLines(
   t(NOT_CONSENT);
   if (replacedNote) t("Characters the PDF font cannot show are printed as ?; pack.json carries the exact text.");
   h("Read first");
-  for (const id of v2 ? FIRST_SCREEN_LIMITS_2 : FIRST_SCREEN_LIMITS) {
+  for (const id of v3 ? FIRST_SCREEN_LIMITS_3 : v2 ? FIRST_SCREEN_LIMITS_2 : FIRST_SCREEN_LIMITS) {
     const l = limits.find((x) => x.id === id)!;
     t(`${l.id}: ${l.text}`);
   }
@@ -676,6 +741,9 @@ function summaryLines(
     t(`issuers: grants/issuers.json (the provider's statement of the platforms it trusts)`);
     t(`required scope (the provider's statement): ${p.grants.required_scope ?? "not stated"}`);
     t(`grant files carried: ${p.grants.members.length}`);
+    if (v3 && p.grants.key_history !== undefined) {
+      t(`issuer key histories carried: ${p.grants.key_history.members.length} (grants/key-history/, the observer's signed statements; issuer-pack-check reports whether each grant's key was in the issuer's set at the decision)`);
+    }
   }
   h(`Decisions (${decisions.length})`);
   const listed = (rs: string[]) => (rs.length === 0 ? "no reasons" : rs.join(" "));
@@ -684,6 +752,7 @@ function summaryLines(
     else t(`${d.at}  ${d.decision.toUpperCase()}  instruction: ${listed(d.reasons)}; grant: ${d.check_version === "purchase-check/0.2" ? listed(d.grant_reasons ?? []) : "not checked (purchase-check/0.1)"}`);
     t(`merchant ${d.merchant_id}, order ${d.merchant_order_id ?? "-"}, checkout ${d.checkout_ref ?? "-"}; chain ${d.session_id} seq ${d.seq}; witness: ${d.witness}`, 2);
     if (v2 && d.grant !== undefined && d.grant !== null) t(`agent: iss ${String(d.grant["iss"])}, sub ${String(d.grant["sub"])}; grant jti ${String(d.grant["jti"])}, ${String(d.grant["sha256"])}`, 2);
+    if (v3 && d.grant !== undefined && d.grant !== null) t(`issuer key history: ${d.grant_key_history ?? "none carried"}`, 2);
   }
   if (decisions.length > PDF_MAX_DECISION_ROWS) t(`The other ${decisions.length - PDF_MAX_DECISION_ROWS} decisions are listed in pack.json.`);
   h("What the pack carries for each category");
@@ -717,7 +786,9 @@ export type PackCheckId =
   | "grant-issuers"
   | "grant"
   | "grant-binding"
-  | "policy-digest";
+  | "policy-digest"
+  // L-18, issuer-pack/3 (and any pack, with requireGrantKeyHistory).
+  | "grant-key-history";
 export interface PackCheckEntry {
   id: PackCheckId;
   state: PackCheckState;
@@ -744,6 +815,38 @@ export interface PackCheck {
   // recomputed policy digest state.
   grant_issuer_pinned: boolean;
   policy_digests: { session_id: string; state: string }[];
+  // L-18: for each verified decision citing a grant, whether the key the grant
+  // verified under was in the issuer's key set at the decision time, as the
+  // carried key history shows it. Empty for a pack with no grant.
+  grant_key_history: GrantKeyHistoryEntry[];
+}
+
+// IN HISTORY: the history verifies (state PASS online with the observer
+// pinned; NOT-VERIFIED otherwise, the reasons named) and the key was in the
+// set at the last observation at or before the decision. NOT IN HISTORY: the
+// key was not in that set (FAIL; NOT-VERIFIED when it is in the next
+// observation's set, as the key may have been added in between). NO HISTORY:
+// the pack carries none for the decision (a NOTE, or FAIL when the person
+// checking requires one). PROOF FAILS: the history does not verify, or is
+// about another key, time or issuer (FAIL). NOT CHECKED: the pack carries one
+// but no witness key was at hand to check it with (NOT-VERIFIED).
+export type GrantKeyHistoryLabel = "IN HISTORY" | "NOT IN HISTORY" | "NO HISTORY" | "PROOF FAILS" | "NOT CHECKED";
+export interface GrantKeyHistoryEntry {
+  session_id: string;
+  seq: number;
+  grant: string;
+  key_thumbprint: string;
+  member: string | null;
+  history: GrantKeyHistoryLabel;
+  // The check state, or null for a NO HISTORY that is only a NOTE.
+  state: PackCheckState | null;
+  // The history's URL, and whether it is one the issuer publishes at
+  // ("published", as the observer states it) or the provider's registered set
+  // for this issuer ("registered").
+  url: string | null;
+  kind: "published" | "registered" | null;
+  // fetched_at of the last observation at or before the decision.
+  observed_at: string | null;
 }
 
 export interface PackCheckOptions {
@@ -754,6 +857,19 @@ export interface PackCheckOptions {
   // (`--expect-grant-issuer-thumbprint`). Empty or absent: grants are
   // verified under the issuer keys carried in the pack, and a NOTE says so.
   expectGrantIssuerThumbprints?: string[];
+  // L-18. Thumbprints the key history observer's key must be among
+  // (`--expect-key-history-observer`). Absent: the history's own observer key
+  // is used, and the history reads NOT-VERIFIED, as `chirindo
+  // key-history-check` reads an unpinned observer.
+  expectKeyHistoryObserverThumbprints?: string[];
+  // The witnesses to check key histories with. Each with a baseUrl is asked
+  // for every receipt it holds (the fork check); the history reads OK only
+  // then, as `chirindo key-history-check` online. Absent: the pack's own
+  // witness key (witness/witness-key.json), offline, so NOT-VERIFIED.
+  keyHistoryWitnessKeys?: ProofWitnessKey[];
+  // Fail a decision citing a grant whose pack carries no key history for it
+  // (`--require-grant-key-history`). Absent: such a decision is a NOTE.
+  requireGrantKeyHistory?: boolean;
 }
 
 const LINE_PREFIX: Record<PackCheckState, string> = { PASS: "OK", FAIL: "FAIL", "NOT-VERIFIED": "NOT-VERIFIED" };
@@ -765,6 +881,7 @@ export const GRANT_ISSUER_NOT_PINNED_NOTE =
 const V2_TOP_FILES = new Set(["MANIFEST.json", "MANIFEST.sig", "pack.json", "summary.pdf", "LIMITS.txt"]);
 const V2_FOLDERS = ["chains/", "witness/", "verify/", "args/", "instructions/", "consent/", "keys/", "request/", "charge/", "grants/"];
 const GRANT_FILE_RE = /^grants\/([0-9a-f]{64})\.jwt$/;
+const KEY_HISTORY_FILE_RE = /^grants\/key-history\/([0-9a-f]{64})\.json$/;
 const jsonEqual = (a: unknown, b: unknown) => {
   try {
     return jcs(a) === jcs(b);
@@ -831,6 +948,7 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
   const grantPins = options.expectGrantIssuerThumbprints ?? [];
   let packVersion: string | null = null;
   const policyDigests: { session_id: string; state: string }[] = [];
+  const keyHistory: GrantKeyHistoryEntry[] = [];
   const checks: PackCheckEntry[] = [];
   const lines: string[] = [];
   let providerTp: string | null = null;
@@ -858,6 +976,7 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
       pack_version: packVersion,
       grant_issuer_pinned: grantPins.length > 0,
       policy_digests: policyDigests,
+      grant_key_history: keyHistory,
     };
   };
 
@@ -915,11 +1034,15 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
     // as below; any other value fails.
     const mv = manifest["v"];
     packVersion = typeof mv === "string" ? mv : null;
-    if (mv !== ISSUER_PACK_VERSION && mv !== ISSUER_PACK_VERSION_2) {
-      bad("pack-version", `MANIFEST.json v is ${JSON.stringify(mv ?? null)}, neither ${ISSUER_PACK_VERSION} nor ${ISSUER_PACK_VERSION_2}`);
+    if (mv !== ISSUER_PACK_VERSION && mv !== ISSUER_PACK_VERSION_2 && mv !== ISSUER_PACK_VERSION_3) {
+      bad("pack-version", `MANIFEST.json v is ${JSON.stringify(mv ?? null)}, not ${ISSUER_PACK_VERSION}, ${ISSUER_PACK_VERSION_2} or ${ISSUER_PACK_VERSION_3}`);
       return done();
     }
-    const v2 = mv === ISSUER_PACK_VERSION_2;
+    // issuer-pack/3 is issuer-pack/2 plus grants/key-history/ and its own marker.
+    const v3 = mv === ISSUER_PACK_VERSION_3;
+    const v2 = mv === ISSUER_PACK_VERSION_2 || v3;
+    const markerPath = v3 ? ISSUER_PACK_3_MARKER_PATH : ISSUER_PACK_2_MARKER_PATH;
+    const markerText = v3 ? ISSUER_PACK_3_MARKER : ISSUER_PACK_2_MARKER;
     let packJson: Obj | null = null;
     const pj = z.get("pack.json");
     if (pj !== undefined) {
@@ -933,13 +1056,17 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
     if (v2 && packJson === null) bad("pack-version", "pack.json is missing or does not read as a JSON object");
     if (packJson !== null && packJson["v"] !== mv) bad("pack-version", `pack.json v ${JSON.stringify(packJson["v"] ?? null)} is not MANIFEST.json v ${JSON.stringify(mv)}`);
     if (v2) {
-      const marker = z.get(ISSUER_PACK_2_MARKER_PATH);
-      if (marker === undefined || !marker.equals(Buffer.from(ISSUER_PACK_2_MARKER, "utf8"))) bad("pack-version", `${quoteName(ISSUER_PACK_2_MARKER_PATH)} is missing or not its fixed text`);
+      const marker = z.get(markerPath);
+      if (marker === undefined || !marker.equals(Buffer.from(markerText, "utf8"))) bad("pack-version", `${quoteName(markerPath)} is missing or not its fixed text`);
+      const otherMarker = v3 ? ISSUER_PACK_2_MARKER_PATH : ISSUER_PACK_3_MARKER_PATH;
+      if (z.has(otherMarker)) bad("pack-version", `${quoteName(otherMarker)}: the marker of another version in an ${String(mv)} pack`);
       for (const p of [...z.keys()].sort()) {
         if (V2_TOP_FILES.has(p)) continue;
         const folder = V2_FOLDERS.find((f) => p.startsWith(f));
-        if (folder === undefined) bad("members", `${quoteName(p)}: not a member an issuer-pack/2 pack carries`);
-        else if (folder === "grants/" && p !== "grants/issuers.json" && !GRANT_FILE_RE.test(p)) bad("grant-binding", `${quoteName(p)}: a member under grants/ that is neither grants/issuers.json nor grants/<64 lower-case hex>.jwt`);
+        if (folder === undefined) bad("members", `${quoteName(p)}: not a member an ${String(mv)} pack carries`);
+        else if (folder === "grants/" && p !== "grants/issuers.json" && !GRANT_FILE_RE.test(p) && !(v3 && KEY_HISTORY_FILE_RE.test(p))) {
+          bad("grant-binding", `${quoteName(p)}: a member under grants/ that is neither grants/issuers.json nor grants/<64 lower-case hex>.jwt${v3 ? " nor grants/key-history/<64 lower-case hex>.json" : ""}`);
+        }
       }
       for (const p of [...z.keys()].filter((k) => !k.startsWith("grants/") && aliasKey(k).startsWith("grants/"))) {
         bad("member-names", `${quoteName(p)}: a member under a folder that differs from grants/ only by case or Unicode normalization`);
@@ -947,7 +1074,7 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
     } else {
       // An issuer-pack/1 pack carries no grant: one that does is not a pack
       // this version's builder writes, and its grants would go unread.
-      for (const p of [...z.keys()].filter((k) => k.startsWith("grants/") || k === ISSUER_PACK_2_MARKER_PATH).sort()) {
+      for (const p of [...z.keys()].filter((k) => k.startsWith("grants/") || k === ISSUER_PACK_2_MARKER_PATH || k === ISSUER_PACK_3_MARKER_PATH).sort()) {
         bad("pack-version", `${quoteName(p)}: an issuer-pack/1 pack carries no grants and no issuer-pack/2 marker`);
       }
     }
@@ -1036,7 +1163,7 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
     // Which members are chains. A member under chains/ with another name, or
     // under witness/ for no chain the pack carries, fails; none is skipped.
     const chainNames: string[] = [];
-    for (const p of [...z.keys()].filter((k) => k.startsWith("chains/") && !(v2 && k === ISSUER_PACK_2_MARKER_PATH)).sort()) {
+    for (const p of [...z.keys()].filter((k) => k.startsWith("chains/") && !(v2 && (k === ISSUER_PACK_2_MARKER_PATH || k === ISSUER_PACK_3_MARKER_PATH))).sort()) {
       if (CHAIN_MEMBER_RE.test(p)) chainNames.push(p);
       else bad("chain", `${quoteName(p)}: a member under chains/ that is not named chains/<32 lower-case hex>.jsonl`);
     }
@@ -1167,7 +1294,22 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
           bad("chain", `${quoteName(p)}: ${errorText(e)}`);
         }
       }
-      if (v2) checkGrantsAndPolicy(z, verifiedChains, packJson, grantPins, { add, bad, note: (l) => lines.push(l), policyDigests });
+      if (v2) {
+        // The key histories' witness: the pinned ones, else the pack's own (offline).
+        const khWitness: ProofWitnessKey[] | null =
+          options.keyHistoryWitnessKeys !== undefined && options.keyHistoryWitnessKeys.length > 0
+            ? options.keyHistoryWitnessKeys
+            : wkey !== null
+              ? [{ name: wkey.name, publicKeyHex: wkey.pinned.hex, keyId: wkey.pinned.id }]
+              : null;
+        await checkGrantsAndPolicy(z, verifiedChains, packJson, grantPins, { add, bad, note: (l) => lines.push(l), policyDigests, keyHistory }, {
+          v3,
+          witnessKeys: khWitness,
+          witnessFromPack: !(options.keyHistoryWitnessKeys !== undefined && options.keyHistoryWitnessKeys.length > 0),
+          observerPins: options.expectKeyHistoryObserverThumbprints ?? [],
+          require: options.requireGrantKeyHistory === true,
+        });
+      }
       else {
         for (const c of verifiedChains) {
           const r = c.records.find((x) => isPlainObject(checkOf(x)?.["grant"]) || checkOf(x)?.["v"] === "purchase-check/0.2");
@@ -1197,13 +1339,29 @@ interface GrantCheckSink {
   bad: (id: PackCheckId, message: string) => void;
   note: (line: string) => void;
   policyDigests: { session_id: string; state: string }[];
+  keyHistory: GrantKeyHistoryEntry[];
+}
+
+interface KeyHistoryCheckOptions {
+  v3: boolean;
+  witnessKeys: ProofWitnessKey[] | null;
+  witnessFromPack: boolean;
+  observerPins: string[];
+  require: boolean;
 }
 
 // issuer-pack/2: the grant issuers, each grant against the verified receipts
 // that cite it, and each chain's policy digest state, recomputed. The grant's
 // findings are reported apart from the instruction's: which agent, under
 // which issuer key, in force at the decision or not, the required scope.
-function checkGrantsAndPolicy(z: Map<string, Buffer>, chains: { session: string; member: string; records: SignedRecord[] }[], packJson: Obj | null, grantPins: string[], out: GrantCheckSink): void {
+async function checkGrantsAndPolicy(
+  z: Map<string, Buffer>,
+  chains: { session: string; member: string; records: SignedRecord[] }[],
+  packJson: Obj | null,
+  grantPins: string[],
+  out: GrantCheckSink,
+  kh: KeyHistoryCheckOptions,
+): Promise<void> {
   const { add, bad, note } = out;
 
   // Policy digests (L-08): recomputed, compared with pack.json, never a pass.
@@ -1307,6 +1465,17 @@ function checkGrantsAndPolicy(z: Map<string, Buffer>, chains: { session: string;
     else if (decision === "allow" && (!inForce || reasons.length > 0 || scopeState === "absent")) bad("grant", `${line}; the gate allowed a decision its grant did not support`);
     else if (timeReason === inForce) bad("grant", `${line}; the receipt's grant reasons disagree with the grant's time`);
     else add("grant", "PASS", line);
+    // L-18: was the key the grant verified under in the issuer's published
+    // (or registered) set at the decision time?
+    await checkGrantKeyHistory(z, { where, session: chain.session, record, grantMember: name, iss: v.iss, thumbprint: v.key_thumbprint }, kh, out);
+  }
+  if (!kh.v3) {
+    // An issuer-pack/2 pack carries no key history; any under grants/ already failed above.
+  } else {
+    const named = new Set(citing.map(({ record }) => `grants/key-history/${hexOf(entryHashOfCanonical(jcsBytes(contentOf(record))))}.json`));
+    for (const f of [...z.keys()].filter((k) => KEY_HISTORY_FILE_RE.test(k)).sort()) {
+      if (!named.has(f)) bad("grant-key-history", `${quoteName(f)}: a key history no verified decision citing a grant is named by (its name is the entry hash of the decision it is for)`);
+    }
   }
   for (const f of grantFiles) {
     if (!cited.has(f)) {
@@ -1315,4 +1484,108 @@ function checkGrantsAndPolicy(z: Map<string, Buffer>, chains: { session: string;
     }
   }
   if (!bindingFailed && citing.length > 0) add("grant-binding", "PASS", `${grantFiles.length} grant file(s), each the exact bytes whose sha256 the verified receipts citing it record (${citing.length} decision(s))`);
+}
+
+// L-18: one decision's grant key against the key history the pack carries for
+// it, checked as `chirindo key-history-check` checks it (verifyKeyProof), then
+// bound to this decision: the history must be about the key the grant
+// verified under, at the decision's gate time, and, for a registered set, of
+// the grant's issuer. Fail-closed as the key-history check is: an unpinned
+// observer or a witness that was not asked reads NOT-VERIFIED, never OK.
+async function checkGrantKeyHistory(
+  z: Map<string, Buffer>,
+  d: { where: string; session: string; record: SignedRecord; grantMember: string; iss: string; thumbprint: string },
+  kh: KeyHistoryCheckOptions,
+  out: GrantCheckSink,
+): Promise<void> {
+  const { add, bad, note } = out;
+  const at = new Date(d.record.ts).toISOString();
+  const member = `grants/key-history/${hexOf(entryHashOfCanonical(jcsBytes(contentOf(d.record))))}.json`;
+  const entry: GrantKeyHistoryEntry = { session_id: d.session, seq: d.record.seq, grant: d.grantMember, key_thumbprint: d.thumbprint, member: null, history: "NO HISTORY", state: null, url: null, kind: null, observed_at: null };
+  out.keyHistory.push(entry);
+  const head = `${d.where}: grant key ${d.thumbprint} (issuer ${d.iss})`;
+  const bytes = kh.v3 ? z.get(member) : undefined;
+  if (bytes === undefined) {
+    const text = `${head} NO HISTORY: the pack carries no key history of the issuer's key set for this decision`;
+    if (kh.require) {
+      entry.state = "FAIL";
+      bad("grant-key-history", `${text}, and --require-grant-key-history was given`);
+    } else note(`NOTE ${text}`);
+    return;
+  }
+  entry.member = member;
+  const failProof = (why: string) => {
+    entry.history = "PROOF FAILS";
+    entry.state = "FAIL";
+    bad("grant-key-history", `${head} PROOF FAILS: ${quoteName(member)} ${why}`);
+  };
+  let proof: unknown;
+  try {
+    proof = strictJsonParse(bytes.toString("utf8"));
+  } catch (e) {
+    return failProof(`does not read as JSON (${errorText(e)})`);
+  }
+  if (!isPlainObject(proof)) return failProof("is not a JSON object");
+  const url = proof["url"];
+  if (typeof url === "string") entry.url = url;
+  // Bound to this decision before it is checked: another key, another time or
+  // another issuer's registered set is a history of something else.
+  if (proof["thumbprint"] !== d.thumbprint) return failProof(`is about key ${JSON.stringify(proof["thumbprint"] ?? null)}, not the key the grant verified under`);
+  if (proof["at"] !== at) return failProof(`is at ${JSON.stringify(proof["at"] ?? null)}, not the decision's gate time ${at}`);
+  if (typeof url !== "string") return failProof("has no url");
+  const regIss = registeredIssuerOf(url);
+  if (url.startsWith("urn:") && regIss === null) return failProof(`names ${JSON.stringify(url)}, neither a URL nor a registered set`);
+  if (regIss !== null && regIss !== d.iss) return failProof(`is a history of issuer ${regIss}'s registered set, not of ${d.iss}`);
+  entry.kind = regIss !== null ? "registered" : "published";
+  const where = regIss !== null ? "the provider's registered set for it" : `the set served at ${url} (the observer's statement that the issuer publishes its keys there)`;
+  if (kh.witnessKeys === null) {
+    // Nothing about the witnessing can be checked, so the history is not read.
+    entry.state = "NOT-VERIFIED";
+    entry.history = "NOT CHECKED";
+    add("grant-key-history", "NOT-VERIFIED", `${head}: ${quoteName(member)} was not checked: no witness key (the pack carries none, and none was given with --key-history-witness-key)`);
+    return;
+  }
+  let observerPin: string | undefined;
+  if (kh.observerPins.length > 0) {
+    const ok = proof["observer_key"];
+    let tp: string | null = null;
+    try {
+      tp = isPlainObject(ok) ? thumbprintOfX(ok["x"]) : null;
+    } catch {
+      tp = null;
+    }
+    observerPin = tp !== null && kh.observerPins.includes(tp) ? tp : kh.observerPins[0];
+  }
+  const online = kh.witnessKeys.every((k) => k.baseUrl !== undefined);
+  let r: KeyProofResult;
+  try {
+    r = await verifyKeyProof(proof, { witnessKeys: kh.witnessKeys, online, ...(observerPin !== undefined ? { observerKeyThumbprint: observerPin } : {}) });
+  } catch (e) {
+    return failProof(`could not be checked (${errorText(e)})`);
+  }
+  const how = `observer key ${r.observer_thumbprint ?? "(not computed)"}${observerPin !== undefined ? ", pinned" : ", not pinned"}; ${online ? "the witness was asked for every receipt" : "the witness was not asked (offline)"}${kh.witnessFromPack ? ", under the pack's witness key" : ""}`;
+  if (r.verdict === "FAIL") {
+    const failed = r.checks.filter((c) => c.state === "fail").map((c) => `${c.id}: ${c.detail}`);
+    return failProof(`does not verify (${failed.join("; ")}; ${how})`);
+  }
+  const open = r.checks.filter((c) => c.state !== "pass" && c.state !== "info").map((c) => `${c.id}: ${c.detail}`);
+  const unverified = open.length > 0 ? `; not verified: ${open.join("; ")}` : "";
+  const b = r.before!;
+  entry.observed_at = b.fetched_at;
+  const after = r.after;
+  const afterText = after === null ? "no later observation is shown" : `the next observation, ${after.fetched_at}, shows it ${after.in_set ? "IN" : "NOT IN"} the set`;
+  if (b.in_set) {
+    entry.history = "IN HISTORY";
+    entry.state = r.verdict === "OK" ? "PASS" : "NOT-VERIFIED";
+    add("grant-key-history", entry.state, `${head} IN HISTORY: in ${where} at the observation of ${b.fetched_at}, the last at or before the decision time ${at}; ${afterText} (${quoteName(member)}; ${how})${unverified}`);
+    return;
+  }
+  entry.history = "NOT IN HISTORY";
+  if (after !== null && after.in_set) {
+    entry.state = "NOT-VERIFIED";
+    add("grant-key-history", "NOT-VERIFIED", `${head} NOT IN HISTORY at the decision: not in ${where} at the observation of ${b.fetched_at}, the last at or before the decision time ${at}; ${afterText}, so it was added in between and the history cannot show it was published at the decision (${quoteName(member)}; ${how})${unverified}`);
+    return;
+  }
+  entry.state = "FAIL";
+  bad("grant-key-history", `${head} NOT IN HISTORY: not in ${where} at the observation of ${b.fetched_at}, the last at or before the decision time ${at}; ${afterText} (${quoteName(member)}; ${how})${unverified}`);
 }

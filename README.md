@@ -1304,11 +1304,23 @@ A pack whose chains hold `purchase-check/0.2` receipts (grant checking on), or a
 
 Its `pack.json` adds, for each decision, `check_version`, `grant` and `grant_reasons`, and for each chain `policy_digest`, the state of the policy digest report recomputed from the chain. The summary prints the instruction's reasons and the grant's reasons apart, so a decision denied only for its grant never reads "no reasons".
 
+**`issuer-pack/3` (L-18).** With `--grant-key-proofs <dir>`, the pack carries, for each decision citing a grant, the key history proof in `<dir>` (made by `KeyHistory.proveKey()`, `key-history-proof/1` or `/2`) of the grant issuer's key set at the decision's gate time, about the key the grant verified under. A pack that carries any is `issuer-pack/3`: an `issuer-pack/2` pack plus
+
+| Member | Holds |
+|---|---|
+| `grants/key-history/<entry-hash-hex>.json` | the proof for the decision with that entry hash, its exact bytes as found in `<dir>` |
+| `chains/issuer-pack-3.txt` | a fixed text, in place of `chains/issuer-pack-2.txt`, so a checker of `issuer-pack/1` fails the pack |
+
+and `pack.json` `grants.key_history` and `decisions[].grant_key_history`. A proof of a URL is preferred to one of a registered set, and another issuer's registered set is never carried. The builder does not verify the proofs. Without `--grant-key-proofs`, or when no proof matches, the pack is `issuer-pack/2` as before. How an operator records a platform's key set and makes the proofs: [`examples/wag-grant-key-history/`](examples/wag-grant-key-history/README.md).
+
 ### Checking a pack
 
 ```
 chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... \
-  [--expect-grant-issuer-thumbprint <thumbprint>]... [--json]
+  [--expect-grant-issuer-thumbprint <thumbprint>]... \
+  [--expect-key-history-observer <thumbprint>]... \
+  [--key-history-witness-key <hex|jwk-file> [--key-history-witness-name <name>] [--key-history-witness <base-url>]] \
+  [--require-grant-key-history] [--json]
 ```
 
 It checks a pack from its members alone, offline. Each check is OK, FAIL or NOT-VERIFIED, and the last line is `VERDICT OK`, `VERDICT FAIL` or `VERDICT NOT-VERIFIED`. It exits 0 only for OK, 1 for FAIL or NOT-VERIFIED, and 2 for a usage or read error.
@@ -1324,13 +1336,14 @@ What it does not show: that the provider key belongs to the provider. Compare th
 
 Before it writes anything to disk, the checker refuses a pack whose member names are absolute, carry a drive letter, contain a `..` segment or a backslash, hold a control, line or paragraph separator, or bidi character, are empty or contain an empty or `.` segment, are longer than 1024 bytes or have a segment longer than 255 bytes, name a file that is also the folder of another member, or would land outside its temp folder. Such a pack fails as a whole. Every member name the checker prints is JSON-quoted, with any such character written as an escape.
 
-With `--json` it prints one JSON object on one line instead of the lines: `{"v":"issuer-pack-check-result/1","verdict","provider_thumbprint","gate_thumbprint","gate_pinned","checks":[{"id","state","message"}]}`, with the same exit codes. For an `issuer-pack/2` pack the object also has `pack_version`, `grant_issuer_pinned` and `policy_digests`.
+With `--json` it prints one JSON object on one line instead of the lines: `{"v":"issuer-pack-check-result/1","verdict","provider_thumbprint","gate_thumbprint","gate_pinned","checks":[{"id","state","message"}]}`, with the same exit codes. For an `issuer-pack/2` or `issuer-pack/3` pack the object also has `pack_version`, `grant_issuer_pinned` and `policy_digests`; for an `issuer-pack/3` pack, or with `--require-grant-key-history`, also `grant_key_history`.
 
 **`issuer-pack/2`.** The checker reads the version from the signed `MANIFEST.json` first. `issuer-pack/1` is checked as above, and fails if it carries anything under `grants/` or a receipt that cites a grant. `issuer-pack/2` must carry `chains/issuer-pack-2.txt` with its fixed text, may carry only the top-level files and folders listed above, and fails on any other member. A version that is neither fails (`pack-version`). It then reports, apart from the instruction's checks:
 - `grant-issuers`: `grants/issuers.json` reads as a list of issuers and their keys, with each key's RFC 7638 thumbprint computed here. With `--expect-grant-issuer-thumbprint` (repeatable), a key outside the pins fails; without it a `NOTE` line says the grant issuer keys came from the pack itself.
 - `grant`: one line per decision that cites a grant. It states the issuer and the computed thumbprint of the key the grant verified under, the agent as the pair (`iss`, `sub`), whether the grant was in force at the decision's time (yes or no), and whether the stated required scope was present, absent or not stated. A grant that does not verify under `grants/issuers.json` is NOT-VERIFIED, never OK. An allow whose grant was not in force, or lacked the stated scope, fails. The line also prints the grant's `aud`. The pack does not carry the audiences the gate accepted, so the checker reads `aud` as stated, not as checked against the provider's own authorization server.
 - `grant-binding`: each grant file's sha256 equals the `check.grant.sha256` of the verified receipt that cites it. A mismatch fails, a cited grant the pack lacks fails, and a grant file no decision cites fails.
 - The policy digest of each chain is recomputed from the chain and must equal `pack.json`. For purchase-check chains it reads absent, because purchase-check receipts carry no `gate.policy_digest`. Absent is printed as a `NOTE` and is not a pass.
+- `grant-key-history` (L-18): for each verified decision citing a grant, whether the key the grant verified under was in the issuer's key set at the decision's time, as the carried key history shows it, checked as `chirindo key-history-check` checks a proof. IN HISTORY is OK only when the history's observer key is pinned (`--expect-key-history-observer`, repeatable) and its witness is asked for every receipt (`--key-history-witness-key` with `--key-history-witness`); otherwise it reads NOT-VERIFIED and names why. Without `--key-history-witness-key` the pack's own witness key is used, offline. NOT IN HISTORY fails, unless the next observation shows the key (NOT-VERIFIED: it may have been added in between). NO HISTORY, on any `issuer-pack/2` or `/3` pack, is a `NOTE`, and fails with `--require-grant-key-history`. PROOF FAILS (a history that does not verify, or is about another key, another time or another issuer's registered set) fails, and so does a history no decision names. `issuer-pack/3` must carry `chains/issuer-pack-3.txt`, and `issuer-pack/2` fails on anything under `grants/key-history/`.
 
 ### What the pack carries for each category
 
@@ -1378,8 +1391,10 @@ The rule quotes are from the "Visa Core Rules and Visa Product and Service Rules
   - grant 7: A provider holds the key that signs the pack, so it could take the grants out and label the pack issuer-pack/1. The receipts in the chain still name each grant, so this checker fails such a pack; a checker built from earlier code does not look, and could read it as OK.
   - grant 8: The refusal to pack an unexpired grant reads the pack's creation time, which is the generator's clock or the --now the person building the pack gives. It protects the provider from handing out a live credential by mistake; it is not a check a reader of the pack can rely on.
   - policy digest: Each chain's policy digest state is recomputed from the chain. Purchase-check receipts carry no gate.policy_digest, so for them the state reads absent. Absent is not a pass: it shows only that no receipt names a policy.
+- **An `issuer-pack/3` pack adds, after grant 8:**
+  - grant 9: A key history shows which keys an observer saw at the grant issuer's key location (or in the provider's registered set for that issuer) when it looked, signed by the observer's key and sent to a witness. It does not show that the platform controlled a key, or anything between two observations. That the location is the platform's is the observer's statement. The checker reads the observer's key as carried unless the person checking pins it with --expect-key-history-observer, and asks the witness for every receipt only with --key-history-witness.
 
-The PDF's first screen holds purchase-check limits 2, 1, 6 and 7, then L1, L9, L3 and that last sentence; an `issuer-pack/2` pack's also holds grant 1 and grant 2.
+The PDF's first screen holds purchase-check limits 2, 1, 6 and 7, then L1, L9, L3 and that last sentence; an `issuer-pack/2` pack's also holds grant 1 and grant 2, and an `issuer-pack/3` pack's grant 9 after them.
 
 ## Issuer records (KYAPay Section 5)
 

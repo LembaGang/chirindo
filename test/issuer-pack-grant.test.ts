@@ -256,9 +256,9 @@ describe("WAG-01: issuer-pack/2 scenarios", () => {
     expect(ids(c, "FAIL")).toEqual(["grant"]);
   });
 
-  it("a pack v that is neither issuer-pack/1 nor issuer-pack/2: FAIL pack-version", async () => {
+  it("a pack v that is not issuer-pack/1, /2 or /3: FAIL pack-version", async () => {
     const { zip, provider } = await fx();
-    const odd = resign(zip, provider.priv, (_z, m) => (m["v"] = "issuer-pack/3"));
+    const odd = resign(zip, provider.priv, (_z, m) => (m["v"] = "issuer-pack/4"));
     const c = await checkIssuerPack(odd);
     expect([c.verdict, ids(c, "FAIL")]).toEqual(["FAIL", ["pack-version"]]);
   });

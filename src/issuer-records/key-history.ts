@@ -204,7 +204,40 @@ export function publicKeySet(rawKeys: unknown): { keys: PublicJwk[]; setHash: st
   return { keys, setHash: setHashOf(keys), thumbprints: [...new Set(withTp.map((x) => x.tp))] };
 }
 
+// L-18. A JWK Set that an authorization server holds as configuration for an
+// issuer, rather than one fetched from a URL: draft-carleton-workload-authz-
+// grant-02 Section 6.1 lets the key be "configured or retrieved for the
+// matched registration's issuer identifier". Such a set is recorded under
+// this name, the prefix followed by the issuer identifier, so a proof can
+// never be read as "the URL served it": it shows what the holder of the
+// configuration gave the observer, not what the issuer published.
+export const REGISTERED_JWKS_PREFIX = "urn:chirindo:registered-jwks:";
+
+// The https issuer identifier a registered-set name carries, or null when
+// `url` is not one: the prefix, then an https URL with no credentials, query
+// or fragment.
+export function registeredIssuerOf(url: string): string | null {
+  if (!url.startsWith(REGISTERED_JWKS_PREFIX)) return null;
+  const iss = url.slice(REGISTERED_JWKS_PREFIX.length);
+  if (iss.includes("?") || iss.includes("#")) return null;
+  let u: URL;
+  try {
+    u = new URL(iss);
+  } catch {
+    return null;
+  }
+  return u.protocol === "https:" && u.username === "" && u.password === "" ? iss : null;
+}
+
+// The name a registered set of issuer `iss` is recorded under.
+export function registeredJwksUrl(iss: string): string {
+  const url = REGISTERED_JWKS_PREFIX + iss;
+  if (registeredIssuerOf(url) === null) throw new KeyHistoryError("bad-url", `${iss}: an issuer identifier must be an https URL with no credentials, query or fragment`);
+  return url;
+}
+
 function checkJwksUrl(url: string): void {
+  if (registeredIssuerOf(url) !== null) return;
   let u: URL;
   try {
     u = new URL(url);
@@ -266,6 +299,18 @@ export async function snapshotKeySet(opts: {
   if (!isObj(body)) throw new KeyHistoryError("bad-jwks", `GET ${url}: the body is not a JSON object`);
   const { keys, setHash } = publicKeySet(body["keys"]);
   return { url, fetchedAt, httpStatus: 200, keys, setHash };
+}
+
+// L-18. A snapshot of a registered JWK Set (see REGISTERED_JWKS_PREFIX): the
+// same reduction as snapshotKeySet (public members only, thumbprint order, a
+// private member refuses the whole set), with no network. httpStatus is 200
+// by convention, as observe() takes only a set that was read whole.
+// fetchedAt is when the observer read the configuration.
+export function registeredKeySet(opts: { iss: string; jwks: unknown; now?: () => Date }): KeySetSnapshot {
+  const url = registeredJwksUrl(opts.iss);
+  if (!isObj(opts.jwks)) throw new KeyHistoryError("bad-jwks", `the registered JWK Set of ${opts.iss} is not a JSON object`);
+  const { keys, setHash } = publicKeySet(opts.jwks["keys"]);
+  return { url, fetchedAt: (opts.now ?? (() => new Date()))().toISOString(), httpStatus: 200, keys, setHash };
 }
 
 // ---------------------------------------------------------------------------
