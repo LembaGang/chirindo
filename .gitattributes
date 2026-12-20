@@ -1,3 +1,6 @@
 # B-481 T1: the OTLP trace vectors are bytes, pinned by sha256 in vectors.json;
 # no end-of-line conversion on any checkout (Windows clones may be CRLF).
 test/fixtures/otlp/** -text
+
+# L-17: the opt-in git hooks are sh scripts; a CRLF checkout (Windows) breaks them.
+.githooks/* text eol=lf

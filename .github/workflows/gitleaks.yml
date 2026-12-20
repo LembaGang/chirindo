@@ -149,6 +149,23 @@ jobs:
 
           echo "Allowlist canary OK: suppresses the known public values listed in .gitleaks.toml, still detects everything else."
 
+      - name: Scan this pull request's own commits (L-17)
+        # Runs after the canary (so the allowlist is proved live) and before the
+        # full scan below, on pull requests only. It reads just the commits the
+        # pull request adds to its base branch, with the same binary and
+        # .gitleaks.toml, and names each commit, file and rule (never the
+        # value). The full scan reads every branch, so a key-like value on ANY
+        # branch turns it red; this step says whether the value is THIS pull
+        # request's own. scripts/scan-own-commits.mjs; CONTRIBUTING.md.
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          node scripts/scan-own-commits.mjs \
+            --base "origin/${BASE_REF}" \
+            --gitleaks ./gitleaks
+
       - name: Scan full history
         run: |
           set -euo pipefail
