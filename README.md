@@ -1301,6 +1301,23 @@ The rule quotes are from the "Visa Core Rules and Visa Product and Service Rules
 
 The PDF's first screen holds purchase-check limits 2, 1, 6 and 7, then L1, L9, L3 and that last sentence.
 
+## Issuer records (KYAPay Section 5)
+
+Draft-skyfire-oauth-kyapay-token-04 Section 5 says a KYAPay token issuer
+"MUST keep" verification, authorization and issuance records, to "support
+audit, dispute resolution"; it asks for no tamper evidence. The
+`@headlessoracle/chirindo/issuer-records` export makes those records
+tamper-evident to a bank, merchant or court with no record leaving the
+issuer: each record goes into a signed hash chain on the issuer's machine as
+a salted commitment, the chain head is checkpointed to one or more witnesses,
+and `prove({ iss, jti })` builds a proof for one token that
+`chirindo issuer-proof-check` checks (VERDICT OK, FAIL or NOT-VERIFIED).
+This is not issuer-pack above, which answers a card issuer's request about
+one customer. A runnable demo against the live witness, with its measured
+output and its limits, is in
+[`examples/kyapay-issuer-records/`](examples/kyapay-issuer-records/README.md).
+Skyfire has not reviewed or endorsed it.
+
 ## Honesty about what `isError: true` does and doesn't do
 
 MCP's spec describes tool execution errors this way:

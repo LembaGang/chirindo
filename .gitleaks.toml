@@ -7,7 +7,7 @@
 # listed inline. Path alone is never sufficient. That keeps these files fully
 # live for every other detector — an armored private key block, a cloud access
 # token, or any OTHER high-entropy string in the very same file still fails the
-# scan. A path-only allowlist would have turned five files into permanent blind
+# scan. A path-only allowlist would have turned these files into permanent blind
 # spots.
 #
 # The key is `condition`, NOT `matchCondition`. gitleaks parses allowlists with
@@ -165,3 +165,65 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(^|/)conformance/vectors-v1\.json$''']
 regexes = ['''^--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck$''']
+
+[[allowlists]]
+# examples/kyapay-issuer-records, Demo 1 proof: `key_thumbprint` and `kid` of
+# every chain entry are the RFC 7638 thumbprint of the made-up honest issuer's
+# PUBLIC key, which the same file carries as `issuer_key` (crv/kty/x, no "d").
+# sha256(JCS({crv,kty,x})) of that key reproduces this value; a reviewer pins
+# it with --expect-thumbprint, so it is public by design.
+description = "KYAPay issuer-records Demo 1 proof: RFC 7638 thumbprint of the made-up honest issuer's public key"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)examples/kyapay-issuer-records/proof-example\.json$''']
+regexes = ['''^fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY$''']
+
+[[allowlists]]
+# Same proof: `token_salt` of the made-up honest issuer. A proof hands its
+# reader the salt so they can recompute each entry's per-token tag
+# sha256(JCS({iss, jti, token_salt})); publishing it is how the proof works.
+# It protects no credential and belongs to no real issuer.
+description = "KYAPay issuer-records Demo 1 proof: token_salt of the made-up honest issuer, published so tags can be recomputed"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)examples/kyapay-issuer-records/proof-example\.json$''']
+regexes = ['''^NLQq1L7Scn8TL7LHzKXrqbNkWp1OAxI7LHUVHwGOOPI$''']
+
+[[allowlists]]
+# examples/kyapay-issuer-records, Demo 2 proof: RFC 7638 thumbprint of the
+# made-up rewriting issuer's PUBLIC key, carried beside it as `issuer_key`.
+# Same rationale as the Demo 1 thumbprint above.
+description = "KYAPay issuer-records Demo 2 proof: RFC 7638 thumbprint of the made-up rewriting issuer's public key"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)examples/kyapay-issuer-records/proof-rewrite\.json$''']
+regexes = ['''^YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4$''']
+
+[[allowlists]]
+# Same proof: `token_salt` of the made-up rewriting issuer. Same rationale as
+# the Demo 1 token_salt above.
+description = "KYAPay issuer-records Demo 2 proof: token_salt of the made-up rewriting issuer, published so tags can be recomputed"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)examples/kyapay-issuer-records/proof-rewrite\.json$''']
+regexes = ['''^g1kgodM0zrHcupx5xpnXpsrOO_4rlSKEfpiEJRhrDWc$''']
+
+[[allowlists]]
+# examples/kyapay-issuer-records/snippet.mjs: `pinnedKey` is the witness public
+# key key_2026_v1 from GET /v5/keys, not a secret (the raw 32-byte Ed25519
+# public key in hex, served by https://api.headlessoracle.com/v5/keys and
+# already committed in examples/ordering-evidence/keys/v5-keys.response.json).
+description = "KYAPay issuer-records integration snippet: witness public key key_2026_v1 from GET /v5/keys, not a secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)examples/kyapay-issuer-records/snippet\.mjs$''']
+regexes = ['''^03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178$''']
+
+[[allowlists]]
+# examples/kyapay-issuer-records/README.md carries snippet.mjs word for word:
+# witness public key key_2026_v1 from GET /v5/keys, not a secret.
+description = "KYAPay issuer-records README snippet: witness public key key_2026_v1 from GET /v5/keys, not a secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)examples/kyapay-issuer-records/README\.md$''']
+regexes = ['''^03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178$''']

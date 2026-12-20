@@ -548,6 +548,118 @@ export function checkReceipts(
 }
 
 // ---------------------------------------------------------------------------
+// Checking receipts against a WINDOW of a chain (issuer-records proofs).
+//
+// checkReceipts needs every entry hash from record 1. A proof carries only the
+// entries from one record to a later head, so this variant checks the receipts
+// whose count falls inside the window and reports the others as out of scope:
+// `below` (before the window: nothing in the proof can confirm or contradict
+// them) and `beyond` (after its last entry). Authenticity is checked for every
+// receipt first, exactly as checkReceipts does, so a forged receipt outside the
+// window still fails.
+// ---------------------------------------------------------------------------
+
+export interface ChainWindow {
+  kid: string;
+  sessionId: string;
+  // The count of the first entry in entryHashes (>= 1).
+  startCount: number;
+  // entryHashes[i] is the entry_hash of the record at count startCount + i.
+  entryHashes: string[];
+}
+
+export type WindowCheck =
+  | {
+      kind: "pass";
+      // Distinct counts inside the window whose receipts all match it.
+      matched: number[];
+      below: number; // receipts with count < startCount
+      beyond: number; // receipts with count > the window's last count
+    }
+  | {
+      kind: "tampered";
+      count: number;
+      // fork: the witness signed two heads at this count, or flagged one.
+      // mismatch: a receipt's head differs from the window's entry at its count.
+      // invalid: a receipt fails its signature or names another chain.
+      reason: "fork" | "mismatch" | "invalid";
+      witnessHash?: string; // the receipt's last_entry_hash (mismatch only)
+      line: string;
+    }
+  | { kind: "unverifiable"; line: string };
+
+export function checkReceiptsWindow(
+  receiptsIn: unknown[],
+  win: ChainWindow,
+  wk: WitnessPub,
+  witnessName: string,
+): WindowCheck {
+  const receipts: { r: Record<string, unknown>; count: number; hash: string }[] = [];
+  for (const r of receiptsIn) {
+    if (typeof r !== "object" || r === null || Array.isArray(r)) {
+      return { kind: "unverifiable", line: "a receipt is not a JSON object" };
+    }
+    const o = r as Record<string, unknown>;
+    const c = o["count"];
+    if (typeof c !== "string" || !/^(0|[1-9][0-9]*)$/.test(c) || !Number.isSafeInteger(Number(c))) {
+      return { kind: "unverifiable", line: "a receipt has no decimal count" };
+    }
+    receipts.push({ r: o, count: Number(c), hash: String(o["last_entry_hash"]) });
+  }
+  receipts.sort((a, b) => a.count - b.count || (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0));
+
+  for (const { r, count } of receipts) {
+    if (r["public_key_id"] !== wk.id) {
+      return { kind: "unverifiable", line: `witness key mismatch at count ${count}` };
+    }
+    if (
+      !verifyWitnessSignature(r, wk.pubObj) ||
+      r["kid"] !== win.kid ||
+      r["session_id"] !== win.sessionId ||
+      r["type"] !== WITNESS_RECEIPT_TYPE ||
+      r["witness"] !== witnessName ||
+      (r["fork"] !== "true" && r["fork"] !== "false")
+    ) {
+      return { kind: "tampered", count, reason: "invalid", line: `witness receipt at count ${count} invalid` };
+    }
+  }
+
+  const lastCount = win.startCount + win.entryHashes.length - 1;
+  const matched: number[] = [];
+  let below = 0;
+  let beyond = 0;
+  let i = 0;
+  while (i < receipts.length) {
+    const count = receipts[i]!.count;
+    const group = [];
+    while (i < receipts.length && receipts[i]!.count === count) group.push(receipts[i++]!);
+    if (count < win.startCount) {
+      below += group.length;
+      continue;
+    }
+    if (count > lastCount) {
+      beyond += group.length;
+      continue;
+    }
+    if (new Set(group.map((g) => g.hash)).size > 1 || group.some((g) => g.r["fork"] === "true")) {
+      return { kind: "tampered", count, reason: "fork", line: `witnessed count ${count}: fork` };
+    }
+    const ours = win.entryHashes[count - win.startCount];
+    if (ours !== group[0]!.hash) {
+      return {
+        kind: "tampered",
+        count,
+        reason: "mismatch",
+        witnessHash: group[0]!.hash,
+        line: `witnessed count ${count}: the witness holds ${group[0]!.hash}, the chain has ${ours}`,
+      };
+    }
+    matched.push(count);
+  }
+  return { kind: "pass", matched, below, beyond };
+}
+
+// ---------------------------------------------------------------------------
 // The whole witness layer of `chirindo verify` (spec section 5 steps 2 to 8),
 // run only after the existing verifier returned VALID (step 1, in the CLI).
 // ---------------------------------------------------------------------------

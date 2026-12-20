@@ -1,0 +1,13 @@
+Setup
+=====
+Run at 2026-12-20T07:33:14.399Z.
+Witness key key_2026_v1 from GET https://api.headlessoracle.com/v5/keys and GET https://headlessoracle.com/v5/keys, identical, pinned: 03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178
+Example token: https://docs.skyfire.xyz/docs/example-pay-token (page updatedAt 2026-10-08T15:37:23.000Z,
+read 2026-12-20T07:15:35Z). Records written for jti b9821893-7699-4d24-af06-803a6a16476b: verification (sti verifier
+https://verifier.example.info, verification_id 3a6e1b76-8f78-4c24-b1bd-dc78a8cc3711), authorization (made-up),
+issuance (iss, jti, iat, exp, sub, aud, tsi from the page's ssi; the token carries no hid, apd or aid),
+then charges of 10.00 and 5.00 USD (chirindo's addition, not a Section 5 record), with 50 unrelated
+issuance records for made-up jtis between them. The sti card values are not written anywhere.
+Honest issuer: counts 1 to 55, session 06bfaf16-b140-4a6f-8b3c-e25040f1659c, key fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY.
+Rows this run added to the live witness: 3 (POSTs to https://api.headlessoracle.com: 3;
+201 = new row). Demo 2 adds its rows on purpose: one honest head and one rewritten head.

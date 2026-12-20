@@ -1,0 +1,34 @@
+Demo 3: "what does it cost to switch on?"
+=========================================
+Integration snippet (snippet.mjs, carried verbatim in README.md): 12 non-blank lines.
+
+Append latency, 1,000 appends on this laptop (local disk only; Node v24.13.0, win32):
+  p50 0.716 ms   p99 1.276 ms   max 6.028 ms
+  The 1,000th append started a checkpoint to an unroutable witness (https://10.255.255.1); append did not wait for it.
+
+Issuer-side bytes for those 1,000 records: chain 894,390, store 654,033.
+
+Defaults: a checkpoint every 1,000 records or 300 s, whichever comes first,
+and only when the head has moved (an idle issuer sends nothing).
+Bytes per checkpoint: 491 bytes of JSON body per witness (measured from witness-wire.jsonl;
+TLS and HTTP headers add to this). Nothing else is sent.
+
+Projections at the defaults, per witness:
+  10,000,000 records a year (27,397 a day):
+    checkpoints a day, at most:           316 per witness (28 by count + 288 by time)
+    witness rows a year, at most:         115,340 per witness
+    bytes sent to a witness a day:        155,156 (JSON bodies)
+    bytes sent per 1,000 records:         5,663
+    issuer-side storage a year:           15 GB (chain + store, at this demo's record sizes)
+    largest proof (a token whose records span a whole day): about 25 MB
+  100,000,000 records a year (273,973 a day):
+    checkpoints a day, at most:           562 per witness (274 by count + 288 by time)
+    witness rows a year, at most:         205,130 per witness
+    bytes sent to a witness a day:        275,942 (JSON bodies)
+    bytes sent per 1,000 records:         1,007
+    issuer-side storage a year:           155 GB (chain + store, at this demo's record sizes)
+    largest proof (a token whose records span a whole day): about 245 MB
+
+Witness quotas (WITNESS_SPEC v0.5): the anonymous pool is 2,000 new rows a UTC day shared by
+everyone; an Evidence plan key has its own 1,000 (evidence_starter) or 3,000 (evidence) a day.
+An issuer at these volumes should send with its own account key (accountKeyFile).
