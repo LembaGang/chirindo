@@ -1,0 +1,15 @@
+$ chirindo key-history-check proof-tampered.json (made by this script, not kept) --expect-thumbprint pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c --witness-key <key_2026_v1>
+PASS         bundle: 1 segment(s) for key 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk at http://127.0.0.1:55813/.well-known/jwks.json, at 2026-12-20T10:03:44.833Z
+FAIL         records: session 8e6ba4ec-5843-4a73-8d43-c8ce23349237 count 2: the record does not recompute to the chain's commitment; the bundle does not carry the after record
+PASS         chain: session 8e6ba4ec-5843-4a73-8d43-c8ce23349237 counts 1..2: linked and signed under key pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c
+PASS         continuity: one session
+FAIL         observations: the after record is not an observation
+PASS         observer-key: observer key pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c is the pinned key
+PASS         coverage: session 8e6ba4ec-5843-4a73-8d43-c8ce23349237: head at count 2 covered by headlessoracle.com
+PASS         receipt-consistency: every receipt in the bundle matches the chain at its count
+PASS         receipt-completeness: headlessoracle.com, session 8e6ba4ec-5843-4a73-8d43-c8ce23349237: 1 receipt(s) read, 1 count(s) in the window match
+INFO         timing: before: fetchedAt 2026-12-20T10:03:44.069Z is the observer's clock; a witness received a head covering it at 2026-12-20T10:03:47.560Z
+INFO         unwitnessed: every record in the proof is at or before a covered head
+SCOPE        This proves what the URL served when it was observed, not that the issuer controlled the key, and nothing about the set between two observations.
+VERDICT FAIL
+exit 1

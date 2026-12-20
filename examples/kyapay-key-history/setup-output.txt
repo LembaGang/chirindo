@@ -1,0 +1,9 @@
+witness key key_2026_v1 pinned from https://api.headlessoracle.com and https://headlessoracle.com: 03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178
+made-up issuer JWKS: http://127.0.0.1:55813/.well-known/jwks.json (local, gone when the demo ends)
+observer key thumbprint: pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c
+observation 1 at 2026-12-20T10:03:44.069Z: keyset, set sha256:7226ba343a036df46686665daa94630a9711b1ba0669c7b3b80f18d2e87dd2bf, added 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk, J5AeZt5WXM1_mFMF-NVkq6vIgcAdMXnw9llJz14I5go
+observation 2 at 2026-12-20T10:03:45.597Z: keyset, set sha256:bbac5147b9f30f254e77bf0ac262fb241d90d49410f940893707681a491be9c8, added WyHSMszxSX9BRVsnwu3z7-yL16LeEI91vTVl_GXG0RA, removed 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk
+key A thumbprint: 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk
+live witness checkpoints sent: 1 (checkpointBudget 1)
+proof-before.json: at 2026-12-20T10:03:44.833Z
+proof-after.json: at 2026-12-20T10:03:46.597Z

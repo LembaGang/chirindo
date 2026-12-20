@@ -837,6 +837,17 @@ any process on this host can call it**; with one, each POST needs
 `Authorization: Bearer <token>`. `GET /health` needs no token and shows the
 session id.
 
+A web page in a browser on the same machine cannot use it. A request that
+carries an `Origin` header, or a `Sec-Fetch-Site` header other than `none`,
+is refused `403` `{"error":"cross-origin"}` on every route, before any token
+is read, and the connection is closed. `OPTIONS` is answered `405`, and no
+answer ever carries an `Access-Control-*` header, so a browser preflight never
+succeeds; a body sent as `text/plain`, a form or multipart is refused `415`.
+Your service, `curl` and other non-browser callers send neither header and
+are not affected. Every local server chirindo ships follows this rule, and
+one test starts each of them and checks it
+(`test/loopback-conformance.test.ts`).
+
 ### In your service
 
 The trial recorder ships from 0.6.0:
@@ -975,7 +986,8 @@ It prints `{"listening":"http://127.0.0.1:<port>"}` once bound, and serves `POST
 - The token is required: each request needs `Authorization: Bearer <token>`.
 - Call `http://127.0.0.1:<port>`, not `localhost`: the `Host` header must name the bound address and port.
 - The body needs `Content-Type: application/json`. It is capped at 256 KB, read as UTF-8 that must be valid, and parsed strictly.
-- No CORS header is sent.
+- A web page cannot call it. A request that carries an `Origin` header, or a `Sec-Fetch-Site` header other than `none`, is refused `403` `{"error":"cross-origin"}` before the token is read, and the connection is closed. A provider's backend sends neither header.
+- No CORS (`Access-Control-*`) header is ever sent, and `OPTIONS` is answered `405`, so a browser preflight never succeeds.
 
 **Status codes:**
 
@@ -986,9 +998,9 @@ It prints `{"listening":"http://127.0.0.1:<port>"}` once bound, and serves `POST
 | 503 | `record-failed`. |
 | 400 | Invalid UTF-8 or JSON. |
 | 401 | No token, or a wrong one. |
-| 403 | The Host header is wrong. |
+| 403 | The Host header is wrong (`host-not-allowed`), or a web page made the request (`cross-origin`). |
 | 404 | Any path other than `/v1/check`. |
-| 405 | Any method other than POST. |
+| 405 | Any method other than POST, `OPTIONS` included. |
 | 413 | The body is over 256 KB. |
 | 415 | The body is not `application/json`. |
 
@@ -1328,6 +1340,35 @@ one customer. A runnable demo against the live witness, with its measured
 output and its limits, is in
 [`examples/kyapay-issuer-records/`](examples/kyapay-issuer-records/README.md).
 Skyfire has not reviewed or endorsed it.
+
+## Issuer key-set history
+
+A token kept for a dispute is verified months later against the issuer's
+key. draft-skyfire-oauth-using-kyapay-tokens-03 Section 8.10 says only that
+issuers "SHOULD retain superseded verification keys in their JWK Set for at
+least the maximum token lifetime after rotation", and Verifiable Intent
+v0.1-draft calls the issuer's JWKS endpoint "the root of trust for all L1
+verification". Nothing outside the issuer shows which keys it published
+when. The same export's `snapshotKeySet()` and `openKeyHistory()` record a
+JWKS URL's public key set into the same witnessed chain when it changes (and
+once a day when it does not), and `proveKey({ url, thumbprint, at })` builds
+a proof that `chirindo key-history-check` checks: the key was, or was not, in
+the set the URL served at the last observation at or before `at`, with the
+next observation after it. It proves what the URL served when observed, not
+that the issuer controlled the key, and nothing between two observations.
+It shows publication, not validity: under Mastercard's Verifiable Intent,
+removing a key from the JWKS revokes it, so "the key was published at time
+T" does not mean "a token signed with that key is still valid". The record
+types are this project's addition, not part of any draft. A demo with a
+made-up issuer against the live witness is in
+[`examples/kyapay-key-history/`](examples/kyapay-key-history/README.md).
+
+Running it on a schedule: `scripts/key-history-job.mjs --phase observe`
+records and sends nothing; the job then commits and pushes the history;
+`--phase witness` then sends the heads to the witness, and the job pushes
+the receipts. The push comes before the witness signs, so a failed push
+never leaves the witness holding a head the repository does not have. The
+example's README says why in full.
 
 ## Honesty about what `isError: true` does and doesn't do
 

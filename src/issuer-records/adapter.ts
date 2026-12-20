@@ -26,7 +26,7 @@
 // which keeps continuity checkable (checkContinuity) without changing Chain.
 
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { KeyObject } from "node:crypto";
 import {
@@ -68,7 +68,7 @@ import {
   type LinkRecord,
   type StoredRecord,
 } from "./records.js";
-import { PROOF_VERSION, type IssuerProofBundle, type ProofSegment } from "./proof.js";
+import { PROOF_VERSION, checkChainSegments, type IssuerProofBundle, type ProofSegment } from "./proof.js";
 
 export const AGENT = { vendor: "chirindo/issuer-records", version: "1" } as const;
 
@@ -100,6 +100,11 @@ export interface IssuerRecordsOptions {
   sessionPeriod?: "utc-day";
   // Injected clock, for tests. Default: the system clock.
   now?: () => Date;
+  // The most checkpoint POSTs this handle sends over its life, across all
+  // witnesses and rounds. Unset: no limit. When it is used up, heads stay
+  // unwitnessed (status() shows them) and a later handle sends them. For a
+  // short-lived job that must stay inside a witness quota.
+  checkpointBudget?: number;
 }
 
 export interface AppendResult {
@@ -143,22 +148,25 @@ export interface IssuerRecordsStatus {
   witnesses: WitnessStatus[];
 }
 
-interface StoreLine {
+export interface StoreLine {
   session_id: string;
   count: number;
   entry_hash: string;
   commitment: string;
   salt: string;
   token_tag?: string;
+  // The tag of a record with no jti, when its writer gave one (key-history.ts
+  // tags each observation with its URL). Goes in the entry's result_hash.
+  tag?: string;
   record: StoredRecord;
 }
 
-interface ReceiptLine {
+export interface ReceiptLine {
   witness: string;
   receipt: WitnessReceipt;
 }
 
-interface SessionLine {
+export interface SessionLine {
   event: "open" | "close";
   session_id: string;
   period?: string;
@@ -167,14 +175,14 @@ interface SessionLine {
   last_entry_hash?: string;
 }
 
-interface Target {
+export interface Target {
   config: WitnessConfig;
   target: WitnessTarget;
   failures: WitnessFailure[];
   failuresTotal: number;
 }
 
-function readJsonl<T>(path: string): T[] {
+export function readJsonl<T>(path: string): T[] {
   if (!existsSync(path)) return [];
   const out: T[] = [];
   const lines = readFileSync(path, "utf8").split("\n");
@@ -213,12 +221,13 @@ export class IssuerRecords {
   readonly kid: string;
   readonly publicKey: KeyObject;
   private readonly privateKey: KeyObject;
-  private readonly require: number;
+  protected readonly require: number;
   private readonly everyRecords: number;
   private readonly everySeconds: number;
-  private readonly clock: () => Date;
-  private readonly targets: Target[];
-  private readonly paths: { records: string; receipts: string; tokens: string; sessions: string; chains: string; errors: string };
+  protected readonly clock: () => Date;
+  protected readonly targets: Target[];
+  protected readonly paths: { records: string; receipts: string; tokens: string; sessions: string; chains: string; errors: string };
+  private budget: number;
 
   private session: { id: string; period: string; chain: Chain } | null = null;
   // Closed sessions some witness has not yet covered to their last head.
@@ -268,6 +277,11 @@ export class IssuerRecords {
       throw new IssuerRecordError("bad-option", "checkpointEvery.records must be an integer >= 1");
     }
     if (!(this.everySeconds > 0)) throw new IssuerRecordError("bad-option", "checkpointEvery.seconds must be > 0");
+    const budget = opts.checkpointBudget ?? Number.POSITIVE_INFINITY;
+    if (budget !== Number.POSITIVE_INFINITY && (!Number.isSafeInteger(budget) || budget < 0)) {
+      throw new IssuerRecordError("bad-option", "checkpointBudget must be an integer >= 0");
+    }
+    this.budget = budget;
     this.clock = opts.now ?? (() => new Date());
     this.dir = opts.dir;
     this.issuer = opts.issuer;
@@ -301,7 +315,7 @@ export class IssuerRecords {
     this.timer.unref();
   }
 
-  private chainPath(sessionId: string): string {
+  protected chainPath(sessionId: string): string {
     return join(this.paths.chains, `${sessionId}.jsonl`);
   }
 
@@ -416,11 +430,11 @@ export class IssuerRecords {
     }
   }
 
-  private write(record: StoredRecord, now: Date): AppendResult {
+  private write(record: StoredRecord, now: Date, tag?: string): AppendResult {
     const s = this.session!;
     const salt = newSalt();
     const commitment = commitmentOf(salt, record);
-    let tokenTag: string | undefined;
+    let tokenTag: string | undefined = tag;
     const jti = (record as { jti?: unknown }).jti;
     if (typeof jti === "string") {
       const iss = this.issuer;
@@ -450,7 +464,7 @@ export class IssuerRecords {
       entry_hash: entryHash,
       commitment,
       salt,
-      ...(tokenTag !== undefined ? { token_tag: tokenTag } : {}),
+      ...(tokenTag === undefined ? {} : typeof jti === "string" ? { token_tag: tokenTag } : { tag: tokenTag }),
       record,
     };
     // Store first, then chain: a crash between the two never loses a record
@@ -464,15 +478,22 @@ export class IssuerRecords {
   // checkpoints run in the background, and a witness failure never loses a
   // record (it is retried on the next checkpoint).
   append(input: IssuerRecord): AppendResult {
-    if (this.closedHandle) throw new IssuerRecordError("bad-option", "this handle is closed");
     const record = normalizeRecord(input);
     const iss = (record as { iss?: unknown }).iss;
     if (iss !== undefined && iss !== this.issuer) {
       throw new IssuerRecordError("wrong-issuer", `record iss ${String(iss)} is not this adapter's issuer ${this.issuer}`);
     }
+    return this.appendStored(record);
+  }
+
+  // For a subclass that writes its own record types (key-history.ts). The
+  // record must already be canonical; `tag` goes in result_hash when the
+  // record has no jti.
+  protected appendStored(record: StoredRecord, tag?: string): AppendResult {
+    if (this.closedHandle) throw new IssuerRecordError("bad-option", "this handle is closed");
     const now = this.clock();
     if (this.session === null || this.session.period !== utcDay(now)) this.openSession(now);
-    const r = this.write(record, now);
+    const r = this.write(record, now, tag);
     if (++this.sinceCheckpoint >= this.everyRecords) void this.checkpointNow();
     return r;
   }
@@ -485,16 +506,26 @@ export class IssuerRecords {
       this.again = true;
       return this.inflight;
     }
-    this.inflight = (async () => {
-      do {
-        this.again = false;
-        this.sinceCheckpoint = 0;
-        await this.round();
-      } while (this.again);
-    })().finally(() => {
-      this.inflight = null;
-    });
-    return this.inflight;
+    // inflight is cleared in the same step as the loop's last test of
+    // `again`, not in a later .finally(): otherwise a call landing between
+    // the two would set `again` after the loop stopped reading it and get
+    // back a promise for a round that never covers its head.
+    let run: Promise<void> | null = null;
+    let done = false;
+    run = (async () => {
+      try {
+        do {
+          this.again = false;
+          this.sinceCheckpoint = 0;
+          await this.round();
+        } while (this.again);
+      } finally {
+        done = true;
+        if (this.inflight === run) this.inflight = null;
+      }
+    })();
+    if (!done) this.inflight = run;
+    return run;
   }
 
   private async round(): Promise<void> {
@@ -509,9 +540,13 @@ export class IssuerRecords {
       // Sign once per session per round over the head as it is now: the same
       // checkpoint goes to every witness that lags on it.
       const cp = chain.checkpoint(this.clock().toISOString());
+      const lagging = this.targets.filter((t) => this.witnessedCount(t.config.name, sid) < cp.count);
+      // The budget is spent before the POST, so a POST that fails still counts:
+      // the witness may have stored the row.
+      const sending = lagging.slice(0, Math.max(0, Math.min(lagging.length, this.budget)));
+      this.budget -= sending.length;
       await Promise.all(
-        this.targets
-          .filter((t) => this.witnessedCount(t.config.name, sid) < cp.count)
+        sending
           .map(async (t) => {
             const fail = (error: string) => {
               const f: WitnessFailure = { at: this.clock().toISOString(), session_id: sid, count: cp.count, error };
@@ -679,12 +714,153 @@ export class IssuerRecords {
     return { ok: breaks.length === 0, sessions: sessions.length, breaks };
   }
 
-  // Stops the timer and sends a last checkpoint. Records written before close
-  // are kept whatever the witnesses answer.
-  async close(): Promise<void> {
+  // Checks that the store on disk is one whole, self-consistent history, for a
+  // caller about to checkpoint it (key-history-job.ts). Reads only; never
+  // repairs. A problem is reported for:
+  // - a line of sessions.jsonl, records.jsonl or receipts.jsonl that is not
+  //   strict JSON (load() already refuses those);
+  // - a session opened twice, closed twice, closed before it was opened, or
+  //   left open while a later session was opened, when it has entries;
+  // - a chain file that does not parse, or whose entries are not one signed
+  //   chain under this handle's key and iss from its genesis (version, seq,
+  //   session, key, iss, issuer-record shape, request commitment, signature,
+  //   prev_hash);
+  // - a chain file under chains/ for no session in sessions.jsonl;
+  // - a session whose records.jsonl lines are not exactly counts 1 to its
+  //   chain length, once each, or a line whose entry_hash or commitment is not
+  //   the chain entry's, or whose salt and record do not recompute its
+  //   commitment;
+  // - a close line whose count or last_entry_hash is not the chain's head;
+  // - a stored receipt under another key, for an unknown session, beyond the
+  //   session's chain, or naming another last_entry_hash than the chain has at
+  //   its count. Any of these means the chain on disk is not the one the
+  //   witness signed (for example, records were lost after their head was
+  //   witnessed), and checkpointing it would make a fork;
+  // - a break found by checkContinuity().
+  checkStore(): { ok: boolean; problems: string[] } {
+    const problems: string[] = [];
+    const sessions = readJsonl<SessionLine>(this.paths.sessions);
+    const order: string[] = [];
+    const closes = new Map<string, SessionLine>();
+    const heads = new Map<string, string[]>(); // session -> entry hashes
+    for (const s of sessions) {
+      if (s.event === "open") {
+        if (order.includes(s.session_id)) problems.push(`sessions.jsonl opens session ${s.session_id} twice`);
+        else order.push(s.session_id);
+      } else if (s.event === "close") {
+        if (!order.includes(s.session_id)) problems.push(`sessions.jsonl closes session ${s.session_id} before opening it`);
+        else if (closes.has(s.session_id)) problems.push(`sessions.jsonl closes session ${s.session_id} twice`);
+        else closes.set(s.session_id, s);
+      } else {
+        problems.push(`sessions.jsonl has an event ${JSON.stringify((s as { event?: unknown }).event)}`);
+      }
+    }
+    const kid = this.kid;
+    for (const [i, sid] of order.entries()) {
+      let entries: SignedRecord[];
+      try {
+        entries = readChainFileOrEmpty(this.chainPath(sid)).records;
+      } catch (e) {
+        problems.push(`chains/${sid}.jsonl does not parse: ${(e as Error).message}`);
+        continue;
+      }
+      if (entries.length > 0) {
+        const { problems: cp, windows } = checkChainSegments(
+          [{ session_id: sid, start_count: 1, end_count: entries.length, records: [], entries, receipts: [] }],
+          this.publicKey,
+          kid,
+          this.issuer,
+        );
+        problems.push(...cp);
+        heads.set(sid, windows.get(sid) ?? []);
+      } else {
+        heads.set(sid, []);
+      }
+      const c = closes.get(sid);
+      const hs = heads.get(sid)!;
+      if (c !== undefined && (c.count !== hs.length || (hs.length > 0 && c.last_entry_hash !== hs[hs.length - 1]))) {
+        problems.push(`sessions.jsonl closes session ${sid} at count ${String(c.count)}, but its chain has ${hs.length} entries ending ${hs[hs.length - 1] ?? "nowhere"}`);
+      }
+      if (c === undefined && hs.length > 0 && i < order.length - 1) {
+        problems.push(`session ${sid} has entries and a later session was opened, but sessions.jsonl never closes it`);
+      }
+    }
+    if (existsSync(this.paths.chains)) {
+      for (const f of readdirSync(this.paths.chains)) {
+        if (f.endsWith(".jsonl") && !order.includes(f.slice(0, -".jsonl".length))) {
+          problems.push(`chains/${f} belongs to no session in sessions.jsonl`);
+        }
+      }
+    }
+    const seen = new Map<string, Set<number>>();
+    for (const l of readJsonl<StoreLine>(this.paths.records)) {
+      const hs = heads.get(l.session_id);
+      const where = `records.jsonl session ${l.session_id} count ${l.count}`;
+      if (hs === undefined) {
+        problems.push(`${where}: no such session in sessions.jsonl`);
+        continue;
+      }
+      const s = seen.get(l.session_id) ?? new Set<number>();
+      seen.set(l.session_id, s);
+      if (s.has(l.count)) problems.push(`${where}: stored twice`);
+      s.add(l.count);
+      if (!Number.isSafeInteger(l.count) || l.count < 1 || l.count > hs.length) {
+        problems.push(`${where}: beyond its chain (${hs.length} entries)`);
+        continue;
+      }
+      if (l.entry_hash !== hs[l.count - 1]) problems.push(`${where}: entry_hash is not the chain's`);
+      let entries: SignedRecord[] = [];
+      try {
+        entries = readChainFileOrEmpty(this.chainPath(l.session_id)).records;
+      } catch {
+        /* reported above */
+      }
+      const ev = entries[l.count - 1]?.event as { args_hash?: unknown } | undefined;
+      if (ev?.args_hash !== l.commitment) problems.push(`${where}: commitment is not the chain entry's args_hash`);
+      try {
+        if (commitmentOf(l.salt, l.record) !== l.commitment) problems.push(`${where}: salt and record do not recompute the commitment`);
+      } catch {
+        problems.push(`${where}: the record cannot be canonicalized`);
+      }
+    }
+    for (const [sid, hs] of heads) {
+      const s = seen.get(sid) ?? new Set<number>();
+      if (s.size !== hs.length || [...s].some((c) => c < 1 || c > hs.length)) {
+        problems.push(`records.jsonl holds ${s.size} record(s) for session ${sid}, whose chain has ${hs.length} entries`);
+      }
+    }
+    for (const r of readJsonl<ReceiptLine>(this.paths.receipts)) {
+      const rc = r.receipt ?? {};
+      const sid = String(rc["session_id"]);
+      const count = Number(rc["count"]);
+      const where = `receipts.jsonl ${r.witness} session ${sid} count ${String(rc["count"])}`;
+      if (rc["kid"] !== kid) {
+        problems.push(`${where}: for key ${String(rc["kid"])}, not this history's ${kid}`);
+        continue;
+      }
+      const hs = heads.get(sid);
+      if (hs === undefined) problems.push(`${where}: no such session in sessions.jsonl`);
+      else if (!Number.isSafeInteger(count) || count < 1 || count > hs.length) {
+        problems.push(`${where}: beyond the chain on disk (${hs.length} entries); the witness signed a head this store does not hold`);
+      } else if (rc["last_entry_hash"] !== hs[count - 1]) {
+        problems.push(`${where}: the witness signed ${String(rc["last_entry_hash"])}, the chain on disk has ${hs[count - 1]}`);
+      }
+    }
+    if (problems.length === 0) problems.push(...this.checkContinuity().breaks);
+    return { ok: problems.length === 0, problems };
+  }
+
+  // Stops the timer and sends a last checkpoint, unless `checkpoint` is false
+  // (a caller that must send nothing). Records written before close are kept
+  // whatever the witnesses answer.
+  async close(opts: { checkpoint?: boolean } = {}): Promise<void> {
     this.closedHandle = true;
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
+    if (opts.checkpoint === false) {
+      await this.inflight;
+      return;
+    }
     await this.checkpointNow();
   }
 }
