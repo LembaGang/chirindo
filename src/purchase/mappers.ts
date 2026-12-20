@@ -462,3 +462,144 @@ export function mapNeverminedCardDelegation(delegation: unknown, o: NeverminedMa
   }
   return body(o, isStr(d["consumerPrompt"]) ? d["consumerPrompt"] : "", validUntil, card);
 }
+
+// L-02 (R435). The issuer spec each mapper reads, one row per mapper (keyed by
+// its exported name), so a label for what an issuer sends always cites the
+// issuer's own published page, and a new revision of that page has something
+// to be rechecked against. Taken from the citations above and in
+// test/purchase-mappers.test.ts; nothing here changes what a mapper does.
+//
+// A source's `claims` are the names (dot paths; `[]` is a list's first
+// entry) the mapper reads that the source's documented example carries:
+// test/purchase-mappers.test.ts checks each one is in the fixture copied from
+// that example. `notDefined` lists names the mapper also reads that this
+// version does not define (another version's names for the same claims); the
+// fixture for this version must not carry them. A docs page with no version
+// of its own is "unversioned", and the read date is the version.
+export interface MapperSpecSource {
+  url: string;
+  version: string;
+  read: string;
+  claims: readonly string[];
+  notDefined?: readonly string[];
+  note?: string;
+}
+
+export interface MapperSpec {
+  issuer: string;
+  sources: readonly MapperSpecSource[];
+}
+
+const spec = (issuer: string, sources: MapperSpecSource[]): MapperSpec =>
+  Object.freeze({
+    issuer,
+    sources: Object.freeze(
+      sources.map((s) =>
+        Object.freeze({ ...s, claims: Object.freeze([...s.claims]), ...(s.notDefined === undefined ? {} : { notDefined: Object.freeze([...s.notDefined]) }) }),
+      ),
+    ),
+  });
+
+export const MAPPER_SPECS: Readonly<Record<string, MapperSpec>> = Object.freeze({
+  mapCrossmintOrderIntent: spec("Crossmint", [
+    {
+      url: "https://docs.crossmint.com/agents/payment-methods/cards/create-card-permissions",
+      version: "unversioned docs page",
+      read: "2026-10-30",
+      claims: ["amount.value", "amount.currency", "merchant.url", "expiresAt", "description"],
+      note: "order intent request; expiresAt from the response example",
+    },
+  ]),
+  mapBasisTheoryAllowance: spec("Basis Theory", [
+    {
+      url: "https://developers.basistheory.com/docs/api/agentic-commerce/allowances",
+      version: "unversioned docs page",
+      read: "2026-10-30",
+      claims: ["amount.value", "amount.currency", "merchant.url", "expires_at", "description"],
+      note: "create request",
+    },
+  ]),
+  mapPravaMandate: spec("Prava", [
+    {
+      url: "https://docs.prava.space/api-reference/mandate-get.md",
+      version: "unversioned API reference page",
+      read: "2026-10-30",
+      claims: ["approvedAmount", "currency"],
+      note: "Get a Mandate, 200 example; it omits validUntil and merchantScope, which the mapper reads when present",
+    },
+    {
+      url: "https://docs.prava.space/api-reference/create-session.md",
+      version: "unversioned API reference page",
+      read: "2026-10-30",
+      claims: [
+        "purchase_context.custom[].merchant_details.url",
+        "purchase_context.custom[].product_details",
+        "mandate_setup.merchant_scope",
+        "mandate_setup.max_charges",
+      ],
+      note: "Create Session, mandate setup; its example omits effective_until_minutes and a top-level description, which the mapper reads when present",
+    },
+  ]),
+  mapReapMandate: spec("Reap", [
+    {
+      url: "https://docs.reap.global/agentic-payments/recurring-purchases.md",
+      version: "unversioned docs page (mandates marked not yet released)",
+      read: "2026-11-04T17:03:11Z",
+      claims: ["status", "amount.amount", "amount.currency", "merchantScope", "merchant.url", "merchant.name", "maxCharges"],
+      note: 'B-459; the "Response" example of "What the mandate controls"',
+    },
+  ]),
+  mapSkyfirePayToken: spec("Skyfire", [
+    {
+      url: "https://docs.skyfire.xyz/docs/example-pay-token.md",
+      version: "unversioned docs page",
+      read: "2026-11-04T17:03:19Z",
+      claims: ["amt", "cur", "aud", "exp", "sps", "ssi", "mnr"],
+      note: "B-459; the example PAY token payload",
+    },
+    {
+      url: "https://www.ietf.org/archive/id/draft-skyfire-oauth-kyapay-token-04.txt",
+      version: "draft-skyfire-oauth-kyapay-token-04",
+      read: "2026-12-20T06:47:38Z",
+      claims: ["amt", "cur", "aud", "exp", "tps", "tsi", "mnr"],
+      notDefined: ["sps", "ssi"],
+      note: "Section 3.5.3 (Figure 2) PAY token payload; tps is Section 3.5, tsi Section 3.1",
+    },
+  ]),
+  mapStripeSharedPaymentIssuedToken: spec("Stripe", [
+    {
+      url: "https://docs.stripe.com/api/shared-payment/issued-token/object.md",
+      version: "unversioned API reference page",
+      read: "2026-11-09T08:47:23Z",
+      claims: [
+        "object",
+        "status",
+        "deactivated_at",
+        "id",
+        "usage_limits.currency",
+        "usage_limits.max_amount",
+        "usage_limits.expires_at",
+        "usage_details.amount_captured.value",
+        "usage_details.amount_captured.currency",
+        "seller_details.network_business_profile",
+      ],
+      note: 'B-441 day 5; the example object of "The Shared Payment Issued Token object"',
+    },
+    {
+      url: "https://docs.stripe.com/currencies.md",
+      version: "unversioned docs page",
+      read: "2026-11-09T08:48:13Z",
+      claims: [],
+      note: "minor units (line 41) and JPY as zero-decimal; no object fields",
+    },
+  ]),
+  mapNeverminedCardDelegation: spec("Nevermined", [
+    {
+      url: "https://nevermined.ai/docs/products/payments/mandates.md",
+      version: "unversioned docs page",
+      read: "2026-11-09T08:47:31Z",
+      claims: ["provider", "currency", "spendingLimitCents", "durationSecs", "maxTransactions"],
+      note: 'B-441 day 5; the "Stripe Delegation" create request; consumerPrompt, read when present, is not in it',
+    },
+  ]),
+});
