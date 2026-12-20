@@ -1042,7 +1042,7 @@ Each takes `{ principalKey, agentKids, maxUses, approvedAt, iat? }`. `mapReapMan
 
 **For Reap:** only an `ACTIVE` mandate maps. `amount` is the ceiling for each charge, `maxUses` may not exceed `maxCharges`, and `frequency` is not checked.
 
-**For Skyfire:** `amt` with `cur` is the cap, a total for the token. `aud`, the seller agent account id, is the one merchant, so `order.merchant_id` is that id, not a URL origin. `exp` is `valid_until`. When `sps` is `pay_per_use`, `maxUses` may not exceed `mnr`. The mapper reads both Skyfire's docs names (`sps`, `ssi`) and those of draft-skyfire-oauth-kyapay-token-04 (`tps`, `tsi`), and refuses a payload whose two names for the same claim disagree.
+**For Skyfire:** `amt` with `cur` is the cap, a total for the token. `aud`, the seller agent account id, is the one merchant, so `order.merchant_id` is that id, not a URL origin. `exp` is `valid_until`. When `sps` is `pay_per_use`, `maxUses` may not exceed `mnr`. The mapper reads both Skyfire's docs names (`sps`, `ssi`) and those of draft-skyfire-oauth-kyapay-token-04 (`tps`, `tsi`), and refuses a payload whose two names for the same claim disagree. A token that carries `mnr` but no scheme under either name is still capped at `mnr`, `mnr` does not cap under the other three schemes -04 names (`subscription`, `pay_per_mb`, `custom`), and a token that carries `mnr` with a scheme value -04 does not name is refused with `bad-field`.
 
 **For Stripe:** only an `active` token with no `deactivated_at` maps. `usage_limits.max_amount` is an integer in the currency's minor unit and a total for the token; what `usage_details` says is already captured comes off it, and a captured amount that cannot be read refuses. `usage_limits.expires_at` is `valid_until`. The one merchant is `seller_details.network_business_profile`, the seller platform, so `order.merchant_id` is that profile id; `seller_details.external_id` is not checked. The currency is Stripe's lowercase code: a two-decimal currency maps, and of the zero-decimal ones only JPY, the one Stripe's currencies page names in its text; KRW refuses.
 
@@ -1424,6 +1424,35 @@ witness is never accepted by mistake), and it verifies Ed25519 with the
 platform's WebCrypto, which may accept a small-order public key that strict
 RFC 8032 verification refuses. `GET /v1/witness/spec` on a running witness
 lists these differences.
+
+## Issuer key-set history
+
+A token kept for a dispute is verified months later against the issuer's
+key. draft-skyfire-oauth-using-kyapay-tokens-03 Section 8.10 says only that
+issuers "SHOULD retain superseded verification keys in their JWK Set for at
+least the maximum token lifetime after rotation", and Verifiable Intent
+v0.1-draft calls the issuer's JWKS endpoint "the root of trust for all L1
+verification". Nothing outside the issuer shows which keys it published
+when. The same export's `snapshotKeySet()` and `openKeyHistory()` record a
+JWKS URL's public key set into the same witnessed chain when it changes (and
+once a day when it does not), and `proveKey({ url, thumbprint, at })` builds
+a proof that `chirindo key-history-check` checks: the key was, or was not, in
+the set the URL served at the last observation at or before `at`, with the
+next observation after it. It proves what the URL served when observed, not
+that the issuer controlled the key, and nothing between two observations.
+It shows publication, not validity: under Mastercard's Verifiable Intent,
+removing a key from the JWKS revokes it, so "the key was published at time
+T" does not mean "a token signed with that key is still valid". The record
+types are this project's addition, not part of any draft. A demo with a
+made-up issuer against the live witness is in
+[`examples/kyapay-key-history/`](examples/kyapay-key-history/README.md).
+
+Running it on a schedule: `scripts/key-history-job.mjs --phase observe`
+records and sends nothing; the job then commits and pushes the history;
+`--phase witness` then sends the heads to the witness, and the job pushes
+the receipts. The push comes before the witness signs, so a failed push
+never leaves the witness holding a head the repository does not have. The
+example's README says why in full.
 
 ## Honesty about what `isError: true` does and doesn't do
 

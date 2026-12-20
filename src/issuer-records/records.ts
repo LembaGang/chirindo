@@ -40,14 +40,18 @@
 // "charge" is NOT a Section 5 record. It is chirindo's addition, so a dispute
 // about what was charged against a token can be answered from the same chain.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { base64UrlNoPad, jcsBytes, sha256Hex, strictJsonParse } from "../vendor/recorder/index.js";
 
 export const RECORD_TYPES = ["verification", "authorization", "issuance", "charge"] as const;
 export type IssuerRecordType = (typeof RECORD_TYPES)[number];
 // "link" is written by the adapter itself, never by a caller: the first record
-// of each session names the previous session's last head.
-export type StoredRecordType = IssuerRecordType | "link";
+// of each session names the previous session's last head. "keyset" and
+// "keyset-unchanged" are written only by the key-set history (key-history.ts)
+// and are chirindo's addition, not part of any draft.
+export const KEY_HISTORY_RECORD_TYPES = ["keyset", "keyset-unchanged"] as const;
+export type KeyHistoryRecordType = (typeof KEY_HISTORY_RECORD_TYPES)[number];
+export type StoredRecordType = IssuerRecordType | "link" | KeyHistoryRecordType;
 
 // The chain entry's tool_name is this prefix plus the record type, so the type
 // is visible in the chain (it is not secret) while the content is not.
@@ -111,8 +115,32 @@ export interface LinkRecord {
   [k: string]: Json;
 }
 
+// chirindo's addition, not in any draft: the key set a JWKS URL served, written
+// only when it differs from the last one observed for that URL. added and
+// removed are RFC 7638 thumbprints.
+export interface KeysetRecord {
+  type: "keyset";
+  url: string;
+  fetchedAt: string;
+  setHash: string;
+  added: string[];
+  removed: string[];
+  [k: string]: Json;
+}
+
+// chirindo's addition, not in any draft: at most one per URL per UTC day, when
+// the set is unchanged, so a reviewer can see the URL was observed that day.
+export interface KeysetUnchangedRecord {
+  type: "keyset-unchanged";
+  url: string;
+  fetchedAt: string;
+  setHash: string;
+  [k: string]: Json;
+}
+
 export type IssuerRecord = VerificationRecord | AuthorizationRecord | IssuanceRecord | ChargeRecord;
-export type StoredRecord = IssuerRecord | LinkRecord;
+export type KeyHistoryRecord = KeysetRecord | KeysetUnchangedRecord;
+export type StoredRecord = IssuerRecord | LinkRecord | KeyHistoryRecord;
 
 export class IssuerRecordError extends Error {
   constructor(
@@ -225,6 +253,27 @@ export function normalizeRecord(input: unknown, allowLink = false): StoredRecord
 
 export function newSalt(): string {
   return base64UrlNoPad(randomBytes(32));
+}
+
+// DEMO ONLY: values derived from a public label, so the demo's made-up
+// issuers have the same key and token salts on every run. Anyone who knows
+// the label can recompute them, so they give no privacy and no security: the
+// adapter takes them only with demoDeterministic: true, and nothing outside
+// examples/kyapay-issuer-records/demo.mjs may set that.
+function demoDerive(purpose: string, parts: string[]): Buffer {
+  return createHash("sha256")
+    .update(jcsBytes(["chirindo issuer-records demo-only derivation", purpose, ...parts]))
+    .digest();
+}
+
+// The 32-byte Ed25519 seed of a demo issuer's key.
+export function demoKeySeed(label: string): Buffer {
+  return demoDerive("issuer key seed", [label]);
+}
+
+// A demo issuer's token salt for one token.
+export function demoTokenSalt(label: string, iss: string, jti: string): string {
+  return base64UrlNoPad(demoDerive("token_salt", [label, iss, jti]));
 }
 
 // sha256 over the JCS bytes of {salt, record}. The salt is 32 random bytes,

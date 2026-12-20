@@ -1,0 +1,22 @@
+{
+  "keys": [
+    {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "5qhB3btIAeKHuL9E4bocvc40mri6rU75CTLSitmArTA",
+      "y": "X0OJ7v4vp1ZPYt7-61H8R3k2ur4GTHTf-KwXUjx0vgM",
+      "kid": "made-up-issuer-2026-a",
+      "alg": "ES256",
+      "use": "sig"
+    },
+    {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "fRVt1y0LwZdXi9pYlvYYR5s_o_e-orQAEdwCyCfS3MQ",
+      "y": "o5oq7bfKZT59BDLZ1tSrldzjPCcnJuewwL2-BtOnE24",
+      "kid": "made-up-issuer-2026-b",
+      "alg": "ES256",
+      "use": "sig"
+    }
+  ]
+}

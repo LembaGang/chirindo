@@ -76,9 +76,14 @@ export function p95(xs: number[]): number {
   return s[Math.min(s.length - 1, Math.ceil(0.95 * s.length) - 1)]!;
 }
 
+// The clock waitFor measures its deadline on, captured at load: a test that
+// fakes or freezes Date (test/trial-recorder-fixes.test.ts F6 does) cannot
+// turn a waitFor into a loop that never ends (L-16).
+const monotonicNow = performance.now.bind(performance);
+
 export async function waitFor(cond: () => boolean, maxMs: number, stepMs = 25): Promise<boolean> {
-  const t0 = Date.now();
-  while (Date.now() - t0 < maxMs) {
+  const t0 = monotonicNow();
+  while (monotonicNow() - t0 < maxMs) {
     if (cond()) return true;
     await new Promise((r) => setTimeout(r, stepMs));
   }

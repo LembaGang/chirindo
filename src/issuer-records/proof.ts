@@ -1,12 +1,30 @@
 // The proof bundle for one KYAPay token and its verifier.
 //
-// A bundle carries, for each session holding a record of the token (or a
-// record its issuance relied on): those records with their salts, the signed
-// chain entries from the first of them to a head covered by witnesses, and the
-// witness receipts the issuer stored for that range. Other records in the
-// range appear only as chain entries: a salted commitment, the record type, a
+// A bundle carries the token's records (and the records its issuance relied
+// on) with their salts, and for each of them a window of the signed chain: the
+// entries from that record to the first head after it covered by witnesses,
+// with the witness receipts the issuer stored for that range. Windows in the
+// same session that overlap or touch are merged into one. Other records in a
+// window appear only as chain entries: a salted commitment, the record type, a
 // salted per-token tag, and the entry's time. Their contents and salts are
 // never in a bundle.
+//
+// Two versions are read:
+//   kyapay-issuer-proof/2 (what prove() writes now): one segment per window,
+//     so a session can carry several segments, in count order and apart.
+//   kyapay-issuer-proof/1 (build 2): one segment per session, from the
+//     session's first record of the token to a head covered after its last.
+//     Verified exactly as before, with the same lines.
+//
+// The trade-off of windows (version 2), stated plainly: between two windows
+// the reviewer cannot see the chain. The "records" check, that no entry of this
+// token is left out of the proof, holds within each window only. An issuer
+// could leave a whole record of the token out of a version 2 proof if no window
+// covers it, and the reviewer could not tell from the proof. What would close
+// this (future work, not built): a Merkle inclusion proof against each covered
+// head, or a commitment to a per-token index of the token's entries signed at
+// each head. Version 1 has the same gap between sessions (days), not inside
+// one.
 //
 // verifyIssuerProof never throws and names every check. Its verdict is OK only
 // when every check ran and passed, FAIL when any check failed, and
@@ -43,9 +61,16 @@ import {
 } from "../witness.js";
 import { TOOL_NAME_PREFIX, commitmentOf, tokenTagOf, type StoredRecord } from "./records.js";
 
-export const PROOF_VERSION = "kyapay-issuer-proof/1" as const;
+// The version prove() writes: one segment per window.
+export const PROOF_VERSION = "kyapay-issuer-proof/2" as const;
+// Build 2's version, still read: one segment per session.
+export const PROOF_VERSION_V1 = "kyapay-issuer-proof/1" as const;
 export const RESULT_VERSION = "issuer-proof-check-result/1" as const;
 
+// One stretch of one session's chain. In version 2 it is one window: from a
+// record of the token to the first head after it covered by the required
+// witnesses (or the session's head when none covers it yet), merged with any
+// window it overlaps or touches. In version 1 it is the session's whole span.
 export interface ProofSegment {
   session_id: string;
   start_count: number;
@@ -56,7 +81,7 @@ export interface ProofSegment {
 }
 
 export interface IssuerProofBundle {
-  v: typeof PROOF_VERSION;
+  v: typeof PROOF_VERSION | typeof PROOF_VERSION_V1;
   iss: string;
   jti: string;
   kid: string;
@@ -124,7 +149,8 @@ function entryHash(e: SignedRecord): string {
 // Shape of the bundle; returns a reason, or null when it is well formed.
 function shapeProblem(b: unknown): string | null {
   if (!isObj(b)) return "the bundle is not a JSON object";
-  if (b["v"] !== PROOF_VERSION) return `v is not ${PROOF_VERSION}`;
+  if (b["v"] !== PROOF_VERSION && b["v"] !== PROOF_VERSION_V1) return `v is not ${PROOF_VERSION} or ${PROOF_VERSION_V1}`;
+  const windowed = b["v"] === PROOF_VERSION;
   for (const k of ["iss", "jti", "kid", "token_salt", "made_at"]) {
     if (typeof b[k] !== "string" || (b[k] as string).length === 0) return `${k} is not a non-empty string`;
   }
@@ -134,20 +160,28 @@ function shapeProblem(b: unknown): string | null {
   }
   const segs = b["segments"];
   if (!Array.isArray(segs) || segs.length === 0) return "segments is not a non-empty list";
-  const seen = new Set<string>();
+  // session -> end_count of its last segment so far
+  const seen = new Map<string, number>();
   for (const [i, s] of segs.entries()) {
     if (!isObj(s)) return `segment ${i} is not an object`;
     if (typeof s["session_id"] !== "string") return `segment ${i}: session_id is not a string`;
-    if (seen.has(s["session_id"])) return `two segments for session ${s["session_id"]}`;
-    seen.add(s["session_id"]);
     const st = s["start_count"];
     const en = s["end_count"];
     if (typeof st !== "number" || !Number.isSafeInteger(st) || st < 1 || typeof en !== "number" || !Number.isSafeInteger(en) || en < st) {
       return `segment ${i}: start_count and end_count are not counts with start <= end`;
     }
+    const prevEnd = seen.get(s["session_id"]);
+    if (prevEnd !== undefined) {
+      if (!windowed) return `two segments for session ${s["session_id"]}`;
+      // Version 2: a session's windows come in count order and never overlap
+      // (prove() merges windows that overlap or touch).
+      if (st <= prevEnd) return `segment ${i}: a window of session ${s["session_id"]} that does not start after the one before it`;
+    }
+    seen.set(s["session_id"], en);
     if (!Array.isArray(s["records"]) || !Array.isArray(s["entries"]) || !Array.isArray(s["receipts"])) {
       return `segment ${i}: records, entries and receipts must be lists`;
     }
+    if (windowed && s["records"].length === 0) return `segment ${i}: a window with no record`;
     for (const r of s["records"] as unknown[]) {
       if (!isObj(r) || typeof r["count"] !== "number" || typeof r["salt"] !== "string" || !isObj(r["record"])) {
         return `segment ${i}: a record is not {count, salt, record}`;
@@ -184,7 +218,17 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
     return done(null, null, null);
   }
   const b = bundleIn as IssuerProofBundle;
-  add("bundle", "pass", `${b.segments.length} segment(s) for iss ${b.iss} jti ${b.jti}`);
+  const windowed = b.v === PROOF_VERSION;
+  // How a segment is named in a line. Version 1 keeps build 2's wording (one
+  // segment per session); version 2 adds the window's counts.
+  const seg = (s: ProofSegment) => (windowed ? `session ${s.session_id} counts ${s.start_count}..${s.end_count}` : `session ${s.session_id}`);
+  add(
+    "bundle",
+    "pass",
+    windowed
+      ? `${b.segments.length} window(s) in ${new Set(b.segments.map((s) => s.session_id)).size} session(s) for iss ${b.iss} jti ${b.jti}`
+      : `${b.segments.length} segment(s) for iss ${b.iss} jti ${b.jti}`,
+  );
 
   // The issuer key as the bundle states it, and its thumbprint.
   let issuerPub: KeyObject;
@@ -262,14 +306,74 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
   add(
     "records",
     recProblems.length === 0 ? "pass" : "fail",
-    recProblems.length === 0 ? `${recCount} record(s) recompute to their commitments; no entry of this token is left out` : recProblems.join("; "),
+    recProblems.length === 0
+      ? `${recCount} record(s) recompute to their commitments; no entry of this token is left out` +
+          // Version 2 can see the chain only inside its windows (see the top of
+          // this file): the claim is no wider than that.
+          (windowed ? " within the windows shown" : "")
+      : recProblems.join("; "),
   );
 
   // ---- chain -------------------------------------------------------------
+  const { problems: chainProblems, windows } = checkChainSegments(b.segments, issuerPub, tp, b.iss);
+  if (b.kid !== tp) chainProblems.unshift(`kid ${b.kid} is not the thumbprint ${tp} of issuer_key`);
+  add(
+    "chain",
+    chainProblems.length === 0 ? "pass" : "fail",
+    chainProblems.length === 0
+      ? `${b.segments.map((s) => `session ${s.session_id} counts ${s.start_count}..${s.end_count}`).join("; ")}: linked and signed under key ${tp}`
+      : chainProblems.join("; "),
+  );
+
+  // ---- issuer-key --------------------------------------------------------
+  if (opts.issuerKeyThumbprint === undefined) {
+    add("issuer-key", "not-verified", `issuer key ${tp} is not pinned (pass --expect-thumbprint with the issuer's published thumbprint)`);
+  } else if (opts.issuerKeyThumbprint === tp) {
+    add("issuer-key", "pass", `issuer key ${tp} is the pinned key`);
+  } else {
+    add("issuer-key", "fail", `issuer key ${tp} is not the pinned key ${opts.issuerKeyThumbprint}`);
+  }
+
+  // ---- witness keys, coverage, receipts ----------------------------------
+  const wk = parseProofWitnessKeys(opts.witnessKeys);
+  if (!wk.ok) {
+    add("coverage", "not-verified", wk.detail);
+    add("receipt-consistency", "skipped", "a witness key is unusable");
+    add("receipt-completeness", "skipped", "a witness key is unusable");
+    return done(b.iss, b.jti, tp);
+  }
+  const w = await checkWitnessing(b.segments, windows, wk.keys, tp, require, online, windowed);
+  checks.push(...w.checks);
+  const unwitnessed = w.unwitnessed;
+
+  add("unwitnessed", "info", unwitnessed.length === 0 ? "no record of this token comes after the last covered head" : unwitnessed.join("; "));
+  return done(b.iss, b.jti, tp);
+}
+
+// The lines `chirindo issuer-proof-check` prints.
+export function formatIssuerProofResult(r: IssuerProofResult): string[] {
+  const label: Record<CheckState, string> = { pass: "PASS", fail: "FAIL", "not-verified": "NOT-VERIFIED", skipped: "SKIPPED", info: "INFO" };
+  return [...r.checks.map((c) => `${label[c.state].padEnd(12)} ${c.id}: ${c.detail}`), `VERDICT ${r.verdict}`];
+}
+
+// ---------------------------------------------------------------------------
+// Shared with key-proof.ts. Moved out of verifyIssuerProof unchanged, so both
+// verifiers check a chain window and its witness receipts the same way.
+// ---------------------------------------------------------------------------
+
+// Each segment's entries: version, seq, session, signing key, iss, gate,
+// issuer-record shape, request commitment, signature and prev_hash link (from
+// genesis when the segment starts at count 1). Returns the problems and, per
+// session, the entry hashes of the window.
+export function checkChainSegments(
+  segments: ProofSegment[],
+  issuerPub: KeyObject,
+  tp: string,
+  iss: string,
+): { problems: string[]; windows: Map<ProofSegment, string[]> } {
   const chainProblems: string[] = [];
-  const windows = new Map<string, string[]>(); // session -> entry hashes
-  if (b.kid !== tp) chainProblems.push(`kid ${b.kid} is not the thumbprint ${tp} of issuer_key`);
-  for (const s of b.segments) {
+  const windows = new Map<ProofSegment, string[]>(); // segment -> entry hashes
+  for (const s of segments) {
     const hashes: string[] = [];
     if (s.entries.length !== s.end_count - s.start_count + 1) {
       chainProblems.push(`session ${s.session_id}: ${s.entries.length} entries for counts ${s.start_count}..${s.end_count}`);
@@ -288,7 +392,7 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
       if (e.seq !== count - 1) bad(`seq ${e.seq}, expected ${count - 1}`);
       if (e.session_id !== s.session_id) bad("another session's entry");
       if (e.kid !== tp || e.key_thumbprint !== tp) bad("signed under another key");
-      if (e.iss !== b.iss) bad(`iss ${String(e.iss)} is not ${b.iss}`);
+      if (e.iss !== iss) bad(`iss ${String(e.iss)} is not ${iss}`);
       if (e.gate !== null) bad("gate is not null");
       if (ev["type"] !== "tool_call" || typeof ev["tool_name"] !== "string" || !String(ev["tool_name"]).startsWith(TOOL_NAME_PREFIX)) {
         bad("not an issuer-record entry");
@@ -312,28 +416,20 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
       prev = h;
       if (!ok) break;
     }
-    windows.set(s.session_id, hashes);
+    windows.set(s, hashes);
   }
-  add(
-    "chain",
-    chainProblems.length === 0 ? "pass" : "fail",
-    chainProblems.length === 0
-      ? `${b.segments.map((s) => `session ${s.session_id} counts ${s.start_count}..${s.end_count}`).join("; ")}: linked and signed under key ${tp}`
-      : chainProblems.join("; "),
-  );
+  return { problems: chainProblems, windows };
+}
 
-  // ---- issuer-key --------------------------------------------------------
-  if (opts.issuerKeyThumbprint === undefined) {
-    add("issuer-key", "not-verified", `issuer key ${tp} is not pinned (pass --expect-thumbprint with the issuer's published thumbprint)`);
-  } else if (opts.issuerKeyThumbprint === tp) {
-    add("issuer-key", "pass", `issuer key ${tp} is the pinned key`);
-  } else {
-    add("issuer-key", "fail", `issuer key ${tp} is not the pinned key ${opts.issuerKeyThumbprint}`);
-  }
+export interface ParsedWitnessKey {
+  name: string;
+  pub: WitnessPub;
+  baseUrl?: string;
+}
 
-  // ---- witness keys ------------------------------------------------------
-  const wks: { name: string; pub: WitnessPub; baseUrl?: string }[] = [];
-  for (const k of opts.witnessKeys) {
+export function parseProofWitnessKeys(keys: ProofWitnessKey[]): { ok: true; keys: ParsedWitnessKey[] } | { ok: false; detail: string } {
+  const wks: ParsedWitnessKey[] = [];
+  for (const k of keys) {
     try {
       const raw = Buffer.from(k.publicKeyHex, "hex");
       if (!/^[0-9a-fA-F]{64}$/.test(k.publicKeyHex)) throw new Error("bad hex");
@@ -343,25 +439,39 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
         ...(k.baseUrl !== undefined ? { baseUrl: k.baseUrl } : {}),
       });
     } catch {
-      add("coverage", "not-verified", `witness key for ${k.name} is not 64 hex characters`);
-      add("receipt-consistency", "skipped", "a witness key is unusable");
-      add("receipt-completeness", "skipped", "a witness key is unusable");
-      return done(b.iss, b.jti, tp);
+      return { ok: false, detail: `witness key for ${k.name} is not 64 hex characters` };
     }
   }
+  return { ok: true, keys: wks };
+}
 
-  // ---- receipt-consistency and coverage ----------------------------------
+// The coverage, receipt-consistency and receipt-completeness checks, in that
+// order, and the unwitnessed notes (records after the last covered head).
+export async function checkWitnessing(
+  segments: ProofSegment[],
+  windows: Map<ProofSegment, string[]>,
+  wks: ParsedWitnessKey[],
+  tp: string,
+  require: number,
+  online: boolean,
+  // Version 2 proofs (several windows per session) name each window by its
+  // counts; otherwise a segment is named by its session alone.
+  windowed = false,
+): Promise<{ checks: ProofCheck[]; unwitnessed: string[] }> {
+  const seg = (s: ProofSegment) => (windowed ? `session ${s.session_id} counts ${s.start_count}..${s.end_count}` : `session ${s.session_id}`);
+  const checks: ProofCheck[] = [];
+  const add = (id: CheckId, state: CheckState, detail: string) => checks.push({ id, state, detail });
   const consProblems: string[] = [];
   const consNotes: string[] = [];
   let consUnverifiable = false;
   const covProblems: string[] = [];
   const covNotes: string[] = [];
   const unwitnessed: string[] = [];
-  for (const s of b.segments) {
-    const hashes = windows.get(s.session_id) ?? [];
+  for (const s of segments) {
+    const hashes = windows.get(s) ?? [];
     const lastRecord = Math.max(...s.records.map((r) => r.count));
     const unknown = s.receipts.filter((r) => !wks.some((w) => w.name === r["witness"]));
-    if (unknown.length > 0) consNotes.push(`session ${s.session_id}: ${unknown.length} receipt(s) from witnesses with no pinned key, not counted`);
+    if (unknown.length > 0) consNotes.push(`${seg(s)}: ${unknown.length} receipt(s) from witnesses with no pinned key, not counted`);
     const covering = new Set<string>();
     let lastCovered = 0;
     for (const w of wks) {
@@ -369,15 +479,15 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
       if (mine.length === 0) continue;
       const c = checkReceiptsWindow(mine, { kid: tp, sessionId: s.session_id, startCount: s.start_count, entryHashes: hashes }, w.pub, w.name);
       if (c.kind === "tampered") {
-        consProblems.push(`session ${s.session_id}, ${w.name}: ${c.line}`);
+        consProblems.push(`${seg(s)}, ${w.name}: ${c.line}`);
         continue;
       }
       if (c.kind === "unverifiable") {
-        consNotes.push(`session ${s.session_id}, ${w.name}: ${c.line}`);
+        consNotes.push(`${seg(s)}, ${w.name}: ${c.line}`);
         consUnverifiable = true;
         continue;
       }
-      if (c.below + c.beyond > 0) consNotes.push(`session ${s.session_id}, ${w.name}: ${c.below + c.beyond} receipt(s) outside the window, out of scope`);
+      if (c.below + c.beyond > 0) consNotes.push(`${seg(s)}, ${w.name}: ${c.below + c.beyond} receipt(s) outside the window, out of scope`);
       const top = c.matched.filter((n) => n >= lastRecord);
       if (top.length > 0) {
         covering.add(w.name);
@@ -385,10 +495,10 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
       }
     }
     if (covering.size >= require) {
-      covNotes.push(`session ${s.session_id}: head at count ${s.end_count} covered by ${[...covering].join(", ")}`);
+      covNotes.push(`${seg(s)}: head at count ${s.end_count} covered by ${[...covering].join(", ")}`);
     } else {
       covProblems.push(
-        `session ${s.session_id}: ${covering.size} of the ${require} required witness(es) signed a head at or after the last record (count ${lastRecord})`,
+        `${seg(s)}: ${covering.size} of the ${require} required witness(es) signed a head at or after the last record (count ${lastRecord})`,
       );
     }
     const coveredTo = covering.size > 0 ? lastCovered : 0;
@@ -396,8 +506,8 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
     if (after.length > 0) {
       unwitnessed.push(
         covering.size === 0
-          ? `session ${s.session_id}: no head in this segment is signed by a pinned witness, so record(s) at count ${after.join(", ")} are unwitnessed in this check`
-          : `session ${s.session_id}: record(s) at count ${after.join(", ")} come after the last covered head`,
+          ? `${seg(s)}: no head in this segment is signed by a pinned witness, so record(s) at count ${after.join(", ")} are unwitnessed in this check`
+          : `${seg(s)}: record(s) at count ${after.join(", ")} come after the last covered head`,
       );
     }
   }
@@ -416,7 +526,6 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
     add("receipt-consistency", "pass", ["every receipt in the bundle matches the chain at its count", ...consNotes].join("; "));
   }
 
-  // ---- receipt-completeness ----------------------------------------------
   if (!online) {
     add(
       "receipt-completeness",
@@ -435,14 +544,20 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
         unread = true;
         continue;
       }
-      for (const s of b.segments) {
-        const got = await collectReceiptsFromWitness(w.baseUrl, tp, s.session_id);
+      // One read per session, however many windows it has.
+      const read = new Map<string, Awaited<ReturnType<typeof collectReceiptsFromWitness>>>();
+      for (const s of segments) {
+        let got = read.get(s.session_id);
+        if (got === undefined) {
+          got = await collectReceiptsFromWitness(w.baseUrl, tp, s.session_id);
+          read.set(s.session_id, got);
+        }
         if (!got.ok) {
           notes.push(`${w.name}: ${got.reason}`);
           unread = true;
           continue;
         }
-        const hashes = windows.get(s.session_id) ?? [];
+        const hashes = windows.get(s) ?? [];
         const c = checkReceiptsWindow(got.receipts, { kid: tp, sessionId: s.session_id, startCount: s.start_count, entryHashes: hashes }, w.pub, w.name);
         if (c.kind === "tampered") {
           forks.push(
@@ -461,11 +576,11 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
         const held = new Set(got.receipts.map((r) => `${(r as WitnessReceipt)["count"]}:${(r as WitnessReceipt)["last_entry_hash"]}`));
         const missing = s.receipts.filter((r) => r["witness"] === w.name && !held.has(`${r["count"]}:${r["last_entry_hash"]}`));
         if (missing.length > 0) {
-          notes.push(`${w.name} did not return ${missing.length} receipt(s) the bundle carries for session ${s.session_id}`);
+          notes.push(`${w.name} did not return ${missing.length} receipt(s) the bundle carries for ${seg(s)}`);
           unread = true;
         }
         notes.push(
-          `${w.name}, session ${s.session_id}: ${got.receipts.length} receipt(s) read, ${c.matched.length} count(s) in the window match` +
+          `${w.name}, ${seg(s)}: ${got.receipts.length} receipt(s) read, ${c.matched.length} count(s) in the window match` +
             (c.below + c.beyond > 0 ? `, ${c.below} below and ${c.beyond} beyond the window (out of scope)` : ""),
         );
       }
@@ -474,13 +589,5 @@ export async function verifyIssuerProof(bundleIn: unknown, opts: VerifyIssuerPro
     else if (unread) add("receipt-completeness", "not-verified", notes.join("; "));
     else add("receipt-completeness", "pass", notes.join("; "));
   }
-
-  add("unwitnessed", "info", unwitnessed.length === 0 ? "no record of this token comes after the last covered head" : unwitnessed.join("; "));
-  return done(b.iss, b.jti, tp);
-}
-
-// The lines `chirindo issuer-proof-check` prints.
-export function formatIssuerProofResult(r: IssuerProofResult): string[] {
-  const label: Record<CheckState, string> = { pass: "PASS", fail: "FAIL", "not-verified": "NOT-VERIFIED", skipped: "SKIPPED", info: "INFO" };
-  return [...r.checks.map((c) => `${label[c.state].padEnd(12)} ${c.id}: ${c.detail}`), `VERDICT ${r.verdict}`];
+  return { checks, unwitnessed };
 }
