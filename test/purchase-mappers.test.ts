@@ -404,6 +404,65 @@ describe("Skyfire PAY token: draft -04 claim names (tps, tsi)", () => {
   });
 });
 
+// mnr fails closed: a token that carries mnr is never allowed more requests
+// than mnr only because its scheme claim is missing or has a value -04 does
+// not name. -04 Section 3.5 names pay_per_use, subscription, pay_per_mb and
+// custom, and defines mnr only for pay_per_use.
+describe("Skyfire PAY token: mnr fails closed without a known pricing scheme", () => {
+  const withoutScheme = (t: Record<string, unknown>): Record<string, unknown> => {
+    const { sps: _sps, tps: _tps, ...rest } = t;
+    return rest;
+  };
+
+  it("mnr with neither sps nor tps: mnr still caps maxUses", () => {
+    for (const t of [withoutScheme(SKYFIRE_PAY), withoutScheme(SKYFIRE_PAY_04)]) {
+      expect("sps" in t || "tps" in t).toBe(false);
+      expect(code(() => mapSkyfirePayToken(t, opts({ approvedAt: AT_04, maxUses: 1601 })))).toBe("max-uses-over-max-requests");
+      expect(constraints(mapSkyfirePayToken(t, opts({ approvedAt: AT_04, maxUses: 1600 })))["max_uses"]).toBe(1600);
+      expect(code(() => mapSkyfirePayToken({ ...t, mnr: 0 }, opts({ approvedAt: AT_04 })))).toBe("bad-field");
+    }
+  });
+
+  it("mnr with a scheme -04 names but that is not pay_per_use: maps, and mnr does not cap", () => {
+    const o = opts({ approvedAt: AT_04, maxUses: 5000 });
+    for (const scheme of ["subscription", "pay_per_mb", "custom"]) {
+      expect(constraints(mapSkyfirePayToken({ ...SKYFIRE_PAY, sps: scheme }, o))["max_uses"], `sps ${scheme}`).toBe(5000);
+      expect(constraints(mapSkyfirePayToken({ ...SKYFIRE_PAY_04, tps: scheme }, o))["max_uses"], `tps ${scheme}`).toBe(5000);
+    }
+  });
+
+  it("mnr with a scheme value -04 does not name: refuses with bad-field naming the claim and the value", () => {
+    const o = opts({ approvedAt: AT_04, maxUses: 2 });
+    const cases: [Record<string, unknown>, string, unknown][] = [
+      [{ ...SKYFIRE_PAY, sps: "per_call" }, "sps", "per_call"],
+      [{ ...SKYFIRE_PAY, sps: "pay_per_token" }, "sps", "pay_per_token"],
+      [{ ...SKYFIRE_PAY_04, tps: "per_call" }, "tps", "per_call"],
+      [{ ...SKYFIRE_PAY_04, tps: "Pay_Per_Use" }, "tps", "Pay_Per_Use"],
+      [{ ...SKYFIRE_PAY_04, tps: "pay_per_mb " }, "tps", "pay_per_mb "],
+      [{ ...SKYFIRE_PAY_04, tps: 1 }, "tps", 1],
+    ];
+    for (const [t, claim, value] of cases) {
+      let thrown: unknown;
+      try {
+        mapSkyfirePayToken(t, o);
+      } catch (e) {
+        thrown = e;
+      }
+      expect(code(() => mapSkyfirePayToken(t, o)), `${claim} ${String(value)}`).toBe("bad-field");
+      const message = (thrown as Error).message;
+      expect(message).toContain(claim);
+      expect(message).toContain(JSON.stringify(value));
+    }
+  });
+
+  it("no mnr: an unknown or absent scheme maps as before", () => {
+    const { mnr: _mnr, ...noMnr } = SKYFIRE_PAY_04;
+    const o = opts({ approvedAt: AT_04, maxUses: 5000 });
+    expect(constraints(mapSkyfirePayToken({ ...noMnr, tps: "per_call" }, o))["max_uses"]).toBe(5000);
+    expect(constraints(mapSkyfirePayToken(withoutScheme(noMnr), o))["max_uses"]).toBe(5000);
+  });
+});
+
 // B-441 day 5 (2026-11-09). Stripe, the example object of "The Shared Payment
 // Issued Token object", docs.stripe.com/api/shared-payment/issued-token/object.md
 // (read 2026-11-09T08:47:23Z; usage_limits.max_amount is an integer in the
