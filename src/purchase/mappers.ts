@@ -325,8 +325,9 @@ function numericDateToZ(v: unknown, what: string): string {
 // currency units with cur is the cap, a total for the token as Crossmint's
 // (limit 4); aud, the seller agent account, is the one merchant, so the
 // provider sets order.merchant_id to the seller's account id; exp is
-// valid_until. When the pricing scheme is pay_per_use, maxUses may not exceed
-// mnr. The service id becomes the instruction's text. The mapper does not
+// valid_until. When the pricing scheme is pay_per_use, or absent, maxUses may
+// not exceed mnr; mnr with a scheme other than pay_per_use or subscription
+// refuses. The service id becomes the instruction's text. The mapper does not
 // verify the token's own signature: the provider maps a token it issued or
 // has verified.
 //
@@ -358,7 +359,19 @@ export function mapSkyfirePayToken(payload: unknown, o: MapOptions): Obj {
   const validUntil = numericDateToZ(p["exp"], "exp");
   const scheme = skyfireClaim(p, "sps", "tps");
   const serviceId = skyfireClaim(p, "ssi", "tsi");
-  if (scheme === "pay_per_use" && p["mnr"] !== undefined) {
+  // mnr fails closed. The scheme names when mnr caps: pay_per_use caps,
+  // subscription does not. With mnr and no scheme under either name (a later
+  // draft could rename the claim again), the cap applies: the stricter
+  // reading, so a token is never allowed more requests than its mnr. With mnr
+  // and any other scheme value the mapper cannot tell whether mnr binds, so it
+  // refuses rather than skip the cap. -04 Section 3.5 also names pay_per_mb
+  // and custom and allows more values; it defines mnr only for pay_per_use, so
+  // those refuse too when mnr is present. Without mnr nothing here changes.
+  if (p["mnr"] !== undefined && scheme !== undefined && scheme !== "pay_per_use" && scheme !== "subscription") {
+    const claim = p["sps"] !== undefined ? "sps" : "tps";
+    refuse("bad-field", `${claim} ${JSON.stringify(scheme)} is not pay_per_use or subscription, so mnr cannot be applied`);
+  }
+  if ((scheme === "pay_per_use" || scheme === undefined) && p["mnr"] !== undefined) {
     const mnr = p["mnr"];
     if (!Number.isSafeInteger(mnr) || (mnr as number) < 1) refuse("bad-field", "mnr is not a positive integer");
     if (Number.isSafeInteger(o?.maxUses) && o.maxUses > (mnr as number)) {
@@ -563,7 +576,7 @@ export const MAPPER_SPECS: Readonly<Record<string, MapperSpec>> = Object.freeze(
       read: "2026-12-20T06:47:38Z",
       claims: ["amt", "cur", "aud", "exp", "tps", "tsi", "mnr"],
       notDefined: ["sps", "ssi"],
-      note: "Section 3.5.3 (Figure 2) PAY token payload; tps is Section 3.5, tsi Section 3.1",
+      note: "Section 3.5.3 (Figure 2) PAY token payload; tps is Section 3.5, tsi Section 3.1; Section 3.5 names tps values pay_per_use, subscription, pay_per_mb and custom, allows others, and defines mnr only for pay_per_use",
     },
   ]),
   mapStripeSharedPaymentIssuedToken: spec("Stripe", [
