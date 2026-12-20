@@ -44,6 +44,14 @@
       "types": "./dist/issuer-records/index.d.ts",
       "import": "./dist/issuer-records/index.js"
     },
+    "./reference-witness": {
+      "types": "./dist/reference-witness/core.d.ts",
+      "import": "./dist/reference-witness/core.js"
+    },
+    "./reference-witness/node": {
+      "types": "./dist/reference-witness/node.d.ts",
+      "import": "./dist/reference-witness/node.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

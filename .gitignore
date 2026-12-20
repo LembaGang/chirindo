@@ -17,3 +17,6 @@ capture/
 *.pem
 *.key
 .env*
+
+# The reference witness's default data directory (chirindo witness-serve): holds its private key
+witness-data/

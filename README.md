@@ -1341,6 +1341,90 @@ output and its limits, is in
 [`examples/kyapay-issuer-records/`](examples/kyapay-issuer-records/README.md).
 Skyfire has not reviewed or endorsed it.
 
+## Run your own witness
+
+Every witness receipt so far comes from one operator: Headless Oracle's
+hosted witness at `api.headlessoracle.com`. An issuer who uses it alone
+depends on Headless Oracle being honest and available. `chirindo
+witness-serve` removes that dependence: it is a small reference witness,
+open source in this repository (`src/reference-witness/`), that anyone can
+run. It speaks the same protocol the chirindo witness client already uses
+(`POST` and `GET /v1/witness/checkpoints`, `GET /v5/keys`, WITNESS_SPEC v0.5
+sections 2 to 4), so a second party, such as the issuer's bank or its
+auditor, can run one and the issuer can require both.
+
+Run it with one command:
+
+```
+npx chirindo witness-serve --port 8787 --data ./witness-data --name witness.yourbank.example
+```
+
+On first start it makes its own Ed25519 signing key in `./witness-data`,
+fixes its name, and prints one line naming its URL, key id and public key.
+`witness-data/witness-key.jwk` is the public key with its key id: that file
+is what the witness operator hands to issuers and verifiers.
+`witness-data/witness-key.private.jwk` never leaves the machine. Receipts are
+kept in `witness-data/receipts.ndjson`, append-only. It listens on
+127.0.0.1; to serve other parties, put it behind https (clients accept plain
+http only on loopback). A Cloudflare Worker version with a D1 store is in
+[`examples/reference-witness-worker/`](examples/reference-witness-worker/README.md).
+
+The issuer adds it as a second witness and requires both:
+
+```js
+import { openIssuerRecords } from "@headlessoracle/chirindo/issuer-records";
+
+const records = openIssuerRecords({
+  dir: "./issuer-records",
+  issuer: "https://issuer.example/pay_token_issuer",
+  witnesses: [
+    { baseUrl: "https://api.headlessoracle.com", name: "headlessoracle.com", pinnedKey: "<Headless Oracle key hex>" },
+    { baseUrl: "https://witness.yourbank.example", name: "witness.yourbank.example", pinnedKey: "./witness-key.jwk" },
+  ],
+  require: 2,
+});
+```
+
+Every checkpoint then goes to both witnesses, and a proof reads OK only when
+both signed a head at or after the token's last record. A verifier checks it
+the same way:
+
+```
+chirindo issuer-proof-check proof.json --require 2 \
+  --witness-key <Headless Oracle key> --witness https://api.headlessoracle.com --witness-name headlessoracle.com \
+  --witness-key ./witness-key.jwk --witness https://witness.yourbank.example --witness-name witness.yourbank.example
+```
+
+If one witness is down when a checkpoint is sent, the proof for records
+after its last receipt reads NOT-VERIFIED, naming how many of the required
+witnesses covered them, until that witness is back and the next checkpoint
+reaches it. `test/reference-witness-interop.test.ts` runs exactly this with
+two reference witnesses and the unchanged adapter and verifier.
+
+What a second witness protects against: with two witnesses required, no
+single witness operator, Headless Oracle included, decides the result alone.
+If one drops receipts from a query, loses stored rows, goes offline or has
+its signing key stolen, the other's own signed receipts still have to cover
+the chain, and the verifier reads both witnesses online, so a receipt either
+one holds for a different head shows as a fork. To rewrite history, or cut
+off its tail, after a checkpoint without being caught, the issuer would need
+both witnesses to go along.
+
+What it does not protect against: a witness only ever sees the checkpoints
+an issuer sends it, so it cannot see records the issuer never wrote, never
+checkpointed, or wrote under a session or key it never presents. Two
+witnesses run by the same party, or a second witness that shares its key or
+its store with the first, add nothing. And like Headless Oracle's witness, a
+reference witness attests only that it received a checkpoint signed by a key
+at a time; it does not attest who owns the key or that the records are true.
+
+This reference witness has no accounts, quotas or rate limits (a request
+with an `Authorization` header is refused, so a key meant for another
+witness is never accepted by mistake), and it verifies Ed25519 with the
+platform's WebCrypto, which may accept a small-order public key that strict
+RFC 8032 verification refuses. `GET /v1/witness/spec` on a running witness
+lists these differences.
+
 ## Issuer key-set history
 
 A token kept for a dispute is verified months later against the issuer's

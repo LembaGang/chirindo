@@ -15,8 +15,10 @@
 //     right media type and token) is not refused by any of these.
 //
 // The guard at the end reads every .ts file under src/: a file that creates a
-// server (createServer or createSecureServer) and is not some entry's source
-// fails this test, so a new server cannot ship without being held to the rule.
+// server (createServer or createSecureServer) and is not some entry's source,
+// nor on the short PUBLIC_SERVERS list below with its reason, fails this test,
+// so a new server cannot ship without being held to the rule or exempted in
+// writing.
 
 import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import type { IncomingHttpHeaders } from "node:http";
@@ -256,14 +258,29 @@ function sourceFiles(dir: string): string[] {
 }
 const CREATES_SERVER = /\bcreate(?:Secure)?Server\s*\(/;
 
+// Servers that are public by design, not loopback servers holding a token,
+// so the loopback rule does not apply to them. Each needs a reason.
+const PUBLIC_SERVERS: { source: string; reason: string }[] = [
+  {
+    source: "src/reference-witness/node.ts",
+    reason:
+      "chirindo witness-serve: a checkpoint witness another party runs on the open network, as Headless Oracle's hosted witness is. It takes no token (a request with Authorization is refused), answers any Host it is reached by, and serves its public listing with access-control-allow-origin: * so anyone can compare receipts. A submitted checkpoint is accepted only under the issuer key's own signature.",
+  },
+];
+
 describe("loopback conformance: the list is complete", () => {
   it("every src file that creates a server is some entry's source, and every entry's source creates one", () => {
     const creating = sourceFiles(join(ROOT, "src")).filter((f) => CREATES_SERVER.test(readFileSync(join(ROOT, f), "utf8")));
     const listed = [...new Set(LOOPBACK_SERVERS.map((e) => e.source))].sort();
-    // A server file missing from LOOPBACK_SERVERS: add an entry (and hold it to src/loopback.ts).
-    expect(creating.filter((f) => !listed.includes(f))).toEqual([]);
+    const exempt = PUBLIC_SERVERS.map((e) => e.source);
+    // A server file on neither list: add a LOOPBACK_SERVERS entry (and hold it to src/loopback.ts).
+    expect(creating.filter((f) => !listed.includes(f) && !exempt.includes(f))).toEqual([]);
     // An entry whose source no longer creates a server: the list has gone stale.
     expect(listed.filter((f) => !creating.includes(f))).toEqual([]);
+    expect(exempt.filter((f) => !creating.includes(f))).toEqual([]);
+    // No file on both lists, and every exemption says why.
+    expect(exempt.filter((f) => listed.includes(f))).toEqual([]);
+    for (const e of PUBLIC_SERVERS) expect([e.source, e.reason.length >= 40]).toEqual([e.source, true]);
     expect(creating.length).toBeGreaterThanOrEqual(3);
   });
 

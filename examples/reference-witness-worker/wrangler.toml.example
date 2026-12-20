@@ -1,0 +1,18 @@
+# Template. Copy to wrangler.toml and replace the placeholders.
+# Nothing in this repository deploys it.
+name = "reference-witness"
+main = "worker.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+# The receipts' `witness` member. Use a name you control, such as the
+# domain the worker serves. It must never change once receipts exist.
+WITNESS_NAME = "witness.example.org"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "reference-witness"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# The signing key is a secret, never a var:
+#   npx wrangler secret put WITNESS_PRIVATE_JWK < witness-data/witness-key.private.jwk
