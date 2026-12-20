@@ -1019,7 +1019,7 @@ Each takes `{ principalKey, agentKids, maxUses, approvedAt, iat? }`. `mapReapMan
 
 **For Reap:** only an `ACTIVE` mandate maps. `amount` is the ceiling for each charge, `maxUses` may not exceed `maxCharges`, and `frequency` is not checked.
 
-**For Skyfire:** `amt` with `cur` is the cap, a total for the token. `aud`, the seller agent account id, is the one merchant, so `order.merchant_id` is that id, not a URL origin. `exp` is `valid_until`. When `sps` is `pay_per_use`, `maxUses` may not exceed `mnr`.
+**For Skyfire:** `amt` with `cur` is the cap, a total for the token. `aud`, the seller agent account id, is the one merchant, so `order.merchant_id` is that id, not a URL origin. `exp` is `valid_until`. When `sps` is `pay_per_use`, `maxUses` may not exceed `mnr`. The mapper reads both Skyfire's docs names (`sps`, `ssi`) and those of draft-skyfire-oauth-kyapay-token-04 (`tps`, `tsi`), and refuses a payload whose two names for the same claim disagree.
 
 **For Stripe:** only an `active` token with no `deactivated_at` maps. `usage_limits.max_amount` is an integer in the currency's minor unit and a total for the token; what `usage_details` says is already captured comes off it, and a captured amount that cannot be read refuses. `usage_limits.expires_at` is `valid_until`. The one merchant is `seller_details.network_business_profile`, the seller platform, so `order.merchant_id` is that profile id; `seller_details.external_id` is not checked. The currency is Stripe's lowercase code: a two-decimal currency maps, and of the zero-decimal ones only JPY, the one Stripe's currencies page names in its text; KRW refuses.
 
