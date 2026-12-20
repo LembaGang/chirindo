@@ -35,6 +35,15 @@ jobs:
       - name: Test suite (vitest, full run)
         run: npm test
 
+      # L-10 (R352): the install path an outside operator would use must pass
+      # Headless Oracle's own published test. Packs this tree, installs the
+      # tarball into a clean directory (--omit=dev), runs the installed
+      # `chirindo otel-receiver` against a local stub witness (never the live
+      # service), and runs examples/e015-4-kit/PROCEDURE.md's five alterations
+      # against the log it wrote. Any alteration undetected fails the build.
+      - name: Install path — HO's published five-alteration test (L-10)
+        run: npx tsx scripts/install-path-procedure.mjs
+
       # The independent conformance harness has its own lockfile and its own
       # dependency (@truestamp/canonify) — an RFC 8785 implementation distinct
       # from the one Chirindo ships, so agreement means something.
