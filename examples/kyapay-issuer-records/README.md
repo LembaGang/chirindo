@@ -171,8 +171,9 @@ last covered head, stated as a fact). OK only if every check ran and passed.
   key; receipts are not kept in a public append-only log with consistency
   proofs."
 - Records written before the adapter was switched on are not covered. Records
-  written after the last witnessed head (at most 5 minutes or 1,000 records at
-  the defaults) can still be cut off or rewritten without detection.
+  written after the last witnessed head (about 5 minutes or 1,000 records at
+  the defaults while the witness answers, longer while it does not) can still
+  be cut off or rewritten without detection.
 - A proof covers the days it carries. If an issuer leaves out a whole day that
   holds a record of the token, the reviewer cannot tell from the proof.
 - A proof shows how many records the issuer wrote between the token's first
