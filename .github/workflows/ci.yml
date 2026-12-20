@@ -13,6 +13,10 @@ permissions:
 jobs:
   build-test-conformance:
     runs-on: ubuntu-latest
+    # L-16: a stalled run fails at 20 minutes, not GitHub's 6-hour default
+    # (a clean run takes a few minutes). The stall watchdog in vitest.config.ts
+    # names a stuck test file well before this.
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
