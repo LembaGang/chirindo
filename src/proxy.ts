@@ -226,6 +226,10 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
     toolArgs: unknown;
     server: string;
     toolName: string;
+    // The digest of the policy that allowed the call, taken when it decided
+    // (the policy is re-read per call, so the file may change before the
+    // downstream answers).
+    policyDigest?: string;
   }
   const pendingAllows = new Map<string | number, PendingAllow>();
 
@@ -797,7 +801,7 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
 
   function handleToolsCall(req: JsonRpcRequest): void {
     const { toolName, toolArgs } = toolOf(req);
-    const decision = decide(toolName);
+    const { decision, policyDigest } = decide(toolName);
 
     if (decision.kind === "deny") {
       // Synthesize the deny result, send to client, do NOT forward.
@@ -809,6 +813,7 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
         toolName,
         toolArgs,
         toolResult: undefined,
+        ...(policyDigest !== undefined ? { policyDigest } : {}),
       });
       deps.log(
         `[proxy] DENY tool='${toolName}' reason='${decision.reason}' id=${String(req.id)}`,
@@ -824,6 +829,7 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
         toolArgs,
         server: deps.serverLabel,
         toolName,
+        ...(policyDigest !== undefined ? { policyDigest } : {}),
       });
     }
     downstream.stdin.write(encodeMessage(req));
@@ -833,20 +839,29 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
   }
 
   // Evaluates policy with fail-closed semantics. Any load failure -> deny.
-  function decide(toolName: string): PolicyDecision {
+  // Returns the policy's digest with the decision when a loaded policy made
+  // it (L-08); a fail-closed deny was made by no policy and carries none.
+  function decide(toolName: string): { decision: PolicyDecision; policyDigest?: string } {
     try {
       const policy = deps.loadPolicy();
       if (policy === null) {
         return {
-          kind: "deny",
-          reason: "policy could not be loaded — fail-closed",
+          decision: {
+            kind: "deny",
+            reason: "policy could not be loaded — fail-closed",
+          },
         };
       }
-      return evaluate(policy, { server: deps.serverLabel, tool: toolName });
+      const decision = evaluate(policy, { server: deps.serverLabel, tool: toolName });
+      return policy.digest !== undefined
+        ? { decision, policyDigest: policy.digest }
+        : { decision };
     } catch (e) {
       return {
-        kind: "deny",
-        reason: `policy evaluation threw — fail-closed (${(e as Error).message})`,
+        decision: {
+          kind: "deny",
+          reason: `policy evaluation threw — fail-closed (${(e as Error).message})`,
+        },
       };
     }
   }
@@ -862,6 +877,7 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
     toolName: string;
     toolArgs: unknown;
     toolResult: unknown;
+    policyDigest?: string;
   }): boolean {
     try {
       appendReceipt({
@@ -873,6 +889,7 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
         toolArgs: args.toolArgs,
         toolResult: args.toolResult,
         decision: args.decisionForReceipt,
+        ...(args.policyDigest !== undefined ? { policyDigest: args.policyDigest } : {}),
         ...(deps.jwksUri !== undefined ? { jwksUri: deps.jwksUri } : {}),
         ...(deps.now ? { ts: deps.now() } : {}),
       });
@@ -955,6 +972,7 @@ export function runProxy(deps: ProxyDeps): ProxyHandle {
         toolName: pending.toolName,
         toolArgs: pending.toolArgs,
         toolResult,
+        ...(pending.policyDigest !== undefined ? { policyDigest: pending.policyDigest } : {}),
       });
       if (!ok) {
         // Fail-closed: receipt couldn't be written for an action that

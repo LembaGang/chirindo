@@ -248,6 +248,17 @@ Field notes:
   [Showing a gate ran before an action](#showing-a-gate-ran-before-an-action)).
 - **`jwks_uri`** (optional) names where this receipt's signing key is
   published; it is inside the signed bytes, so the operator commits to it.
+- **`gate.policy_digest`** (added after 0.7.0; not in the example above) is
+  `"sha256:" + hex(SHA-256(JCS(policy)))` over the `--policy` file as parsed,
+  for every decision that policy made: the receipt names the policy text
+  that decided. JCS makes it independent of the file's white space and
+  member order; any other change to the policy changes it. `chirindo verify
+  --policy <file>` recomputes it and fails on a mismatch; without `--policy`
+  it is reported present and unchecked. A receipt with no `policy_digest`
+  (written by 0.7.0 or earlier, or a fail-closed deny or refusal that no
+  policy decided) verifies as before and is reported `POLICY DIGEST ABSENT`.
+  The digest shows which policy decided, not what it says: keep the policy
+  file.
 
 The chain verifies via the recorder's verify engine — same hash chain,
 same signature scheme, same canonical bytes — which is exactly what

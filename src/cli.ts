@@ -62,7 +62,12 @@ import {
   runInit,
   runVerify,
 } from "./vendor/recorder/index.js";
-import { loadPolicy } from "./policy.js";
+import { PolicyLoadError, loadPolicy } from "./policy.js";
+import {
+  checkPolicyDigestsOfChain,
+  formatPolicyDigestReport,
+  type SuppliedPolicy,
+} from "./policy-digest.js";
 import { runProxy, spawnRealDownstream, type DownstreamProcess } from "./proxy.js";
 import { appendSidecarLine, buildCheckpoint } from "./checkpoint.js";
 import {
@@ -122,7 +127,7 @@ Usage:
                        [--max-skew-ms <ms>] [--allow-unproven-delivery]
                        [--witness <base-url> | --witness-file <sidecar>]
                        [--witness-key <hex|jwk-file>] [--witness-key-id <id>]
-                       [--witness-name <name>]
+                       [--witness-name <name>] [--policy <policy.json>]...
   chirindo trial-recorder --server-label <name> [--dir <path>]
                        [--port <n>] [--host 127.0.0.1|::1] [--token-file <file>]
                        [--jwks-uri <https-url>] [--witness <base-url>]
@@ -293,6 +298,24 @@ Delivery proof (x402):
   the hash of an output. It does NOT prove the output was correct, useful, or
   what the consumer actually received — that needs receiver-side signing.
 
+Policy digest (gate.policy_digest):
+  Every receipt of a decision the proxy's --policy file made signs the
+  policy's digest, "sha256:" + hex(SHA-256(JCS(the policy as parsed))): the
+  receipt names the policy text that decided. Once the chain verifies, verify
+  adds one line:
+
+    POLICY DIGEST MATCHED              every entry that carries one names the
+                                       digest of a --policy file
+    POLICY DIGEST MISMATCH             an entry names another digest: exit 1
+    POLICY DIGEST PRESENT, UNCHECKED   no --policy given: nothing compared
+    POLICY DIGEST ABSENT               no entry carries one (receipts written
+                                       before policy digests, or not decided
+                                       by a policy file); verifies as before
+
+  --policy is repeatable (the proxy re-reads its policy on each call, so one
+  session can span several). Without --policy a digest is never reported as
+  checked. A digest does not show what the policy says: keep the file.
+
 Witness (checkpoints):
   Checkpoints go to <chain-file>.witness.ndjson, never into the chain file.
   --witness <base-url> POSTs each checkpoint to a witness (https, or http for
@@ -325,6 +348,7 @@ Exit codes:
      VALID (and, in witness mode, WITNESSED under a pinned witness key)
   1  proxy startup error / TAMPERED / INVALID / UNVERIFIABLE /
      VALID with DELIVERY UNPROVEN (unless --allow-unproven-delivery) /
+     POLICY DIGEST MISMATCH /
      NO WITNESS / witness key fetched but not pinned /
      checkpoint refused or witness failure
   2  usage error
@@ -1000,6 +1024,26 @@ async function cmdVerify(args: ParsedArgs): Promise<number> {
     witnessPinned = pinned;
   }
 
+  // --policy (L-08), repeatable: each file is loaded exactly as the proxy
+  // loads it, and its digest is what a receipt's gate.policy_digest must
+  // name. A file that is not a loadable policy is a usage error (exit 2).
+  if (args.flags.get("policy") === true) {
+    process.stderr.write("chirindo verify: --policy takes a file\n");
+    return 2;
+  }
+  const suppliedPolicies: SuppliedPolicy[] = [];
+  for (const p of args.multi.get("policy") ?? []) {
+    try {
+      const loaded = loadPolicy(resolvePath(p));
+      suppliedPolicies.push({ path: p, digest: loaded.digest! });
+    } catch (e) {
+      process.stderr.write(
+        `chirindo verify: --policy ${p}: ${e instanceof PolicyLoadError ? e.message : (e as Error).message}\n`,
+      );
+      return 2;
+    }
+  }
+
   const maxSkewFlag = args.flags.get("max-skew-ms");
   const skewOpt =
     typeof maxSkewFlag === "string"
@@ -1098,15 +1142,28 @@ async function cmdVerify(args: ParsedArgs): Promise<number> {
   const formatted = formatVerifyResult(result, {
     allowUnprovenDelivery: args.flags.get("allow-unproven-delivery") === true,
   });
-  if (!witnessMode) {
+  // Anything but VALID is reported unchanged: the policy digest and the
+  // witness layer are read only from a chain whose signatures verify.
+  if (result.kind !== "valid") {
     process.stdout.write(formatted.line + "\n");
     return formatted.exitCode;
   }
 
-  // Step 1: the witness layer only runs on a VALID chain (DELIVERY UNPROVEN
-  // still counts as VALID here); anything else is reported unchanged.
-  if (result.kind !== "valid") {
-    process.stdout.write(formatted.line + "\n");
+  // The policy digest (L-08). A mismatch leads the output, so no reader of
+  // the first line takes the chain for one decided under the policy given,
+  // and the verdict fails before any witness lookup.
+  let policy: { line: string; fails: boolean };
+  try {
+    policy = formatPolicyDigestReport(checkPolicyDigestsOfChain(chainPath, suppliedPolicies));
+  } catch (e) {
+    policy = { line: `POLICY DIGEST UNREADABLE — ${(e as Error).message}`, fails: true };
+  }
+  if (policy.fails) {
+    process.stdout.write(policy.line + "\n" + formatted.line + "\n");
+    return 1;
+  }
+  if (!witnessMode) {
+    process.stdout.write(formatted.line + "\n" + policy.line + "\n");
     return formatted.exitCode;
   }
   const witnessed = await verifyAgainstWitness({
@@ -1118,7 +1175,7 @@ async function cmdVerify(args: ParsedArgs): Promise<number> {
     ...(typeof witnessFileFlag === "string" ? { sidecarPath: resolvePath(witnessFileFlag) } : {}),
     ...(witnessPinned !== undefined ? { pinned: witnessPinned } : {}),
   });
-  process.stdout.write(witnessed.text + "\n");
+  process.stdout.write(witnessed.text + "\n" + policy.line + "\n");
   return witnessed.code;
 }
 
