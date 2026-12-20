@@ -11,6 +11,13 @@
 // store (records, salts, private keys) lives in a temporary folder outside the
 // repository and is deleted at the end: only the proofs and the outputs stay.
 //
+// The two made-up issuers' keys and token salts come from fixed public labels
+// (DEMO_LABELS below, through the adapter's demo-only demoDeterministic
+// option), so a rerun prints the same thumbprints and token salts and the
+// .gitleaks.toml entries for them stay valid. Never use that option outside
+// this demo: anyone who knows the label can recompute the key. Session ids,
+// record salts and the third issuer's key (Demo 3) stay random on every run.
+//
 // It stops (exit 1, outputs not written) if the witness key cannot be pinned
 // from both hosts, if the witness is unreachable, or if it refuses a
 // checkpoint (for example the anonymous daily pool is full). It never falls
@@ -88,6 +95,12 @@ process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
 
 const ISS = "https://example.net/pay_token_issuer";
 const witnesses = [{ baseUrl: WITNESS, name: WITNESS_NAME, pinnedKey: PIN }];
+// DEMO ONLY: public labels the made-up issuers' keys and token salts derive from.
+const DEMO_LABELS = {
+  honest: "chirindo kyapay issuer-records demo: honest issuer",
+  rewriter: "chirindo kyapay issuer-records demo: rewriting issuer",
+};
+const demoKeys = (label) => ({ demoDeterministic: true, demoLabel: label });
 
 async function closeOrStop(h, label) {
   await h.close();
@@ -179,7 +192,7 @@ function writeUnrelated(h, n) {
 // issuance records between them, then close (one checkpoint to the witness).
 // ---------------------------------------------------------------------------
 const dirA = join(tmp, "issuer-a");
-const A = openIssuerRecords({ dir: dirA, issuer: ISS, witnesses });
+const A = openIssuerRecords({ dir: dirA, issuer: ISS, witnesses, ...demoKeys(DEMO_LABELS.honest) });
 const example = writeExampleToken(A);
 writeUnrelated(A, 25);
 const c10 = charge(A, "10.00");
@@ -212,7 +225,7 @@ writeFileSync(
 // Demo 2 ---------------------------------------------------------------------
 // A second made-up issuer key and session, so the honest chain above stays clean.
 const dirB = join(tmp, "issuer-b");
-const B = openIssuerRecords({ dir: dirB, issuer: ISS, witnesses });
+const B = openIssuerRecords({ dir: dirB, issuer: ISS, witnesses, ...demoKeys(DEMO_LABELS.rewriter) });
 writeExampleToken(B);
 writeUnrelated(B, 3);
 charge(B, "10.00");
@@ -261,7 +274,7 @@ writeFileSync(
 );
 // The rewriter keeps no receipt that would contradict its new chain.
 writeFileSync(join(dirB2, "receipts.jsonl"), "");
-const B2 = openIssuerRecords({ dir: dirB2, issuer: ISS, witnesses });
+const B2 = openIssuerRecords({ dir: dirB2, issuer: ISS, witnesses, ...demoKeys(DEMO_LABELS.rewriter) });
 // One more record, so the fresh checkpoint lands on a count the witness has
 // not seen: a checkpoint at the old count would come back with the witness's
 // fork flag set, which the offline check already reads as FAIL.
@@ -327,6 +340,9 @@ const byCount = (yearly) => Math.ceil(perDay(yearly) / DEFAULT_CHECKPOINT_RECORD
 const cpPerDay = (yearly) => byCount(yearly) + 86400 / DEFAULT_CHECKPOINT_SECONDS;
 const fmt = (n) => Math.round(n).toLocaleString("en-US");
 const entryBytes = chainBytes / 1000;
+// A window runs from a record to the next checkpoint: at most the count
+// trigger, or the records one timer period holds, whichever is fewer.
+const windowEntries = (yearly) => Math.min(DEFAULT_CHECKPOINT_RECORDS, Math.ceil((perDay(yearly) * DEFAULT_CHECKPOINT_SECONDS) / 86400)) + 1;
 const proj = (yearly) => {
   const cps = cpPerDay(yearly);
   return (
@@ -336,7 +352,8 @@ const proj = (yearly) => {
     `    bytes sent to a witness a day:        ${fmt(cps * bodyBytes)} (JSON bodies)\n` +
     `    bytes sent per 1,000 records:         ${fmt((cps * bodyBytes) / (perDay(yearly) / 1000))}\n` +
     `    issuer-side storage a year:           ${fmt(((chainBytes + storeBytes) / 1000) * yearly / 1e9)} GB (chain + store, at this demo's record sizes)\n` +
-    `    largest proof (a token whose records span a whole day): about ${fmt((entryBytes * perDay(yearly)) / 1e6)} MB\n`
+    `    largest proof (a token with 5 records spread across a day, one window each): about ${fmt((5 * windowEntries(yearly) * entryBytes) / 1e6)} MB\n` +
+    `      (5 windows of at most ${fmt(windowEntries(yearly))} entries; measured on a generated chain in windows-output.txt)\n`
   );
 };
 const snippet = readFileSync(join(HERE, "snippet.mjs"), "utf8");
@@ -398,7 +415,9 @@ for (const l of unrelatedLines) {
 }
 for (const n of needles) if (proofText.includes(n)) hits++;
 const seg = proofA.segments[0];
-const otherEntries = seg.entries.filter((e, n) => !seg.records.some((r) => r.count === seg.start_count + n));
+const allEntries = proofA.segments.flatMap((s) => s.entries);
+const otherEntries = proofA.segments.flatMap((s) => s.entries.filter((e, n) => !s.records.some((r) => r.count === s.start_count + n)));
+const windowsText = proofA.segments.map((s) => `${s.start_count} to ${s.end_count}`).join(", ");
 const otherTags = new Set(otherEntries.map((e) => e.event.result_hash).filter(Boolean));
 writeFileSync(
   OUT("data-output.txt"),
@@ -416,12 +435,12 @@ writeFileSync(
     `  - the example token's own ${seg.records.length} records and their salts (that is the point of the proof);\n` +
     `  - issuer key thumbprint ${proofA.kid} and session_id ${seg.session_id}: with these anyone can read that\n` +
     `    day's checkpoint counts and times from the witness (GET /v1/witness/checkpoints), not other days';\n` +
-    `  - ${seg.entries.length} chain entries (counts ${seg.start_count} to ${seg.end_count}); ${otherEntries.length} belong to other records: for each, its\n` +
+    `  - ${allEntries.length} chain entries (counts ${windowsText}); ${otherEntries.length} belong to other records: for each, its\n` +
     `    record type (${[...new Set(otherEntries.map((e) => e.event.tool_name.replace("kyapay.issuer_record.", "")))].join(", ")}), its time to the millisecond, a salted commitment, and a salted\n` +
     `    token tag; the ${otherTags.size} distinct tags among them show which of those entries belong to the same\n` +
     `    (unnamed) token, but not which token;\n` +
-    `  - so: how many records the issuer wrote between the token's first record and the covering head,\n` +
-    `    and when. Proof size: ${fmt(Buffer.byteLength(proofText))} bytes.\n`,
+    `  - so, for each window (from a record of the token to the first covered head after it): how many\n` +
+    `    records the issuer wrote in it, and when. Proof size: ${fmt(Buffer.byteLength(proofText))} bytes.\n`,
 );
 
 // Demo 5 ---------------------------------------------------------------------
@@ -455,6 +474,8 @@ writeFileSync(
     `then charges of 10.00 and 5.00 USD (chirindo's addition, not a Section 5 record), with 50 unrelated\n` +
     `issuance records for made-up jtis between them. The sti card values are not written anywhere.\n` +
     `Honest issuer: counts ${example.v.count} to ${c5.count}, session ${seg.session_id}, key ${TP_A}.\n` +
+    `The two made-up issuers' keys and token salts derive from fixed demo labels (demoDeterministic), so\n` +
+    `they are the same on every run; session ids and record salts are new each run.\n` +
     `Rows this run added to the live witness: ${liveRows()} (POSTs to ${WITNESS}: ${wire.filter((x) => x.url.startsWith(WITNESS)).length};\n` +
     `201 = new row). Demo 2 adds its rows on purpose: one honest head and one rewritten head.\n`,
 );

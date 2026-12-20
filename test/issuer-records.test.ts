@@ -1,7 +1,7 @@
 // issuer-records: the KYAPay Section 5 adapter, its proofs and their checker,
 // against local stub witnesses (test/witness-stub.ts) so no network is used.
 
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -18,8 +18,11 @@ import {
 } from "../src/vendor/recorder/index.js";
 import {
   IssuerRecordError,
+  PROOF_VERSION,
+  PROOF_VERSION_V1,
   openIssuerRecords,
   verifyIssuerProof,
+  type IssuerProofBundle,
   type IssuerProofResult,
 } from "../src/issuer-records/index.js";
 import { checkReceiptsWindow, witnessPubFromRaw } from "../src/witness.js";
@@ -470,6 +473,224 @@ describe("chirindo issuer-proof-check (CLI)", () => {
     },
     CLI_E2E_TIMEOUT_MS * 2,
   );
+});
+
+describe("issuer-records: one window per record (proof version 2)", () => {
+  // A token whose records sit far apart in one session, with checkpoints in
+  // between: v, a, i, then 30 other records and a checkpoint, a charge, 30
+  // more and a checkpoint, a charge, 30 more and a checkpoint.
+  async function spread() {
+    const w = await stub();
+    const dir = tmp();
+    const h = open(dir, [w]);
+    handles.push(h);
+    const fill = (n: number, tag: string) => {
+      for (let i = 0; i < n; i++) writeToken(h, `${tag}-${i}`, []);
+    };
+    fill(2, "before");
+    const t = writeToken(h, "jti-spread", []);
+    fill(10, "gap1");
+    await h.checkpointNow();
+    const head1 = h.status().count;
+    fill(10, "gap2");
+    const c1 = h.append({ type: "charge", iss: ISS, jti: "jti-spread", amount: "10.00", currency: "USD", at: "2026-12-20T10:00:00Z" });
+    fill(10, "gap3");
+    await h.checkpointNow();
+    const head2 = h.status().count;
+    fill(10, "gap4");
+    const c2 = h.append({ type: "charge", iss: ISS, jti: "jti-spread", amount: "5.00", currency: "USD", at: "2026-12-20T10:00:00Z" });
+    fill(10, "gap5");
+    await h.checkpointNow();
+    const head3 = h.status().count;
+    fill(3, "after");
+    const bundle = h.prove({ iss: ISS, jti: "jti-spread" });
+    return { w, dir, h, t, c1, c2, head1, head2, head3, bundle, tp: rfc7638Thumbprint(h.publicKey) };
+  }
+
+  it("gives each record the window from it to the first covered head after it, and reads OK online", async () => {
+    const { w, t, c1, c2, head1, head2, head3, bundle, tp } = await spread();
+    expect(bundle.v).toBe(PROOF_VERSION);
+    expect(bundle.segments.map((s) => [s.start_count, s.end_count])).toEqual([
+      [t.v.count, head1], // v, a and i touch, so their windows merge into one
+      [c1.count, head2],
+      [c2.count, head3],
+    ]);
+    expect(new Set(bundle.segments.map((s) => s.session_id)).size).toBe(1);
+    // The entries between windows are not in the proof.
+    const shown = bundle.segments.reduce((n, s) => n + s.entries.length, 0);
+    expect(shown).toBe(head1 - t.v.count + 1 + (head2 - c1.count + 1) + (head3 - c2.count + 1));
+    expect(shown).toBeLessThan(head3 - t.v.count + 1);
+    for (const s of bundle.segments) expect(s.receipts.map((r) => Number(r["count"]))).toEqual([s.end_count]);
+    const r = await verifyIssuerProof(bundle, { witnessKeys: keysFor({ w }), issuerKeyThumbprint: tp });
+    expect(r.verdict, JSON.stringify(r.checks)).toBe("OK");
+    expect(detail(r, "records")).toBe("5 record(s) recompute to their commitments; no entry of this token is left out within the windows shown");
+    expect(detail(r, "bundle")).toMatch(/^3 window\(s\) in 1 session\(s\) /);
+    expect(detail(r, "coverage")).toContain(`counts ${c1.count}..${head2}: head at count ${head2}`);
+  });
+
+  it("windows whose records share a covering head merge into one", async () => {
+    const { bundle } = await honest();
+    expect(bundle.v).toBe(PROOF_VERSION);
+    expect(bundle.segments).toHaveLength(1);
+    expect(bundle.segments[0]!.records).toHaveLength(5);
+  });
+
+  it("the stated trade-off: a whole window left out of the proof is not caught (OK); a record left out inside a window is (FAIL)", async () => {
+    const { w, bundle, tp } = await spread();
+    // Drop the window of the 5.00 charge: between windows the reviewer sees
+    // no chain, so nothing in the proof shows the charge is missing.
+    const gap = clone(bundle);
+    gap.segments = gap.segments.filter((s) => !s.records.some((r) => r.record["amount"] === "5.00"));
+    expect(gap.segments).toHaveLength(2);
+    const r1 = await verifyIssuerProof(gap, { witnessKeys: keysFor({ w }), issuerKeyThumbprint: tp });
+    expect(r1.verdict, JSON.stringify(r1.checks)).toBe("OK");
+    expect(detail(r1, "records")).toMatch(/within the windows shown$/);
+    // Inside a window the token tag still gives a missing record away.
+    const h = await honest("jti-inside");
+    const inside = clone(h.bundle);
+    expect(inside.segments).toHaveLength(1);
+    inside.segments[0]!.records = inside.segments[0]!.records.filter((r) => r.record["amount"] !== "5.00");
+    const r2 = await verifyIssuerProof(inside, { witnessKeys: keysFor({ w: h.w }), issuerKeyThumbprint: h.tp });
+    expect(r2.verdict).toBe("FAIL");
+    expect(detail(r2, "records")).toMatch(/whose record the bundle leaves out/);
+    // A window with no record is refused by shape.
+    const empty = clone(bundle);
+    empty.segments[2]!.records = [];
+    const r3 = await verifyIssuerProof(empty, { witnessKeys: keysFor({ w }), issuerKeyThumbprint: tp });
+    expect(r3.verdict).toBe("FAIL");
+    expect(detail(r3, "bundle")).toMatch(/a window with no record/);
+  });
+
+  it("refuses windows of one session that overlap or come out of order, and version 1 with two segments for a session", async () => {
+    const { w, bundle, tp } = await spread();
+    const over = clone(bundle);
+    over.segments[1]!.start_count = over.segments[0]!.end_count;
+    const r1 = await verifyIssuerProof(over, { witnessKeys: keysFor({ w }), issuerKeyThumbprint: tp });
+    expect(r1.verdict).toBe("FAIL");
+    expect(detail(r1, "bundle")).toMatch(/does not start after the one before it/);
+    const swapped = clone(bundle);
+    swapped.segments.reverse();
+    expect((await verifyIssuerProof(swapped, { witnessKeys: keysFor({ w }), issuerKeyThumbprint: tp })).verdict).toBe("FAIL");
+    const v1 = clone(bundle) as unknown as Record<string, unknown>;
+    v1["v"] = PROOF_VERSION_V1;
+    const r3 = await verifyIssuerProof(v1, { witnessKeys: keysFor({ w }), issuerKeyThumbprint: tp });
+    expect(r3.verdict).toBe("FAIL");
+    expect(detail(r3, "bundle")).toMatch(/two segments for session/);
+  });
+
+  it("a window cut short of its covering head reads NOT-VERIFIED (coverage), never OK", async () => {
+    const { w, bundle, tp } = await spread();
+    const b = clone(bundle);
+    const s = b.segments[1]!;
+    s.end_count -= 1;
+    s.entries = s.entries.slice(0, -1);
+    s.receipts = [];
+    const r = await verifyIssuerProof(b, { witnessKeys: keysFor({ w }), issuerKeyThumbprint: tp, online: false });
+    expect(r.verdict).toBe("NOT-VERIFIED");
+    expect(state(r, "coverage")).toBe("not-verified");
+  });
+});
+
+describe("issuer-records: build 2 proofs (version 1) still verify as before", () => {
+  // The committed demo outputs: every offline run of `issuer-proof-check` in
+  // them is run again and must print the same lines and exit code.
+  const EX = join("examples", "kyapay-issuer-records");
+  function offlineRuns(file: string): { args: string[]; expected: string }[] {
+    const text = readFileSync(join(EX, file), "utf8").replace(/\r\n/g, "\n");
+    const out: { args: string[]; expected: string }[] = [];
+    const re = /^\$ chirindo (issuer-proof-check [^\n]*--offline[^\n]*)\n([\s\S]*?\(exit \d+\))$/gm;
+    for (const m of text.matchAll(re)) out.push({ args: m[1]!.split(" "), expected: m[2]! });
+    return out;
+  }
+
+  it(
+    "proof-example.json and proof-rewrite.json give byte-identical offline output to exit-output.txt and rewrite-output.txt",
+    async () => {
+      expect(existsSync(join(EX, "proof-example.json"))).toBe(true);
+      for (const f of ["proof-example.json", "proof-rewrite.json"]) {
+        const b = JSON.parse(readFileSync(join(EX, f), "utf8")) as IssuerProofBundle;
+        expect(b.v).toBe(PROOF_VERSION_V1);
+      }
+      const runs = [...offlineRuns("exit-output.txt"), ...offlineRuns("rewrite-output.txt")];
+      expect(runs).toHaveLength(3);
+      for (const { args, expected } of runs) {
+        const r = runCli(args);
+        expect(`${r.stdout}${r.stderr}(exit ${r.status})`).toBe(expected);
+      }
+    },
+    CLI_E2E_TIMEOUT_MS * 3,
+  );
+});
+
+describe("issuer-records: demo-only deterministic keys", () => {
+  const LABEL = "chirindo kyapay issuer-records demo: test issuer";
+  function tokenSalt(dir: string, jti: string): string {
+    const line = readFileSync(join(dir, "tokens.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { jti: string; token_salt: string })
+      .find((t) => t.jti === jti);
+    return line!.token_salt;
+  }
+  function openDemo(dir: string, w: StubWitness, extra: Record<string, unknown> = {}) {
+    const h = openIssuerRecords({
+      dir,
+      issuer: ISS,
+      witnesses: [{ baseUrl: w.url, name: "stub.invalid", pinnedKey: w.publicKeyHex }],
+      checkpointEvery: { records: 1_000_000, seconds: 3600 },
+      now: testClock().now,
+      ...extra,
+    });
+    handles.push(h);
+    return h;
+  }
+
+  it("by default every issuer gets a fresh random key and fresh random token salts", async () => {
+    const w = await stub();
+    const [d1, d2] = [tmp(), tmp()];
+    const h1 = openDemo(d1, w);
+    const h2 = openDemo(d2, w);
+    writeToken(h1, "jti-same");
+    writeToken(h2, "jti-same");
+    expect(h1.kid).not.toBe(h2.kid);
+    expect(tokenSalt(d1, "jti-same")).not.toBe(tokenSalt(d2, "jti-same"));
+    expect(tokenSalt(d1, "jti-same")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    // demoDeterministic: false is the default path too.
+    const d3 = tmp();
+    const h3 = openDemo(d3, w, { demoDeterministic: false });
+    writeToken(h3, "jti-same");
+    expect(new Set([h1.kid, h2.kid, h3.kid]).size).toBe(3);
+    expect(new Set([d1, d2, d3].map((d) => tokenSalt(d, "jti-same"))).size).toBe(3);
+  });
+
+  it("with demoDeterministic and a label, two runs give the same key and token salts; record salts and sessions stay random", async () => {
+    const w = await stub();
+    const [d1, d2] = [tmp(), tmp()];
+    const h1 = openDemo(d1, w, { demoDeterministic: true, demoLabel: LABEL });
+    const h2 = openDemo(d2, w, { demoDeterministic: true, demoLabel: LABEL });
+    const t1 = writeToken(h1, "jti-same");
+    const t2 = writeToken(h2, "jti-same");
+    expect(h1.kid).toBe(h2.kid);
+    expect(tokenSalt(d1, "jti-same")).toBe(tokenSalt(d2, "jti-same"));
+    expect(t1.v.session_id).not.toBe(t2.v.session_id);
+    expect(t1.v.commitment).not.toBe(t2.v.commitment);
+    const other = openDemo(tmp(), w, { demoDeterministic: true, demoLabel: LABEL + " 2" });
+    expect(other.kid).not.toBe(h1.kid);
+    // Reopening the same directory with the same label keeps its key.
+    await h1.close();
+    expect(openDemo(d1, w, { demoDeterministic: true, demoLabel: LABEL }).kid).toBe(h2.kid);
+  });
+
+  it("refuses demoLabel without demoDeterministic: true, the flag without a label, and a label that does not derive the stored key", async () => {
+    const w = await stub();
+    expect(() => openDemo(tmp(), w, { demoLabel: LABEL })).toThrow(/refused unless demoDeterministic is true/);
+    expect(() => openDemo(tmp(), w, { demoLabel: LABEL, demoDeterministic: false })).toThrow(/refused unless demoDeterministic is true/);
+    expect(() => openDemo(tmp(), w, { demoDeterministic: true })).toThrow(/needs a non-empty demoLabel/);
+    expect(() => openDemo(tmp(), w, { demoDeterministic: "yes" })).toThrow(/true or false/);
+    const d = tmp();
+    openDemo(d, w); // a random key
+    expect(() => openDemo(d, w, { demoDeterministic: true, demoLabel: LABEL })).toThrow(/not the key demoLabel derives/);
+  });
 });
 
 // --- local helpers ---------------------------------------------------------
