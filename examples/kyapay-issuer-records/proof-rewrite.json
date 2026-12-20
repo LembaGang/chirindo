@@ -1,0 +1,397 @@
+{
+  "v": "kyapay-issuer-proof/1",
+  "iss": "https://example.net/pay_token_issuer",
+  "jti": "b9821893-7699-4d24-af06-803a6a16476b",
+  "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+  "issuer_key": {
+    "kty": "OKP",
+    "crv": "Ed25519",
+    "x": "LGhRYnEJDk_e4ACYR0VjXC5nKTIis88anJ0jhYRExt8"
+  },
+  "token_salt": "g1kgodM0zrHcupx5xpnXpsrOO_4rlSKEfpiEJRhrDWc",
+  "made_at": "2026-12-20T07:33:01.626Z",
+  "segments": [
+    {
+      "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+      "start_count": 1,
+      "end_count": 12,
+      "records": [
+        {
+          "count": 1,
+          "salt": "xseJaMOhz1rk_RWh2HszeqUAEPz28Aq3O6hf1aFMj_M",
+          "record": {
+            "note": "made-up: a separate verifier performed it; it keeps the rest of the record (Section 5)",
+            "result": "verified",
+            "subject": "payment_method",
+            "type": "verification",
+            "verification_id": "3a6e1b76-8f78-4c24-b1bd-dc78a8cc3711",
+            "verifier": "https://verifier.example.info"
+          }
+        },
+        {
+          "count": 2,
+          "salt": "y5o7kNw25DUWDkuveYUe6hDEK3ae4Urlbr7-v6ddrAQ",
+          "record": {
+            "authorized_at": "2026-12-20T07:32:59.692Z",
+            "authorized_by": "made-up principal reference p-0001",
+            "how": "made-up: in-app consent screen, version 3",
+            "sub_claims": [
+              "sti.verification_id"
+            ],
+            "target": "37888095-2721-48d9-a2df-bfe4075f223a",
+            "type": "authorization"
+          }
+        },
+        {
+          "count": 3,
+          "salt": "l_Zw0JXHazNXBwv_oeGtylrUsGgEZnYm3SuqICBaOWs",
+          "record": {
+            "aid_id": null,
+            "apd_id": null,
+            "aud": "37888095-2721-48d9-a2df-bfe4075f223a",
+            "exp": 1773867654,
+            "hid_id": null,
+            "iat": 1742245254,
+            "iss": "https://example.net/pay_token_issuer",
+            "jti": "b9821893-7699-4d24-af06-803a6a16476b",
+            "relied_on": [
+              "sha256:3720b17b45260fd730875942314280aa0a9a9fb703da1e0595f363b51f84872f",
+              "sha256:61dbab273343cdfb5b07af459e3663792289cac92e3bac83a8745c4557fdd390"
+            ],
+            "sub": "8b810549-7443-494f-b4ad-5bc65871e32b",
+            "tsi": "274efc47-024e-466f-b278-152d2ee73955",
+            "type": "issuance"
+          }
+        },
+        {
+          "count": 7,
+          "salt": "nrAAtiwn43pLBPbNZNkqu5vV5TCgHDSqUXGRQx5jEQk",
+          "record": {
+            "amount": "1.00",
+            "at": "2026-12-20T07:32:59.698Z",
+            "currency": "USD",
+            "iss": "https://example.net/pay_token_issuer",
+            "jti": "b9821893-7699-4d24-af06-803a6a16476b",
+            "type": "charge"
+          }
+        },
+        {
+          "count": 11,
+          "salt": "6aVBL6Wwlifj23basExEGJ0QJHm56WF0Hh8wGLcPRvI",
+          "record": {
+            "amount": "5.00",
+            "at": "2026-12-20T07:32:59.702Z",
+            "currency": "USD",
+            "iss": "https://example.net/pay_token_issuer",
+            "jti": "b9821893-7699-4d24-af06-803a6a16476b",
+            "type": "charge"
+          }
+        }
+      ],
+      "entries": [
+        {
+          "v": "evidence.action/1",
+          "seq": 0,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.690Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.verification",
+            "args_hash": "sha256:3720b17b45260fd730875942314280aa0a9a9fb703da1e0595f363b51f84872f"
+          },
+          "request_commitment": "sha256:43b2ca4704bedcea93139df1888e2a1d9abc330ec9a3c4fffc6128852014836d",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:b8bc13c503e828568258126bda41a1f1aa35aa443a4bb6066a2edb707a17ade2",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "wCOKjX4hWO-nvjivpur14tFPHCOaG14hNrdM6jgIDKm1mB3vpP9IlkSkcIEhxP_sEuRpUPWgypzKO8nZAMrFBg"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 1,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.692Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.authorization",
+            "args_hash": "sha256:61dbab273343cdfb5b07af459e3663792289cac92e3bac83a8745c4557fdd390"
+          },
+          "request_commitment": "sha256:3954e75d4f7514bfc335c413925bcb3a4961ca14ac84d06a305d90d9b999e600",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:a2febc45e8d7fcf1fe5b19b9816b0f2722928d64a85613dfe70d8560eae6feac",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "al0xZnakYZfRW2dkbP1XdCCryExEQeSIgI07YMJ2U6ietyUR_5nZdH4N4M3MzYtm_mXdSty271ujBZl5enDJAQ"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 2,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.694Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.issuance",
+            "args_hash": "sha256:52eed7a97fad73a027d4ce4c93af4492db805f71526afc1554dec32186ee4f2b",
+            "result_hash": "sha256:e24e995ddd75c6664c48d7589beb3f300bbef574c15ebcc6dc359df11caf3c74"
+          },
+          "request_commitment": "sha256:3522cfe77235e73cbe30657db5d20daf18affaf318f4907fbb83e7c3eda6f24c",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:c6fa1e0be9cbd1a6cd596c5b3ced31fb791d7e417d4b6341b1bb89ed1901e6f3",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "ymc9SkN8ll2iRPcBkcOy9i1JV0gBNBzmrKvhRXPRhm611UGRckbO4X9WvH3ScPChmvZJ9k2-5AV_JVxrhPuVCw"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 3,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.695Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.issuance",
+            "args_hash": "sha256:751a3b11292a5b642df91ce63a4ca3c60ce6a8617dfac3a3b0e215a56aa89c7e",
+            "result_hash": "sha256:d6943d91524fcc7d8b56eb54580618e5c8fff205d4410c84d4a87d4fd9ff3c29"
+          },
+          "request_commitment": "sha256:61b2bc09f31ec90e795d636329b48e548e38677648e8f6aa624ac4fc954e1ec2",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:705a4aa21fc06db780b021ade30ae178f195b1284e20ccc9d57a6dd71b3d7273",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "NoU0xtYtDoGkPoDkGqwExGhOhnV4NOYvzdRBeJkza0-T_MpmOSKpmdxyts1AUunXFbC5nH6XWaj9R7ErG_D2CA"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 4,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.696Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.issuance",
+            "args_hash": "sha256:d175bd400d685ce93dcca808bc016849969ba8cec31a4e0d77694c7f9efe76f2",
+            "result_hash": "sha256:16ed357822a1a9a4a52eca12c1811b97d4b50c420f38dbab33010363046b0b62"
+          },
+          "request_commitment": "sha256:b50ee5ac3287a67693032e12874a90b4f7a3d9a7457c9b3e3b4837332a0030ca",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:d8f59e398c345b06e480cb5ea20c2394f40c33368d85edb37e7bd1a727020f42",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "sD6KfsBr51YJ8mAA8jWXvEOMVDZJ9MztprrQRJLb16kIcxXmYuf4ytODtncGwVxD12LTUelN4U1oyQ9Bb7y4Cg"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 5,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.697Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.issuance",
+            "args_hash": "sha256:cbecb866bda2e6888a00c4abd990f2910e67c549231a700434ddfbc9efb5d7fd",
+            "result_hash": "sha256:f789d1e4c0280aea6068cce61f18cc79111e25f0fd11d06e7236a0d00f375089"
+          },
+          "request_commitment": "sha256:85c9219964ff7286d969778344b76b6bd029beda854856ee4e5d146c37a7ea3e",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:83ee41644d630c3c38e62e4bbf9ff1f56d483f79b0235d14d0ca43e10cd144be",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "QN13fFf5914Oby9hTAVWSIBcvnK4PkY8nD5YxgZtZhqRjEvwohbZPm2hPRXQ-wpQOWfa5GIiMTkvb5alX1VCAg"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 6,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.698Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.charge",
+            "args_hash": "sha256:5cec8ecea4f30813ae278eb3538a006a3b787c83277a75b150fea9cfc0af58e2",
+            "result_hash": "sha256:e24e995ddd75c6664c48d7589beb3f300bbef574c15ebcc6dc359df11caf3c74"
+          },
+          "request_commitment": "sha256:e6562781af624f77507792b847c6d49ecbbb77918be599e6234428b499deb5a9",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:86ab85327a2020f99b4f1026ec2b0789e605cccc1a3b73b653aced1d0f06ba54",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "6-8PACnl8uNwKx9INAvtccXuEx5uRTGd78Ub7YzdjOvjHg-YBmuFVcgpJ8fmxOlkDpw4i0PN_MUkD11mMIc2Ag"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 7,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.699Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.issuance",
+            "args_hash": "sha256:97cf862262c363e020aa255b0983840b159bf61be23244729c0e46ab618b0ecc",
+            "result_hash": "sha256:e6e796723995a012d01d2713e1fe120aa439292a12999ebbef8fec3003546442"
+          },
+          "request_commitment": "sha256:722db67ef72e06a60ca7488abfaa0c65779a69b8083f615e791e97cafcaf7167",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:c3408d54276097ec54e6aa2d6a04feb13e78ede283b4d990ad683e0b64fc7d0f",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "EslGZbMn32lPRIfevmV5xXwIcOhEOHlEBb7cG3fBktezaVWDIGFI4Y056CGvucOKRQ7WROPdk5bcgLPH8AccCg"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 8,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.700Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.issuance",
+            "args_hash": "sha256:13384e400f7266f61f69b3026c61f654d5ea4400f3ef4253c8d4301c14dcaa3c",
+            "result_hash": "sha256:c4c3d762cc81cf7bdf3fe2429c10b6792542a65196b44bd7c215fe9f298459a0"
+          },
+          "request_commitment": "sha256:770dfcb578ead119f6f829de7aa5e521f7794a1e4f8fdf0533a87b26120b0eb1",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:5caba1f85efa5fcaf34032eec2b79f949f9f38b7ab34177598a2422b736d42bd",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "n3hKPwQquEpnT2dZA62iVjYemH4Nmzh518BMhA_csdMEeRT_XGAZOgaEEWGGpP8REhe7eH5gYvnq94GTtZcIDg"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 9,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.701Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.issuance",
+            "args_hash": "sha256:098c23adaeeca7c43da6cde15fbc044fd1c5ae8c6ab0723af665508abc575064",
+            "result_hash": "sha256:c77b3cb2ab4f4fae365179f61d69e2c184faed99912eb1c40a80ae78efc4d656"
+          },
+          "request_commitment": "sha256:e7b02762bd5cbf54abff3eb37f1b9fda2832675a877917f7c8cbcd10d7f60159",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:9ae337eee4958a2d16706ae4062b298901a6ecf5d7576e439754b3fc2c151a7e",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "_oyy6Ual8--Y8ciM30WzlgHJJ6-Ls6-JnA3JOzrDEmLLn--A9sWjkgBM_7jPM6b_CEOTuWDQyqQx76DA1xLJBQ"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 10,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:32:59.702Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.charge",
+            "args_hash": "sha256:d01655f36937f3d77b932e98edfa81dc85ed50830d3d0843759c042865a01b6b",
+            "result_hash": "sha256:e24e995ddd75c6664c48d7589beb3f300bbef574c15ebcc6dc359df11caf3c74"
+          },
+          "request_commitment": "sha256:53721edcf12c21fa7edd1b8d71d381412c954aa9659df63a209c79e924151ac6",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:752193f4151c6ef8255480a6daafe5e135bdb552b78ed879f792609038e74e3c",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "eYfgWr1DbyngWZBHdkEy4ORAul89owv7Pm3tgIOLlWDU_JF12MERL6hxH6YbmZ4DmZHqHbrvX2tNSWkvzTwbBw"
+        },
+        {
+          "v": "evidence.action/1",
+          "seq": 11,
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "ts": "2026-12-20T07:33:00.711Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.issuance",
+            "args_hash": "sha256:3c6926a660a7c5d992b35d520b05b932dadf54105a62f02d8d9d8329f069d972",
+            "result_hash": "sha256:da4c95b495301c65193961cac85cb0d7601e542880ca4ff8f2d778906a5d0a6d"
+          },
+          "request_commitment": "sha256:ae5abfa1c33f54baa1f8ab64e95db38b1adf3fd838f370cee74ff214907c8e57",
+          "gate": null,
+          "key_thumbprint": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "iss": "https://example.net/pay_token_issuer",
+          "prev_hash": "sha256:b618a15250a748f232ebe7d34d17f061c822cd31091f118c69d96892ce7411b6",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "sig": "9XYOtVV6BGpzTWTuiKCAt2Gavshk3uNfPE2oPQgtTyYom3XjIcY2IjHUQ9vEOeSbRRGec3ARr5bxLUiYvZdZAQ"
+        }
+      ],
+      "receipts": [
+        {
+          "type": "witness.checkpoint/1",
+          "witness": "headlessoracle.com",
+          "received_at": "2026-12-20T07:33:00.975Z",
+          "kid": "YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4",
+          "session_id": "2244b024-6e58-4f75-8730-cf21de01985d",
+          "count": "12",
+          "last_entry_hash": "sha256:384b199cb28eeccc0c96e713a1c805abc89fb90dfce473bdc1772ec335197262",
+          "checkpoint_ts": "2026-12-20T07:33:00.712Z",
+          "checkpoint_sha256": "sha256:ec280b14aa8384174409a52849e22b55121b724e0a3b3dcbe57921e235a9c593",
+          "fork": "false",
+          "public_key_id": "key_2026_v1",
+          "signature": "87737de635586e0049b2c095590901b20b641ee6e78150bc7d38d2a1a0ef69dc2d69f3dfe9d8f8a493d16b7efc1049c8edd5a195a2d1be3a0313a42b39c1e908"
+        }
+      ]
+    }
+  ]
+}

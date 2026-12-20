@@ -40,6 +40,10 @@
       "types": "./dist/payment.d.ts",
       "import": "./dist/payment.js"
     },
+    "./issuer-records": {
+      "types": "./dist/issuer-records/index.d.ts",
+      "import": "./dist/issuer-records/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

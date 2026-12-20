@@ -1,0 +1,17 @@
+Demo 1: the honest case
+=======================
+A dispute reviewer checks the proof for jti b9821893-7699-4d24-af06-803a6a16476b against the live witness.
+Issuer key thumbprint (made-up issuer): fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY
+Witness key key_2026_v1, pinned from GET /v5/keys on https://api.headlessoracle.com and https://headlessoracle.com (identical) at 2026-12-20T07:32:57.950Z: 03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178
+
+$ chirindo issuer-proof-check examples/kyapay-issuer-records/proof-example.json --expect-thumbprint fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY --witness-key 03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178
+PASS         bundle: 1 segment(s) for iss https://example.net/pay_token_issuer jti b9821893-7699-4d24-af06-803a6a16476b
+PASS         records: 5 record(s) recompute to their commitments; no entry of this token is left out
+PASS         chain: session 06bfaf16-b140-4a6f-8b3c-e25040f1659c counts 1..55: linked and signed under key fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY
+PASS         issuer-key: issuer key fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY is the pinned key
+PASS         coverage: session 06bfaf16-b140-4a6f-8b3c-e25040f1659c: head at count 55 covered by headlessoracle.com
+PASS         receipt-consistency: every receipt in the bundle matches the chain at its count
+PASS         receipt-completeness: headlessoracle.com, session 06bfaf16-b140-4a6f-8b3c-e25040f1659c: 1 receipt(s) read, 1 count(s) in the window match
+INFO         unwitnessed: no record of this token comes after the last covered head
+VERDICT OK
+(exit 0)

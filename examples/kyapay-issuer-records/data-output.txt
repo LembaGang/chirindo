@@ -1,0 +1,23 @@
+Demo 4: "what about our data?"
+==============================
+Every POST the adapter sent to https://api.headlessoracle.com during this run is in witness-wire.jsonl, byte for byte
+(3 POSTs). Members across all of them:
+  body:           checkpoint, public_key_jwk
+  checkpoint:     count, kid, last_entry_hash, session_id, sig, ts, type, v
+  public_key_jwk: crv, kty, x (the issuer's public key, which the witness needs to check the signature)
+Scanned for every salt, token salt, jti and text field of every record the demo's issuers hold
+(372 distinct strings): 0 hits.
+
+proof-example.json scanned for the 50 unrelated records: 300 strings (each record's salt, jti, sub,
+aud, tsi and token salt): 0 hits.
+
+What the proof does reveal (measured from proof-example.json):
+  - the example token's own 5 records and their salts (that is the point of the proof);
+  - issuer key thumbprint fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY and session_id 06bfaf16-b140-4a6f-8b3c-e25040f1659c: with these anyone can read that
+    day's checkpoint counts and times from the witness (GET /v1/witness/checkpoints), not other days';
+  - 55 chain entries (counts 1 to 55); 50 belong to other records: for each, its
+    record type (issuance), its time to the millisecond, a salted commitment, and a salted
+    token tag; the 50 distinct tags among them show which of those entries belong to the same
+    (unnamed) token, but not which token;
+  - so: how many records the issuer wrote between the token's first record and the covering head,
+    and when. Proof size: 69,188 bytes.

@@ -92,6 +92,9 @@ export interface StubWitnessOptions {
   keyId?: string;
   clock?: (stored: number) => string;
   pageSize?: number;
+  // Listen on this port (default: any free port). Lets a test bring a
+  // witness back on the same URL after closing it.
+  port?: number;
   // Fault injection for tests.
   delayMs?: number; // delay every POST response
   hangPosts?: boolean; // never answer a POST
@@ -402,7 +405,7 @@ export async function startStubWitness(opts: StubWitnessOptions = {}): Promise<S
       }
     });
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  await new Promise<void>((r) => server.listen(opts.port ?? 0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;
   stub.url = `http://127.0.0.1:${port}`;
 
