@@ -19,3 +19,13 @@ See `conformance/VERIFICATION-REPORT.md` for the three-way agreement record.
 Findings F2/F3/F4 are CLOSED under red-proofed tests — see that report's
 "## v0.4.x re-verification — 2026-08-27" section for the harness results, the
 test names, and what that pass did NOT close.
+
+## House rules for every change
+
+`CONTRIBUTING.md` holds them; every handoff and prompt inherits them. The one
+most often broken: demo and test code builds key-like values (keys, JWTs,
+thumbprints, salts, tokens) at run time and never commits them, because the
+secret scan reads every branch and one committed value turns every branch's
+check red. The `.gitleaks.toml` allowlist is only for values outside
+implementers depend on (published vectors), one path AND one value per entry.
+Before pushing: `node scripts/scan-own-commits.mjs`.
