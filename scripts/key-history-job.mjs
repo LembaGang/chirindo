@@ -33,7 +33,7 @@
 
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -43,7 +43,8 @@ const usage = (why) => {
   process.exit(2);
 };
 if (!existsSync(JOB)) usage("run `npm run build` first");
-const { runKeyHistoryJob, checkHistoryPushed } = await import(JOB);
+// A file URL, not a path: import() takes no plain C:\ path on Windows.
+const { runKeyHistoryJob, checkHistoryPushed } = await import(pathToFileURL(JOB).href);
 
 let a;
 try {

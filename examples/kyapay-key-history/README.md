@@ -323,6 +323,23 @@ change of key is `key-history-proof/1` and is checked exactly as before.
 - **Older verifiers.** A verifier from before this change reads a proof that
   spans a hand-over as FAIL.
 
+### Checking the kept backup key
+
+A backup key nobody has opened since the pledge may be corrupted or mixed up
+with another, and that would only show when a take-over fails. Check it from
+time to time, offline, with nothing written and nothing sent:
+
+```
+node scripts/key-history-keys.mjs check-key --key-dir <backup-key-dir> --dir <history-dir>
+```
+
+It prints the kid the kept private key yields, the kid in its identity.json
+and the kid the current key last pledged to, and exits 0 only when all three
+are the same. For a copy kept in a password manager, write it to a temporary
+file and pass `--key-file <file>` instead of `--key-dir`, then delete the file.
+`--pledged-kid <kid>` replaces `--dir` when the history is not at hand. It
+never prints the key.
+
 ## What this does not show
 
 - **That the issuer controlled the key.** A proof shows what the URL served
