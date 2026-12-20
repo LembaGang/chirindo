@@ -287,6 +287,10 @@ Key-set history proof (chirindo's addition, not part of any draft):
   witness checks are those of issuer-proof-check. It proves what the URL
   served when observed, not that the issuer controlled the key, and nothing
   between two observations. --expect-thumbprint pins the OBSERVER's key.
+  A proof that spans a change of observer key (key-history-proof/2) adds a
+  handover check: a planned hand-over signed by the old key, or a recovery
+  by the key the old key committed to, witnessed before the take-over.
+  --expect-thumbprint then pins the key the proof starts under.
   Same flags, verdicts and exit codes as issuer-proof-check; --json prints
   one JSON object (v key-history-check-result/1).
 

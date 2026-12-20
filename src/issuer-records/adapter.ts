@@ -62,6 +62,7 @@ import {
 import {
   IssuerRecordError,
   TOOL_NAME_PREFIX,
+  type Json,
   commitmentOf,
   demoKeySeed,
   demoTokenSalt,
@@ -118,6 +119,12 @@ export interface IssuerRecordsOptions {
   // unwitnessed (status() shows them) and a later handle sends them. For a
   // short-lived job that must stay inside a witness quota.
   checkpointBudget?: number;
+  // The directory identity.json and private-key.pem are read from. Default:
+  // dir. When set, the identity must already exist there: no key is made.
+  // The key-set history uses it when a new observer key takes over
+  // (key-history.ts), so the new private key never has to be copied into the
+  // history directory.
+  keyDir?: string;
 }
 
 export interface AppendResult {
@@ -314,7 +321,11 @@ export class IssuerRecords {
 
     // The issuer's own identity, as `chirindo init` writes it (in the demo,
     // the same files from the label's derived key).
-    if (!existsSync(join(opts.dir, IDENTITY_FILENAME)) && !existsSync(join(opts.dir, PRIVATE_KEY_FILENAME))) {
+    const keyDir = opts.keyDir ?? opts.dir;
+    if (opts.keyDir !== undefined && !existsSync(join(opts.keyDir, IDENTITY_FILENAME))) {
+      throw new IssuerRecordError("bad-option", `${join(opts.keyDir, IDENTITY_FILENAME)} does not exist (keyDir never makes a key)`);
+    }
+    if (opts.keyDir === undefined && !existsSync(join(opts.dir, IDENTITY_FILENAME)) && !existsSync(join(opts.dir, PRIVATE_KEY_FILENAME))) {
       if (this.demoLabel !== null) {
         const priv = ed25519PrivateKeyFromSeed(demoKeySeed(this.demoLabel));
         writeIdentity(opts.dir, priv, publicKeyFromPrivate(priv));
@@ -322,7 +333,7 @@ export class IssuerRecords {
         runInit({ dir: opts.dir });
       }
     }
-    const id = loadFullIdentity(join(opts.dir, IDENTITY_FILENAME));
+    const id = loadFullIdentity(join(keyDir, IDENTITY_FILENAME));
     this.privateKey = id.privateKey;
     this.publicKey = publicKeyFromPrivate(id.privateKey);
     if (id.kid !== rfc7638Thumbprint(this.publicKey)) {
@@ -355,6 +366,34 @@ export class IssuerRecords {
 
   protected chainPath(sessionId: string): string {
     return join(this.paths.chains, `${sessionId}.jsonl`);
+  }
+
+  // The kid that signed a session's chain (its first entry's), or null for a
+  // session with no entries.
+  protected sessionKid(sessionId: string): string | null {
+    return readChainFileOrEmpty(this.chainPath(sessionId)).records[0]?.kid ?? null;
+  }
+
+  // A session signed by another key than this handle's. Only a key-set
+  // history whose observer key changed (key-history.ts) holds one. This handle
+  // never checkpoints such a session (it cannot sign its head) and never
+  // appends to it: the next record opens a new session.
+  private foreign(sessionId: string, chain?: Chain): boolean {
+    const kid = chain !== undefined ? (chain.all()[0]?.kid ?? null) : this.sessionKid(sessionId);
+    return kid !== null && kid !== this.kid;
+  }
+
+  // Members a subclass adds to each link record (key-history.ts restates its
+  // committed next key there). None by default.
+  protected linkExtras(): Record<string, Json> {
+    return {};
+  }
+
+  // The key a session's chain must verify under in checkStore(), from the kid
+  // of its first entry (null when it has none). By default this handle's own
+  // key for every session; null means a key the store does not know.
+  protected sessionKey(_kid: string | null): { kid: string; publicKey: KeyObject } | null {
+    return { kid: this.kid, publicKey: this.publicKey };
   }
 
   private chainFor(sessionId: string): Chain {
@@ -390,7 +429,7 @@ export class IssuerRecords {
       }
     }
     for (const [sid, count] of closedHeads) {
-      if (this.targets.some((t) => this.witnessedCount(t.config.name, sid) < count)) this.closed.set(sid, { count });
+      if (this.targets.some((t) => this.witnessedCount(t.config.name, sid) < count) && !this.foreign(sid)) this.closed.set(sid, { count });
     }
     if (open !== undefined) {
       const chain = this.chainFor(open.session_id);
@@ -429,7 +468,7 @@ export class IssuerRecords {
     for (const [sid, c] of this.closed) {
       if (this.targets.some((t) => this.witnessedCount(t.config.name, sid) < c.count)) out.push([sid, c.count]);
     }
-    if (this.session !== null && this.session.chain.length > 0) {
+    if (this.session !== null && this.session.chain.length > 0 && !this.foreign(this.session.id, this.session.chain)) {
       const { id, chain } = this.session;
       if (this.targets.some((t) => this.witnessedCount(t.config.name, id) < chain.length)) out.push([id, chain.length]);
     }
@@ -447,7 +486,7 @@ export class IssuerRecords {
         count: prev.chain.length,
         last_entry_hash: head,
       } satisfies SessionLine);
-      this.closed.set(prev.id, { count: prev.chain.length, chain: prev.chain });
+      if (!this.foreign(prev.id, prev.chain)) this.closed.set(prev.id, { count: prev.chain.length, chain: prev.chain });
     }
     const id = randomUUID();
     const period = utcDay(now);
@@ -463,6 +502,7 @@ export class IssuerRecords {
         prev_session_id: prev.id,
         prev_count: prev.chain.length,
         prev_last_entry_hash: entryHashOfCanonical(jcsBytes(contentOf(prev.chain.last!))),
+        ...this.linkExtras(),
       };
       this.write(link, now);
     }
@@ -530,7 +570,7 @@ export class IssuerRecords {
   protected appendStored(record: StoredRecord, tag?: string): AppendResult {
     if (this.closedHandle) throw new IssuerRecordError("bad-option", "this handle is closed");
     const now = this.clock();
-    if (this.session === null || this.session.period !== utcDay(now)) this.openSession(now);
+    if (this.session === null || this.session.period !== utcDay(now) || this.foreign(this.session.id, this.session.chain)) this.openSession(now);
     const r = this.write(record, now, tag);
     if (++this.sinceCheckpoint >= this.everyRecords) void this.checkpointNow();
     return r;
@@ -632,7 +672,7 @@ export class IssuerRecords {
         });
       };
       for (const [sid, c] of this.closed) add(sid, c.chain ?? (c.chain = this.chainFor(sid)));
-      if (this.session !== null) add(this.session.id, this.session.chain);
+      if (this.session !== null && !this.foreign(this.session.id, this.session.chain)) add(this.session.id, this.session.chain);
       return out;
     };
     return {
@@ -826,7 +866,9 @@ export class IssuerRecords {
         problems.push(`sessions.jsonl has an event ${JSON.stringify((s as { event?: unknown }).event)}`);
       }
     }
-    const kid = this.kid;
+    // session -> the kid its chain is signed under (this handle's, unless the
+    // observer key changed: key-history.ts)
+    const sessionKids = new Map<string, string>();
     for (const [i, sid] of order.entries()) {
       let entries: SignedRecord[];
       try {
@@ -836,8 +878,15 @@ export class IssuerRecords {
         continue;
       }
       if (entries.length > 0) {
+        const sk = this.sessionKey(entries[0]!.kid ?? null);
+        if (sk === null) {
+          problems.push(`session ${sid} is signed by key ${String(entries[0]!.kid)}, which this store does not list`);
+          heads.set(sid, []);
+          continue;
+        }
+        sessionKids.set(sid, sk.kid);
         const whole: ProofSegment = { session_id: sid, start_count: 1, end_count: entries.length, records: [], entries, receipts: [] };
-        const { problems: cp, windows } = checkChainSegments([whole], this.publicKey, kid, this.issuer);
+        const { problems: cp, windows } = checkChainSegments([whole], sk.publicKey, sk.kid, this.issuer);
         problems.push(...cp);
         heads.set(sid, windows.get(whole) ?? []);
       } else {
@@ -901,6 +950,7 @@ export class IssuerRecords {
       const sid = String(rc["session_id"]);
       const count = Number(rc["count"]);
       const where = `receipts.jsonl ${r.witness} session ${sid} count ${String(rc["count"])}`;
+      const kid = sessionKids.get(sid) ?? this.kid;
       if (rc["kid"] !== kid) {
         problems.push(`${where}: for key ${String(rc["kid"])}, not this history's ${kid}`);
         continue;

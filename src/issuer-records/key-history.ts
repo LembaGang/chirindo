@@ -43,15 +43,23 @@
 // The record types "keyset" and "keyset-unchanged" (records.ts) are chirindo's
 // addition, not part of any draft.
 
-import { createHash } from "node:crypto";
-import { appendFileSync, existsSync } from "node:fs";
+import { createHash, createPublicKey, type KeyObject } from "node:crypto";
+import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   IDENTITY_FILENAME,
+  PRIVATE_KEY_FILENAME,
+  base64UrlDecode,
   base64UrlNoPad,
+  buildIdentityFile,
   jcsBytes,
+  loadFullIdentity,
+  loadIdentity,
   publicKeyBase64Url,
+  publicKeyFromPrivate,
   readChainFileOrEmpty,
+  rfc7638Thumbprint,
+  runInit,
   sha256Hex,
   strictJsonParse,
   type SignedRecord,
@@ -65,10 +73,18 @@ import {
   type SessionLine,
   type StoreLine,
 } from "./adapter.js";
-import { KEY_PROOF_VERSION, type KeyProofBundle } from "./key-proof.js";
+import { KEY_PROOF_VERSION, KEY_PROOF_VERSION_2, type KeyProofBundle, type KeyProofHandover } from "./key-proof.js";
 import type { ProofSegment } from "./proof.js";
 import type { IssuerProofBundle } from "./proof.js";
-import type { IssuerRecord, KeyHistoryRecord, KeysetRecord, KeysetUnchangedRecord } from "./records.js";
+import type {
+  IssuerRecord,
+  KeyCommitmentRecord,
+  KeyHandoverRecord,
+  KeyHistoryRecord,
+  KeysetRecord,
+  KeysetUnchangedRecord,
+  LinkRecord,
+} from "./records.js";
 
 export const DEFAULT_OBSERVER = "urn:chirindo:key-history";
 export const SNAPSHOT_TIMEOUT_MS = 15_000;
@@ -256,6 +272,84 @@ export async function snapshotKeySet(opts: {
 // The history
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Changing the observer key
+//
+// The observer key signs every chain entry. If it must change (rotation) or is
+// lost, a history that simply restarted under a new key would show a verifier
+// a break with nothing signed across it. Three records close that gap; all
+// are chirindo's addition, not part of any draft:
+//
+//   key-commitment {next_kid}: signed by the current key, the RFC 7638
+//     thumbprint (a SHA-256 digest) of the NEXT key, whose private key is kept
+//     offline, not in the scheduled job. The last one the key signed is in
+//     force, and each new session's link record restates it (next_kid), so
+//     the commitment in force at any head lies inside that head's session.
+//   key-handover {next_kid}: a planned hand-over. The last record the current
+//     key signs; it names the key that takes over.
+//   the new key's first session: a link record naming the old key's last
+//     head (the same link that opens every session), then a key-commitment to
+//     the FOLLOWING key, signed by the new key.
+//
+// A recovery (the current key lost) has no key-handover: the committed key
+// takes over on the strength of the commitment alone. key-proof.ts accepts it
+// only when the old key's last head links to the new session, the commitment
+// in force there names the new key, and a witness receipt covering that
+// commitment was received before any receipt of the new key's session.
+//
+// observer-keys.jsonl, written at each take-over, lists every key the history
+// has used ({kid, x, took_over}), so old sessions stay checkable and provable.
+// A history whose key never changed has no such file and behaves as before.
+// ---------------------------------------------------------------------------
+
+export const OBSERVER_KEYS_FILENAME = "observer-keys.jsonl";
+
+export type HandoverKind = "planned" | "recovery";
+
+export interface ObserverKeyLine {
+  kid: string;
+  x: string; // the Ed25519 public key, base64url
+  // How this key came in; null for the history's first key.
+  took_over: { kind: HandoverKind; from_kid: string; from_session_id: string } | null;
+}
+
+// Set by takeOverKeyHistory() for the one constructor call it makes: the old
+// key, so the new handle can check and prove the old key's sessions.
+let pendingTakeover: { oldKid: string; oldX: string } | null = null;
+
+function ed25519FromX(x: unknown): KeyObject | null {
+  if (typeof x !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(x)) return null;
+  const raw = base64UrlDecode(x);
+  if (raw.length !== 32 || base64UrlNoPad(raw) !== x) return null;
+  try {
+    return createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
+  } catch {
+    return null;
+  }
+}
+
+function checkKid(kid: unknown, what: string): string {
+  if (typeof kid !== "string" || !THUMBPRINT_RE.test(kid)) throw new KeyHistoryError("bad-option", `${what} must be an RFC 7638 thumbprint (43 base64url characters)`);
+  return kid;
+}
+
+// Makes a new observer key pair in `dir` (identity.json and private-key.pem,
+// as `chirindo init` writes them) and returns its kid. Refuses a directory
+// that already holds either file. Meant for the NEXT key: run it on the
+// machine that will keep the key offline, never in the scheduled job.
+export function generateObserverKey(dir: string): string {
+  const r = runInit({ dir });
+  if (r.kind !== "created") throw new KeyHistoryError("bad-option", `${dir} already holds an identity; a next key needs a directory of its own`);
+  return r.identity.kid;
+}
+
+// The kid in an identity.json (public only), checked against its key.
+export function observerKidOf(identityPath: string): string {
+  const id = loadIdentity(identityPath);
+  if (rfc7638Thumbprint(id.publicKey) !== id.kid) throw new KeyHistoryError("bad-option", `${identityPath}: kid is not the RFC 7638 thumbprint of its key`);
+  return id.kid;
+}
+
 export interface KeyHistoryOptions extends Omit<IssuerRecordsOptions, "issuer"> {
   // The iss of every chain entry: who observed. Default urn:chirindo:key-history.
   observer?: string;
@@ -290,6 +384,11 @@ export class KeyHistory extends IssuerRecords {
   private readonly keysetsPath: string;
   private readonly keysets = new Map<string, PublicJwk[]>();
   private readonly byUrl = new Map<string, UrlState>();
+  // Every earlier observer key, by kid (observer-keys.jsonl).
+  private readonly observerKeys = new Map<string, { line: ObserverKeyLine; publicKey: KeyObject }>();
+  // This key's commitment in force, and the key it handed over to.
+  private nextKid: string | null = null;
+  private handedOverTo: string | null = null;
 
   constructor(opts: KeyHistoryOptions) {
     if (opts.requireIdentity === true && !existsSync(join(opts.dir, IDENTITY_FILENAME))) {
@@ -308,6 +407,107 @@ export class KeyHistory extends IssuerRecords {
       if (!this.keysets.has(r.setHash)) throw new KeyHistoryError("store-inconsistent", `keysets.jsonl has no set ${r.setHash}`);
       this.byUrl.set(r.url, { setHash: r.setHash, fetchedAt: r.fetchedAt, day: r.fetchedAt.slice(0, 10) });
     }
+
+    // Earlier observer keys, and this key's own state.
+    for (const l of readJsonl<ObserverKeyLine>(join(opts.dir, OBSERVER_KEYS_FILENAME))) {
+      const pub = ed25519FromX(l.x);
+      if (pub === null || rfc7638Thumbprint(pub) !== l.kid) throw new KeyHistoryError("store-inconsistent", `${OBSERVER_KEYS_FILENAME}: key ${String(l.kid)} is not an Ed25519 key with that thumbprint`);
+      this.observerKeys.set(l.kid, { line: l, publicKey: pub });
+    }
+    const pending = pendingTakeover;
+    if (pending !== null && !this.observerKeys.has(pending.oldKid)) {
+      this.observerKeys.set(pending.oldKid, { line: { kid: pending.oldKid, x: pending.oldX, took_over: null }, publicKey: ed25519FromX(pending.oldX)! });
+    }
+    const opened = readJsonl<SessionLine>(this.paths.sessions)
+      .filter((s) => s.event === "open")
+      .map((s) => s.session_id);
+    let newestKid: string | null = null;
+    for (let i = opened.length - 1; i >= 0 && newestKid === null; i--) newestKid = this.sessionKid(opened[i]!);
+    if (newestKid !== null && newestKid !== this.kid && pending === null) {
+      throw new KeyHistoryError(
+        "bad-option",
+        `the history's newest session is signed by key ${newestKid}, not this handle's key ${this.kid}; a new key starts only through takeOverKeyHistory()`,
+      );
+    }
+    if (pending === null) {
+      // This key's sessions: those after the session it took over from (all,
+      // for the history's first key).
+      const from = this.observerKeys.get(this.kid)?.line.took_over?.from_session_id;
+      const own = new Set(opened.slice(from === undefined ? 0 : opened.indexOf(from) + 1));
+      for (const l of readJsonl<StoreLine>(this.paths.records)) {
+        if (!own.has(l.session_id)) continue;
+        const r = l.record as { type: string; next_kid?: unknown };
+        if (r.type === "key-commitment" && typeof r.next_kid === "string") this.nextKid = r.next_kid;
+        else if (r.type === "link" && typeof r.next_kid === "string") this.nextKid = r.next_kid;
+        else if (r.type === "key-handover" && typeof r.next_kid === "string") this.handedOverTo = r.next_kid;
+      }
+    }
+  }
+
+  // The kid this key has committed to as its next key, or null.
+  get nextKeyCommitment(): string | null {
+    return this.nextKid;
+  }
+
+  // The kid this key handed over to, or null.
+  get handedOver(): string | null {
+    return this.handedOverTo;
+  }
+
+  protected override linkExtras(): Record<string, string> {
+    return this.nextKid === null ? {} : { next_kid: this.nextKid };
+  }
+
+  protected override sessionKey(kid: string | null): { kid: string; publicKey: KeyObject } | null {
+    if (kid === null || kid === this.kid) return { kid: this.kid, publicKey: this.publicKey };
+    const k = this.observerKeys.get(kid);
+    return k === undefined ? null : { kid, publicKey: k.publicKey };
+  }
+
+  private refuseAfterHandover(): void {
+    if (this.handedOverTo !== null) {
+      throw new KeyHistoryError("bad-option", `key ${this.kid} handed over to key ${this.handedOverTo}: it writes nothing more; that key takes over next`);
+    }
+  }
+
+  // Appends a key-commitment record, signed by this key, naming the key that
+  // may take over from it: the RFC 7638 thumbprint of a key whose private key
+  // is kept offline (generateObserverKey). Replaces any earlier commitment.
+  // Sends nothing: the next checkpoint covers it.
+  commitNextKey(nextKid: string): AppendResult {
+    this.refuseAfterHandover();
+    checkKid(nextKid, "the next key");
+    if (nextKid === this.kid) throw new KeyHistoryError("bad-option", "the next key must be another key than the current one");
+    const record: KeyCommitmentRecord = { type: "key-commitment", next_kid: nextKid };
+    const r = this.appendStored(strictJsonParse(jcsBytes(record).toString("utf8")) as KeyCommitmentRecord);
+    this.nextKid = nextKid;
+    return r;
+  }
+
+  // A planned hand-over: appends a key-handover record, signed by this key,
+  // naming the key that takes over. It is the last record this key writes.
+  // The new key must be the committed one; with no commitment yet, one is
+  // written first. Sends nothing: the next checkpoint (by this key) covers it,
+  // and takeOverKeyHistory() refuses until a witness receipt does.
+  handOver(nextKid: string): AppendResult {
+    this.refuseAfterHandover();
+    checkKid(nextKid, "the next key");
+    if (this.nextKid === null) this.commitNextKey(nextKid);
+    else if (this.nextKid !== nextKid) {
+      throw new KeyHistoryError("bad-option", `the committed next key is ${this.nextKid}, not ${nextKid}; commit ${nextKid} first if it is the key meant to take over`);
+    }
+    const record: KeyHandoverRecord = { type: "key-handover", next_kid: nextKid };
+    const r = this.appendStored(strictJsonParse(jcsBytes(record).toString("utf8")) as KeyHandoverRecord);
+    this.handedOverTo = nextKid;
+    return r;
+  }
+
+  // The public key (base64url x) of a kid this history has used.
+  private keyX(kid: string): string {
+    if (kid === this.kid) return publicKeyBase64Url(this.publicKey);
+    const k = this.observerKeys.get(kid);
+    if (k === undefined) throw new KeyHistoryError("store-inconsistent", `${OBSERVER_KEYS_FILENAME} does not list key ${kid}`);
+    return k.line.x;
   }
 
   // A key-set history holds observations only.
@@ -327,6 +527,7 @@ export class KeyHistory extends IssuerRecords {
     if (!isObj(snap) || typeof snap.url !== "string") throw new KeyHistoryError("bad-option", "observe() takes a snapshot from snapshotKeySet()");
     checkJwksUrl(snap.url);
     if (snap.httpStatus !== 200) throw new KeyHistoryError("http-status", `the snapshot of ${snap.url} has status ${snap.httpStatus}`, snap.httpStatus);
+    this.refuseAfterHandover();
     if (typeof snap.fetchedAt !== "string" || Number.isNaN(Date.parse(snap.fetchedAt)) || new Date(snap.fetchedAt).toISOString() !== snap.fetchedAt) {
       throw new KeyHistoryError("bad-option", "fetchedAt must be an ISO instant as toISOString() writes it");
     }
@@ -394,24 +595,43 @@ export class KeyHistory extends IssuerRecords {
     const from = order.indexOf(before.session_id);
     const to = order.indexOf(after?.session_id ?? before.session_id);
     if (from === -1 || to === -1 || to < from) throw new KeyHistoryError("store-inconsistent", "sessions.jsonl does not list the observations' sessions in order");
+    // The key of each session in the range. Where it changes, the old key's
+    // last session also shows its evidence for the change: the key-handover
+    // record (planned), or the commitment in force (recovery). The first
+    // segment starts early enough to hold it.
+    const kids: string[] = [];
+    for (let i = from; i <= to; i++) kids.push(this.sessionKid(order[i]!) ?? this.kid);
+    const evidence = new Map<string, number>();
+    let firstStart = before.count;
+    const handovers: KeyProofHandover[] = [];
+    for (let i = from + 1; i <= to; i++) {
+      const kid = kids[i - from]!;
+      if (kid === kids[i - from - 1]) continue;
+      const c = handoverEvidence(lines, order[i - 1]!);
+      evidence.set(order[i - 1]!, c);
+      if (i - 1 === from) firstStart = Math.min(firstStart, c);
+      handovers.push({ segment: i - from, kid, observer_key: { kty: "OKP", crv: "Ed25519", x: this.keyX(kid) } });
+    }
     const receipts = readJsonl<ReceiptLine>(this.paths.receipts);
     const segments: ProofSegment[] = [];
     for (let i = from; i <= to; i++) {
       const sid = order[i]!;
+      const sessionKid = kids[i - from]!;
       const entriesAll = readChainFileOrEmpty(this.chainPath(sid)).records;
-      const start = i === from ? before.count : 1;
+      const start = i === from ? firstStart : 1;
       const shown = lines.filter(
         (l) =>
           l.session_id === sid &&
           ((l.session_id === before.session_id && l.count === before.count) ||
             (after !== undefined && l.session_id === after.session_id && l.count === after.count) ||
-            (i !== from && l.count === 1)),
+            (i !== from && l.count === 1) ||
+            evidence.get(sid) === l.count),
       );
       if (i !== from && shown.every((l) => l.count !== 1 || l.record.type !== "link")) {
         throw new KeyHistoryError("store-inconsistent", `session ${sid} does not start with a link record`);
       }
       const last = Math.max(...shown.map((l) => l.count));
-      const sessionReceipts = receipts.filter((r) => r.receipt["session_id"] === sid && r.receipt["kid"] === this.kid);
+      const sessionReceipts = receipts.filter((r) => r.receipt["session_id"] === sid && r.receipt["kid"] === sessionKid);
       let end = entriesAll.length;
       if (i === to) {
         const firstCovering: number[] = [];
@@ -438,23 +658,162 @@ export class KeyHistory extends IssuerRecords {
     const aRec = after?.record as KeyHistoryRecord | undefined;
     const keysets: Record<string, PublicJwk[]> = { [bRec.setHash]: this.keysOf(bRec.setHash) };
     if (aRec !== undefined) keysets[aRec.setHash] = this.keysOf(aRec.setHash);
+    // A proof that spans no change of key is key-history-proof/1, exactly as
+    // before; one that does is /2, with the keys that take over.
     return {
-      v: KEY_PROOF_VERSION,
+      v: handovers.length === 0 ? KEY_PROOF_VERSION : KEY_PROOF_VERSION_2,
       url: q.url,
       thumbprint: q.thumbprint,
       at,
       observer: this.issuer,
-      kid: this.kid,
-      observer_key: { kty: "OKP", crv: "Ed25519", x: publicKeyBase64Url(this.publicKey) },
+      kid: kids[0]!,
+      observer_key: { kty: "OKP", crv: "Ed25519", x: this.keyX(kids[0]!) },
       made_at: this.clock().toISOString(),
       before: { session_id: before.session_id, count: before.count },
       after: after === undefined ? null : { session_id: after.session_id, count: after.count },
       keysets,
       segments,
+      ...(handovers.length === 0 ? {} : { handovers }),
     };
   }
 }
 
+// The count, in the old key's last session `sid`, of its evidence for the
+// key change after it: its last record when that is a key-handover, else the
+// commitment in force at its head (its last key-commitment record, or the
+// link record at count 1 when that restates one).
+function handoverEvidence(lines: StoreLine[], sid: string): number {
+  const mine = lines.filter((l) => l.session_id === sid).sort((a, b) => a.count - b.count);
+  const last = mine[mine.length - 1];
+  if (last?.record.type === "key-handover") return last.count;
+  for (let i = mine.length - 1; i >= 0; i--) {
+    const r = mine[i]!.record as { type: string; next_kid?: unknown };
+    if (r.type === "key-commitment" || (r.type === "link" && mine[i]!.count === 1 && typeof r.next_kid === "string")) return mine[i]!.count;
+  }
+  throw new KeyHistoryError("store-inconsistent", `session ${sid} ends a key's sessions with neither a hand-over nor a commitment`);
+}
+
 export function openKeyHistory(opts: KeyHistoryOptions): KeyHistory {
   return new KeyHistory(opts);
+}
+
+export interface TakeOverOptions extends Omit<KeyHistoryOptions, "keyDir" | "requireIdentity"> {
+  // The new key's directory: identity.json and private-key.pem (from
+  // generateObserverKey). The private key is read from here and never copied
+  // into dir; dir's identity.json becomes the new key's public identity.
+  keyDir: string;
+  // The key the new key commits to at once, as its own next key.
+  followingKid: string;
+  // Must be true when the old key did not hand over (its private key is
+  // lost), and must not be set when it did.
+  recovery?: boolean;
+}
+
+export interface TakeOverResult {
+  kind: HandoverKind;
+  from_kid: string;
+  kid: string;
+  // The old key's last session, which the new key's first session links to.
+  from_session_id: string;
+  // The new key's commitment to the following key (count 2 of its first
+  // session, after the link record).
+  commitment: AppendResult;
+}
+
+// The new observer key takes over the history in `dir`. Planned: the old
+// key's last record is a key-handover naming this key. Recovery (recovery:
+// true): the old key wrote no hand-over, and the commitment in force at its
+// last head names this key. Either way the old key's evidence (the hand-over
+// or the commitment) must be covered by a witness receipt in the store, so a
+// proof spanning the change can verify; and the store must pass checkStore().
+// Then: observer-keys.jsonl gains the new key, the new key opens a session
+// whose link record names the old key's last head, commits to followingKid,
+// and dir/identity.json becomes the new key's. Sends at most checkpointBudget
+// checkpoints (default 0: a history kept in git is pushed first, then the
+// job's witness phase sends the head, as for an observation).
+export async function takeOverKeyHistory(opts: TakeOverOptions): Promise<TakeOverResult> {
+  const { keyDir, followingKid, recovery, ...rest } = opts;
+  const id = loadFullIdentity(join(keyDir, IDENTITY_FILENAME), join(keyDir, PRIVATE_KEY_FILENAME));
+  const newPub = publicKeyFromPrivate(id.privateKey);
+  const kid = rfc7638Thumbprint(newPub);
+  if (id.kid !== kid) throw new KeyHistoryError("bad-option", `${keyDir}: the identity's kid is not the thumbprint of its private key`);
+  checkKid(followingKid, "followingKid");
+  if (followingKid === kid) throw new KeyHistoryError("bad-option", "followingKid must be another key than the one taking over");
+
+  const dir = opts.dir;
+  const sessions = readJsonl<SessionLine>(join(dir, "sessions.jsonl"))
+    .filter((s) => s.event === "open")
+    .map((s) => s.session_id);
+  const chainKid = (sid: string) => readChainFileOrEmpty(join(dir, "chains", `${sid}.jsonl`)).records[0]?.kid ?? null;
+  let last: string | undefined;
+  for (let i = sessions.length - 1; i >= 0 && last === undefined; i--) if (chainKid(sessions[i]!) !== null) last = sessions[i]!;
+  if (last === undefined) throw new KeyHistoryError("bad-option", `${dir} holds no history to take over`);
+  const fromKid = chainKid(last)!;
+  if (fromKid === kid) throw new KeyHistoryError("bad-option", `key ${kid} already signs the history's newest session`);
+
+  const lines = readJsonl<StoreLine>(join(dir, "records.jsonl"));
+  const evCount = handoverEvidence(lines, last);
+  const ev = lines.find((l) => l.session_id === last && l.count === evCount)!.record as { type: string; next_kid?: unknown };
+  const kind: HandoverKind = ev.type === "key-handover" ? "planned" : "recovery";
+  if (ev.next_kid !== kid) {
+    throw new KeyHistoryError(
+      "bad-option",
+      kind === "planned"
+        ? `key ${fromKid} handed over to key ${String(ev.next_kid)}, not ${kid}`
+        : `the commitment in force for key ${fromKid} names key ${String(ev.next_kid)}, not ${kid}: only the committed key can take over`,
+    );
+  }
+  if (kind === "recovery" && recovery !== true) {
+    throw new KeyHistoryError("bad-option", `key ${fromKid} did not hand over: a take-over without it is a recovery, and needs recovery: true, or --recovery (only when its private key is lost)`);
+  }
+  if (kind === "planned" && recovery === true) {
+    throw new KeyHistoryError("bad-option", `key ${fromKid} handed over to this key: this is a planned take-over, not a recovery`);
+  }
+  const covered = readJsonl<ReceiptLine>(join(dir, "receipts.jsonl")).some(
+    (r) => r.receipt["kid"] === fromKid && r.receipt["session_id"] === last && Number(r.receipt["count"]) >= evCount,
+  );
+  if (!covered) {
+    throw new KeyHistoryError(
+      "bad-option",
+      `no witness receipt in the store covers key ${fromKid}'s ${kind === "planned" ? "hand-over" : "commitment"} (session ${last} count ${evCount}); ` +
+        (kind === "planned" ? "run the witness phase with the old key first" : "a commitment never witnessed cannot authorize a recovery"),
+    );
+  }
+
+  // The old key's public key: already listed, or the identity in dir.
+  const keysPath = join(dir, OBSERVER_KEYS_FILENAME);
+  const listed = readJsonl<ObserverKeyLine>(keysPath);
+  let fromX = listed.find((l) => l.kid === fromKid)?.x;
+  if (fromX === undefined) {
+    const old = loadIdentity(join(dir, IDENTITY_FILENAME));
+    if (old.kid !== fromKid || rfc7638Thumbprint(old.publicKey) !== fromKid) {
+      throw new KeyHistoryError("bad-option", `${join(dir, IDENTITY_FILENAME)} is not key ${fromKid}'s identity, and ${OBSERVER_KEYS_FILENAME} does not list it`);
+    }
+    fromX = publicKeyBase64Url(old.publicKey);
+  }
+
+  pendingTakeover = { oldKid: fromKid, oldX: fromX };
+  let h: KeyHistory;
+  try {
+    h = new KeyHistory({ ...rest, keyDir, checkpointBudget: rest.checkpointBudget ?? 0 });
+  } finally {
+    pendingTakeover = null;
+  }
+  try {
+    const store = h.checkStore();
+    if (!store.ok) throw new KeyHistoryError("store-inconsistent", `refusing to take over ${dir}: ${store.problems.slice(0, 5).join("; ")}`);
+    if (listed.length === 0) appendFileSync(keysPath, JSON.stringify({ kid: fromKid, x: fromX, took_over: null } satisfies ObserverKeyLine) + "\n", "utf8");
+    if (!listed.some((l) => l.kid === kid)) {
+      const line: ObserverKeyLine = { kid, x: publicKeyBase64Url(newPub), took_over: { kind, from_kid: fromKid, from_session_id: last } };
+      appendFileSync(keysPath, JSON.stringify(line) + "\n", "utf8");
+    }
+    // The first append under the new key opens a new session (adapter.ts:
+    // a session signed by another key is never appended to), whose link
+    // record names the old key's last head.
+    const commitment = h.commitNextKey(followingKid);
+    writeFileSync(join(dir, IDENTITY_FILENAME), JSON.stringify(buildIdentityFile(newPub), null, 2) + "\n", "utf8");
+    return { kind, from_kid: fromKid, kid, from_session_id: last, commitment };
+  } finally {
+    await h.close();
+  }
 }

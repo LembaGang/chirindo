@@ -12,6 +12,23 @@
 // anything about the set between two observations. The observer's fetchedAt is
 // its own clock; a witness's received_at only bounds it from above.
 //
+// A proof that spans a change of observer key (key-history-proof/2) also
+// carries the keys that took over, and the "handover" check (only in such a
+// proof) says which kind each change was and why it is accepted:
+//   planned: the old key's last record, signed by it, is a key-handover
+//     naming the new key, and the new key's first session links to it;
+//   recovery: the old key wrote no hand-over; the commitment in force at its
+//     last head (its last key-commitment record, or the next_kid its session's
+//     link record restates) names the new key, and a pinned witness received a
+//     head covering that commitment before any head of the new key's session.
+// A take-over by a key no commitment names, a hand-over record the old key
+// did not sign, and a commitment no pinned witness received before the
+// take-over are each FAIL: in each case the proof shows no authority for the
+// new key, which is not a check that could not run. Only with no usable
+// witness key does a recovery read NOT-VERIFIED (nothing can be checked).
+// --expect-thumbprint pins the key the proof starts under; trust reaches the
+// later keys only through the handover check.
+//
 // The record types are chirindo's addition, not part of any draft.
 
 import { createPublicKey, type KeyObject } from "node:crypto";
@@ -25,19 +42,30 @@ import {
   type ProofWitnessKey,
   type Verdict,
 } from "./proof.js";
-import { TOOL_NAME_PREFIX, commitmentOf, type KeyHistoryRecord, type LinkRecord } from "./records.js";
+import { TOOL_NAME_PREFIX, commitmentOf, type KeyChangeRecord, type KeyHistoryRecord, type LinkRecord } from "./records.js";
+import { checkReceiptsWindow } from "../witness.js";
 // key-history.ts imports KEY_PROOF_VERSION from here and this module imports
 // its functions: the cycle is safe because neither uses the other at load.
 import { KeyHistoryError, jwkThumbprint, publicKeySet, urlTagOf, type PublicJwk } from "./key-history.js";
 
 export const KEY_PROOF_VERSION = "key-history-proof/1" as const;
+// A proof that spans a change of observer key: /1 plus `handovers`.
+export const KEY_PROOF_VERSION_2 = "key-history-proof/2" as const;
 export const KEY_RESULT_VERSION = "key-history-check-result/1" as const;
 
 export const KEY_PROOF_SCOPE =
   "This proves what the URL served when it was observed, not that the issuer controlled the key, and nothing about the set between two observations.";
 
+// From segment index `segment` on (until the next hand-over), the segments are
+// signed by this key.
+export interface KeyProofHandover {
+  segment: number;
+  kid: string;
+  observer_key: { kty: "OKP"; crv: "Ed25519"; x: string };
+}
+
 export interface KeyProofBundle {
-  v: typeof KEY_PROOF_VERSION;
+  v: typeof KEY_PROOF_VERSION | typeof KEY_PROOF_VERSION_2;
   url: string;
   thumbprint: string;
   at: string;
@@ -49,6 +77,7 @@ export interface KeyProofBundle {
   after: { session_id: string; count: number } | null;
   keysets: Record<string, PublicJwk[]>;
   segments: ProofSegment[];
+  handovers?: KeyProofHandover[]; // key-history-proof/2 only
 }
 
 export interface VerifyKeyProofOptions {
@@ -63,6 +92,7 @@ export type KeyCheckId =
   | "records"
   | "chain"
   | "continuity"
+  | "handover"
   | "observations"
   | "observer-key"
   | "coverage"
@@ -109,9 +139,13 @@ function isInstant(v: unknown): v is string {
   return typeof v === "string" && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString() === v;
 }
 
+function isEdJwk(key: unknown): boolean {
+  return isObj(key) && key["kty"] === "OKP" && key["crv"] === "Ed25519" && typeof key["x"] === "string" && /^[A-Za-z0-9_-]{43}$/.test(key["x"]);
+}
+
 function shapeProblem(b: unknown): string | null {
   if (!isObj(b)) return "the bundle is not a JSON object";
-  if (b["v"] !== KEY_PROOF_VERSION) return `v is not ${KEY_PROOF_VERSION}`;
+  if (b["v"] !== KEY_PROOF_VERSION && b["v"] !== KEY_PROOF_VERSION_2) return `v is not ${KEY_PROOF_VERSION}`;
   for (const k of ["url", "observer", "kid", "made_at"]) {
     if (typeof b[k] !== "string" || (b[k] as string).length === 0) return `${k} is not a non-empty string`;
   }
@@ -151,7 +185,30 @@ function shapeProblem(b: unknown): string | null {
       if (!isObj(e) || !isObj(e["event"]) || typeof e["sig"] !== "string") return `segment ${i}: an entry is not a signed record`;
     }
   }
+  if (b["v"] === KEY_PROOF_VERSION_2) {
+    const hs = b["handovers"];
+    if (!Array.isArray(hs) || hs.length === 0) return "handovers is not a non-empty list";
+    let prev = 0;
+    for (const [i, h] of hs.entries()) {
+      if (!isObj(h)) return `handover ${i} is not an object`;
+      const sg = h["segment"];
+      if (typeof sg !== "number" || !Number.isSafeInteger(sg) || sg <= prev || sg >= segs.length) return `handover ${i}: segment is not a later segment's index, in order`;
+      prev = sg;
+      if (typeof h["kid"] !== "string" || !TP_RE.test(h["kid"])) return `handover ${i}: kid is not an RFC 7638 thumbprint`;
+      if (!isEdJwk(h["observer_key"])) return `handover ${i}: observer_key is not an Ed25519 JWK`;
+    }
+  }
   return null;
+}
+
+function pubFromX(x: string): KeyObject | null {
+  const raw = base64UrlDecode(x);
+  if (raw.length !== 32 || base64UrlNoPad(raw) !== x) return null;
+  try {
+    return createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, raw]), format: "der", type: "spki" });
+  } catch {
+    return null;
+  }
 }
 
 export async function verifyKeyProof(bundleIn: unknown, opts: VerifyKeyProofOptions): Promise<KeyProofResult> {
@@ -200,6 +257,42 @@ export async function verifyKeyProof(bundleIn: unknown, opts: VerifyKeyProofOpti
   }
   const tp = rfc7638Thumbprint(observerPub);
 
+  // key-history-proof/2: the key of each segment. The first key, then each
+  // hand-over's key from its segment on.
+  const v2 = b.v === KEY_PROOF_VERSION_2;
+  const hos = v2 ? b.handovers! : [];
+  const keyProblems: string[] = [];
+  const hoKeys = hos.map((h, i) => {
+    const pub = pubFromX(h.observer_key.x);
+    if (pub === null) {
+      keyProblems.push(`handover ${i}: observer_key.x is not a canonical 32-byte Ed25519 key`);
+      return null;
+    }
+    const t = rfc7638Thumbprint(pub);
+    if (t !== h.kid) keyProblems.push(`handover ${i}: kid ${h.kid} is not the thumbprint ${t} of its observer_key`);
+    return { pub, tp: t };
+  });
+  const segKey: { pub: KeyObject; tp: string }[] = [];
+  let curKey = { pub: observerPub, tp };
+  b.segments.forEach((_, i) => {
+    const k = hos.findIndex((h) => h.segment === i);
+    if (k !== -1 && hoKeys[k] !== null) curKey = hoKeys[k]!;
+    segKey.push(curKey);
+  });
+  const toolOf = (e: { event: unknown }) => (e.event as { tool_name?: string }).tool_name;
+  // For each hand-over, the count in the segment before it of the old key's
+  // evidence: its last entry when that is a key-handover, else its last
+  // key-commitment entry, else the link record at count 1 (which restates the
+  // commitment in force). null when the segment shows none of these.
+  const evidenceAt = hos.map((h): number | null => {
+    const p = b.segments[h.segment - 1]!;
+    const last = p.entries[p.entries.length - 1];
+    if (last !== undefined && toolOf(last) === TOOL_NAME_PREFIX + "key-handover") return p.end_count;
+    for (let j = p.entries.length - 1; j >= 0; j--) if (toolOf(p.entries[j]!) === TOOL_NAME_PREFIX + "key-commitment") return p.start_count + j;
+    return p.start_count === 1 ? 1 : null;
+  });
+  const isEvidence = (si: number, count: number) => hos.some((h, k) => h.segment - 1 === si && evidenceAt[k] === count);
+
   // Positions in proof order: segment index, then count.
   const segIndex = new Map(b.segments.map((s, i) => [s.session_id, i]));
   const posOf = (p: { session_id: string; count: number }): number | undefined => {
@@ -210,7 +303,7 @@ export async function verifyKeyProof(bundleIn: unknown, opts: VerifyKeyProofOpti
 
   // ---- records -----------------------------------------------------------
   const recProblems: string[] = [];
-  const shown = new Map<string, KeyHistoryRecord | LinkRecord>(); // "sid#count" -> record
+  const shown = new Map<string, KeyHistoryRecord | LinkRecord | KeyChangeRecord>(); // "sid#count" -> record
   let recCount = 0;
   for (const [si, s] of b.segments.entries()) {
     const byCount = new Map(s.entries.map((e, i) => [s.start_count + i, e]));
@@ -236,11 +329,13 @@ export async function verifyKeyProof(bundleIn: unknown, opts: VerifyKeyProofOpti
         if (kr.url !== b.url) recProblems.push(`${where}: an observation of ${kr.url}, not ${b.url}`);
         if (ev.result_hash !== tag) recProblems.push(`${where}: the entry's URL tag is not this URL's`);
       } else if (r.record.type === "link") {
-        if (si === 0 || r.count !== 1) recProblems.push(`${where}: a link record that does not open a later segment`);
+        if ((si === 0 || r.count !== 1) && !isEvidence(si, r.count)) recProblems.push(`${where}: a link record that does not open a later segment`);
+      } else if ((r.record.type === "key-commitment" || r.record.type === "key-handover") && isEvidence(si, r.count)) {
+        // The old key's evidence for a hand-over: the handover check reads it.
       } else {
         recProblems.push(`${where}: a ${r.record.type} record has no place in a key proof`);
       }
-      shown.set(`${s.session_id}#${r.count}`, r.record as KeyHistoryRecord | LinkRecord);
+      shown.set(`${s.session_id}#${r.count}`, r.record as KeyHistoryRecord | LinkRecord | KeyChangeRecord);
     }
   }
   // Every entry tagged with this URL between the two observations (or after
@@ -271,13 +366,27 @@ export async function verifyKeyProof(bundleIn: unknown, opts: VerifyKeyProofOpti
   );
 
   // ---- chain -------------------------------------------------------------
-  const { problems: chainProblems, windows } = checkChainSegments(b.segments, observerPub, tp, b.observer);
+  let chainProblems: string[];
+  let windows: Map<ProofSegment, string[]>;
+  if (!v2) {
+    ({ problems: chainProblems, windows } = checkChainSegments(b.segments, observerPub, tp, b.observer));
+  } else {
+    // Each segment under its own key.
+    chainProblems = [...keyProblems];
+    windows = new Map();
+    b.segments.forEach((s, i) => {
+      const r = checkChainSegments([s], segKey[i]!.pub, segKey[i]!.tp, b.observer);
+      chainProblems.push(...r.problems);
+      windows.set(s, r.windows.get(s) ?? []);
+    });
+  }
   if (b.kid !== tp) chainProblems.unshift(`kid ${b.kid} is not the thumbprint ${tp} of observer_key`);
   add(
     "chain",
     chainProblems.length === 0 ? "pass" : "fail",
     chainProblems.length === 0
-      ? `${b.segments.map((s) => `session ${s.session_id} counts ${s.start_count}..${s.end_count}`).join("; ")}: linked and signed under key ${tp}`
+      ? `${b.segments.map((s) => `session ${s.session_id} counts ${s.start_count}..${s.end_count}`).join("; ")}: linked and signed under key ${tp}` +
+          hos.map((h) => `, then from session ${b.segments[h.segment]!.session_id} under key ${h.kid}`).join("")
       : chainProblems.join("; "),
   );
 
@@ -286,7 +395,9 @@ export async function verifyKeyProof(bundleIn: unknown, opts: VerifyKeyProofOpti
   // previous segment's last entry, so no session between them is left out and
   // no entry at the end of a session is cut off.
   const contProblems: string[] = [];
-  if (b.segments[0]!.session_id !== b.before.session_id || b.segments[0]!.start_count !== b.before.count) {
+  // A /2 proof's first segment may start earlier, at the old key's
+  // evidence for a hand-over right after it.
+  if (b.segments[0]!.session_id !== b.before.session_id || (v2 ? b.segments[0]!.start_count > b.before.count : b.segments[0]!.start_count !== b.before.count)) {
     contProblems.push("the first segment does not start at the before record");
   }
   const lastSeg = b.segments[b.segments.length - 1]!;
@@ -312,6 +423,93 @@ export async function verifyKeyProof(bundleIn: unknown, opts: VerifyKeyProofOpti
         : `${b.segments.length} sessions, each later one linked to the last entry of the one before`
       : contProblems.join("; "),
   );
+
+  // ---- handover (key-history-proof/2 only) --------------------------------
+  const wk = parseProofWitnessKeys(opts.witnessKeys);
+  if (v2) {
+    const fails: string[] = [];
+    const unverified: string[] = [];
+    const passes: string[] = [];
+    // The earliest received_at of a pinned witness's receipt in segment `s`
+    // (signed under key `kidTp`) at a count >= minCount, among receipts that
+    // verify and match the chain. null when there is none.
+    const earliest = (s: ProofSegment, kidTp: string, minCount: number): string | null => {
+      if (!wk.ok) return null;
+      let best: string | null = null;
+      for (const w of wk.keys) {
+        const mine = s.receipts.filter((r) => r["witness"] === w.name);
+        if (mine.length === 0) continue;
+        const c = checkReceiptsWindow(mine, { kid: kidTp, sessionId: s.session_id, startCount: s.start_count, entryHashes: windows.get(s) ?? [] }, w.pub, w.name);
+        if (c.kind !== "pass") continue;
+        for (const r of mine) {
+          const n = Number(r["count"]);
+          const at = r["received_at"];
+          if (n >= minCount && c.matched.includes(n) && isInstant(at) && (best === null || Date.parse(at) < Date.parse(best))) best = at;
+        }
+      }
+      return best;
+    };
+    hos.forEach((h, k) => {
+      const p = b.segments[h.segment - 1]!;
+      const s = b.segments[h.segment]!;
+      const oldTp = segKey[h.segment - 1]!.tp;
+      const newTp = segKey[h.segment]!.tp;
+      const at = `session ${s.session_id}`;
+      if (oldTp === newTp) {
+        fails.push(`${at}: the hand-over names key ${newTp}, which already signs the session before it`);
+        return;
+      }
+      const c = evidenceAt[k]!;
+      const handoverEntries = p.entries.map((e, j) => [p.start_count + j, toolOf(e)] as const).filter(([, t]) => t === TOOL_NAME_PREFIX + "key-handover");
+      if (handoverEntries.some(([n]) => n !== p.end_count)) {
+        fails.push(`${at}: key ${oldTp} wrote after its hand-over record`);
+        return;
+      }
+      if (c === null) {
+        fails.push(`${at}: the proof shows no hand-over or commitment by key ${oldTp} in session ${p.session_id}, so nothing authorizes key ${newTp}`);
+        return;
+      }
+      const rec = shown.get(`${p.session_id}#${c}`) as { type?: string; next_kid?: unknown } | undefined;
+      if (rec === undefined) {
+        fails.push(`${at}: the bundle does not carry key ${oldTp}'s record at session ${p.session_id} count ${c}`);
+        return;
+      }
+      if (rec.type === "key-handover") {
+        if (rec.next_kid !== newTp) fails.push(`${at}: key ${oldTp} handed over to key ${String(rec.next_kid)}, not to key ${newTp}`);
+        else passes.push(`planned hand-over: key ${oldTp} signed a hand-over to key ${newTp} as its last record (session ${p.session_id} count ${c}), and ${at} links to it`);
+        return;
+      }
+      // Recovery: the commitment in force at the old key's last head.
+      if (rec.next_kid !== newTp) {
+        fails.push(
+          `${at}: a take-over by key ${newTp}, which was not committed: the commitment in force at key ${oldTp}'s last head (session ${p.session_id} count ${c}) names ${typeof rec.next_kid === "string" ? `key ${rec.next_kid}` : "no key"}`,
+        );
+        return;
+      }
+      if (!wk.ok || wk.keys.length === 0) {
+        unverified.push(`${at}: recovery take-over by the committed key ${newTp}, but with no usable witness key nothing shows the commitment was witnessed before it`);
+        return;
+      }
+      const tc = earliest(p, oldTp, c);
+      const tt = earliest(s, newTp, 1);
+      if (tc === null) {
+        fails.push(`${at}: no pinned witness receipt in the proof covers key ${oldTp}'s commitment (session ${p.session_id} count ${c}): a commitment never witnessed cannot authorize a take-over`);
+      } else if (tt === null) {
+        unverified.push(`${at}: the commitment was witnessed at ${tc}, but no pinned witness receipt in the proof covers the new key's session, so the order cannot be checked`);
+      } else if (Date.parse(tc) >= Date.parse(tt)) {
+        fails.push(`${at}: key ${oldTp}'s commitment was first witnessed at ${tc}, not before the new key's session (${tt})`);
+      } else {
+        passes.push(
+          `recovery take-over: key ${oldTp} wrote no hand-over; the commitment in force at its last head (session ${p.session_id} count ${c}) names key ${newTp}, a witness received it at ${tc}, before the new key's first witnessed head (${tt}), and ${at} links to that head`,
+        );
+      }
+    });
+    add(
+      "handover",
+      fails.length > 0 ? "fail" : unverified.length > 0 ? "not-verified" : "pass",
+      [...fails, ...unverified, ...passes].join("; "),
+    );
+  }
 
   // ---- observations ------------------------------------------------------
   const obsProblems: string[] = [];
@@ -376,14 +574,13 @@ export async function verifyKeyProof(bundleIn: unknown, opts: VerifyKeyProofOpti
   }
 
   // ---- witnesses ---------------------------------------------------------
-  const wk = parseProofWitnessKeys(opts.witnessKeys);
   if (!wk.ok) {
     add("coverage", "not-verified", wk.detail);
     add("receipt-consistency", "skipped", "a witness key is unusable");
     add("receipt-completeness", "skipped", "a witness key is unusable");
     return done(b, tp);
   }
-  const w = await checkWitnessing(b.segments, windows, wk.keys, tp, require, online);
+  const w = await checkWitnessing(b.segments, windows, wk.keys, v2 ? (s) => segKey[b.segments.indexOf(s)]!.tp : tp, require, online);
   // checkWitnessing adds only coverage and receipt-* checks, all KeyCheckIds.
   checks.push(...(w.checks as KeyCheck[]));
 

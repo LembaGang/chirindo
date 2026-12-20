@@ -451,7 +451,9 @@ export async function checkWitnessing(
   segments: ProofSegment[],
   windows: Map<ProofSegment, string[]>,
   wks: ParsedWitnessKey[],
-  tp: string,
+  // The key every segment is signed under, or (a key-history proof spanning a
+  // change of observer key) the key of each segment.
+  tpOf: string | ((s: ProofSegment) => string),
   require: number,
   online: boolean,
   // Version 2 proofs (several windows per session) name each window by its
@@ -459,6 +461,7 @@ export async function checkWitnessing(
   windowed = false,
 ): Promise<{ checks: ProofCheck[]; unwitnessed: string[] }> {
   const seg = (s: ProofSegment) => (windowed ? `session ${s.session_id} counts ${s.start_count}..${s.end_count}` : `session ${s.session_id}`);
+  const keyOf = (s: ProofSegment) => (typeof tpOf === "string" ? tpOf : tpOf(s));
   const checks: ProofCheck[] = [];
   const add = (id: CheckId, state: CheckState, detail: string) => checks.push({ id, state, detail });
   const consProblems: string[] = [];
@@ -477,7 +480,7 @@ export async function checkWitnessing(
     for (const w of wks) {
       const mine = s.receipts.filter((r) => r["witness"] === w.name);
       if (mine.length === 0) continue;
-      const c = checkReceiptsWindow(mine, { kid: tp, sessionId: s.session_id, startCount: s.start_count, entryHashes: hashes }, w.pub, w.name);
+      const c = checkReceiptsWindow(mine, { kid: keyOf(s), sessionId: s.session_id, startCount: s.start_count, entryHashes: hashes }, w.pub, w.name);
       if (c.kind === "tampered") {
         consProblems.push(`${seg(s)}, ${w.name}: ${c.line}`);
         continue;
@@ -549,7 +552,7 @@ export async function checkWitnessing(
       for (const s of segments) {
         let got = read.get(s.session_id);
         if (got === undefined) {
-          got = await collectReceiptsFromWitness(w.baseUrl, tp, s.session_id);
+          got = await collectReceiptsFromWitness(w.baseUrl, keyOf(s), s.session_id);
           read.set(s.session_id, got);
         }
         if (!got.ok) {
@@ -558,7 +561,7 @@ export async function checkWitnessing(
           continue;
         }
         const hashes = windows.get(s) ?? [];
-        const c = checkReceiptsWindow(got.receipts, { kid: tp, sessionId: s.session_id, startCount: s.start_count, entryHashes: hashes }, w.pub, w.name);
+        const c = checkReceiptsWindow(got.receipts, { kid: keyOf(s), sessionId: s.session_id, startCount: s.start_count, entryHashes: hashes }, w.pub, w.name);
         if (c.kind === "tampered") {
           forks.push(
             c.reason === "mismatch"

@@ -60,27 +60,58 @@ export type {
 // Key-set history: a witnessed record of the keys a JWKS URL served over time
 // (key-history.ts, key-proof.ts). Its record types are chirindo's addition,
 // not part of any draft.
-export { KEY_HISTORY_RECORD_TYPES } from "./records.js";
-export type { KeyHistoryRecord, KeysetRecord, KeysetUnchangedRecord } from "./records.js";
+export { KEY_CHANGE_RECORD_TYPES, KEY_HISTORY_RECORD_TYPES } from "./records.js";
+export type {
+  KeyChangeRecord,
+  KeyCommitmentRecord,
+  KeyHandoverRecord,
+  KeyHistoryRecord,
+  KeysetRecord,
+  KeysetUnchangedRecord,
+} from "./records.js";
 export {
   DEFAULT_OBSERVER,
   KeyHistory,
   KeyHistoryError,
+  OBSERVER_KEYS_FILENAME,
   PRIVATE_MEMBERS,
   PUBLIC_MEMBERS,
+  generateObserverKey,
   jwkThumbprint,
+  observerKidOf,
   openKeyHistory,
   publicKeySet,
   setHashOf,
   snapshotKeySet,
+  takeOverKeyHistory,
   urlTagOf,
 } from "./key-history.js";
-export type { FetchLike, KeyHistoryErrorCode, KeyHistoryOptions, KeySetSnapshot, ObserveResult, PublicJwk } from "./key-history.js";
+export type {
+  FetchLike,
+  HandoverKind,
+  KeyHistoryErrorCode,
+  KeyHistoryOptions,
+  KeySetSnapshot,
+  ObserveResult,
+  ObserverKeyLine,
+  PublicJwk,
+  TakeOverOptions,
+  TakeOverResult,
+} from "./key-history.js";
 export {
   KEY_PROOF_SCOPE,
   KEY_PROOF_VERSION,
+  KEY_PROOF_VERSION_2,
   KEY_RESULT_VERSION,
   formatKeyProofResult,
   verifyKeyProof,
 } from "./key-proof.js";
-export type { KeyCheck, KeyCheckId, KeyObservation, KeyProofBundle, KeyProofResult, VerifyKeyProofOptions } from "./key-proof.js";
+export type {
+  KeyCheck,
+  KeyCheckId,
+  KeyObservation,
+  KeyProofBundle,
+  KeyProofHandover,
+  KeyProofResult,
+  VerifyKeyProofOptions,
+} from "./key-proof.js";
