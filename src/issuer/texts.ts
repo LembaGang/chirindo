@@ -25,6 +25,18 @@ export const ISSUER_PACK_2_MARKER =
   "This is an issuer-pack/2 pack. It carries WIMSE Workload Authorization Grants (grants/) and each chain's policy digest state, which a checker of issuer-pack/1 does not read. Check it with an issuer-pack-check that reads issuer-pack/2.\n";
 export const ISSUER_PACK_2_MARKER_PATH = "chains/issuer-pack-2.txt";
 
+// L-18: the version of a pack that also carries, for a decision citing a
+// grant, a witnessed key history proof of the grant issuer's key set at the
+// decision time (grants/key-history/). issuer-pack/2 with nothing added
+// otherwise. A pack that carries no such proof is still issuer-pack/2, byte
+// for byte. The issuer-pack/2 checker (main 929619e) fails a pack whose
+// MANIFEST.json v is issuer-pack/3, and the issuer-pack/1 checker fails it on
+// its marker, which, like issuer-pack/2's, sits under chains/.
+export const ISSUER_PACK_VERSION_3 = "issuer-pack/3";
+export const ISSUER_PACK_3_MARKER =
+  "This is an issuer-pack/3 pack. It carries WIMSE Workload Authorization Grants (grants/), each chain's policy digest state, and witnessed key histories of the grant issuers' key sets (grants/key-history/), which a checker of issuer-pack/1 or issuer-pack/2 does not read. Check it with an issuer-pack-check that reads issuer-pack/3.\n";
+export const ISSUER_PACK_3_MARKER_PATH = "chains/issuer-pack-3.txt";
+
 // WAG-01: the limits an issuer-pack/2 pack adds. Plain words, no em dashes.
 export const GRANT_LIMITS: Record<string, string> = {
   "grant 1":
@@ -42,6 +54,12 @@ export const GRANT_LIMITS: Record<string, string> = {
   "grant 8":
     "The refusal to pack an unexpired grant reads the pack's creation time, which is the generator's clock or the --now the person building the pack gives. It protects the provider from handing out a live credential by mistake; it is not a check a reader of the pack can rely on.",
 };
+// L-18: the limit an issuer-pack/3 pack adds.
+export const KEY_HISTORY_LIMITS: Record<string, string> = {
+  "grant 9":
+    "A key history shows which keys an observer saw at the grant issuer's key location (or in the provider's registered set for that issuer) when it looked, signed by the observer's key and sent to a witness. It does not show that the platform controlled a key, or anything between two observations. That the location is the platform's rests on grants/issuers.json: the checker ties a history of a URL to the issuer only when it is the jwks_url that file gives for the issuer, and that is the provider's statement unless the URL has the same origin as the issuer identifier. The checker reads the observer's key as carried unless the person checking pins it with --expect-key-history-observer, and asks the witness for every receipt only with --key-history-witness.",
+};
+
 export const POLICY_DIGEST_LIMIT =
   "Each chain's policy digest state is recomputed from the chain. Purchase-check receipts carry no gate.policy_digest, so for them the state reads absent. Absent is not a pass: it shows only that no receipt names a policy.";
 
@@ -83,7 +101,7 @@ export interface PackLimit {
 // runs both the gate and the witness (--same-party).
 // An issuer-pack/2 pack (v2) adds the grant limits and the policy digest
 // limit after them; an issuer-pack/1 pack prints exactly the list it did.
-export function packLimits(sameParty: boolean, v2 = false): PackLimit[] {
+export function packLimits(sameParty: boolean, v2 = false, v3 = false): PackLimit[] {
   const out: PackLimit[] = [1, 2, 3, 4, 5, 6, 7, 8, 10].map((n) => ({ id: `purchase-check ${n}`, text: PURCHASE_LIMITS[n]! }));
   for (const id of ["L1", "L3", "L7", "L8", "L9", "L12", "L14", "L24", "L25"]) {
     if (id === "L14" && !sameParty) continue;
@@ -92,6 +110,8 @@ export function packLimits(sameParty: boolean, v2 = false): PackLimit[] {
   out.push({ id: "pack", text: STATEMENTS_LIMIT });
   if (v2) {
     for (const [id, text] of Object.entries(GRANT_LIMITS)) out.push({ id, text });
+    // issuer-pack/3 adds the key history limit after the grant limits.
+    if (v3) for (const [id, text] of Object.entries(KEY_HISTORY_LIMITS)) out.push({ id, text });
     out.push({ id: "policy digest", text: POLICY_DIGEST_LIMIT });
   }
   return out;
@@ -102,6 +122,8 @@ export const FIRST_SCREEN_LIMITS = ["purchase-check 2", "purchase-check 1", "pur
 // An issuer-pack/2 pack's first screen adds the two grant limits a reader
 // most needs.
 export const FIRST_SCREEN_LIMITS_2 = [...FIRST_SCREEN_LIMITS, "grant 1", "grant 2"];
+// An issuer-pack/3 pack's first screen adds the key history limit.
+export const FIRST_SCREEN_LIMITS_3 = [...FIRST_SCREEN_LIMITS_2, "grant 9"];
 
 // Spec §9.
 export const NOT_ENDORSED = "Not reviewed or endorsed by any card network.";

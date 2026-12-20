@@ -42,7 +42,7 @@
 import { execFileSync } from "node:child_process";
 import { relative, resolve } from "node:path";
 import type { WitnessConfig } from "./adapter.js";
-import { KeyHistoryError, openKeyHistory, snapshotKeySet, type FetchLike, type KeyHistory, type ObserveResult } from "./key-history.js";
+import { KeyHistoryError, REGISTERED_JWKS_PREFIX, openKeyHistory, registeredKeySet, snapshotKeySet, type FetchLike, type KeyHistory, type ObserveResult } from "./key-history.js";
 
 export const JOB_MAX_RETRIES = 2;
 export const JOB_RETRY_DELAYS_MS = [5_000, 15_000] as const;
@@ -57,6 +57,10 @@ export interface KeyHistoryJobOptions {
   // runs "observe", pushes, then runs "witness".
   phase?: KeyHistoryJobPhase;
   urls: string[]; // none for phase "witness"
+  // L-18. Registered JWK Sets to record, each under registeredJwksUrl(iss):
+  // the { iss, jwks } entries of a grant issuers file (grants/issuers.json).
+  // None for phase "witness".
+  registered?: { iss: string; jwks: unknown }[];
   witnesses: WitnessConfig[];
   observer?: string;
   retries?: number; // 0..2, default 2
@@ -98,10 +102,15 @@ export async function runKeyHistoryJob(opts: KeyHistoryJobOptions): Promise<KeyH
   if (!Number.isSafeInteger(retries) || retries < 0 || retries > JOB_MAX_RETRIES) {
     throw new KeyHistoryError("bad-option", `retries must be 0 to ${JOB_MAX_RETRIES}`);
   }
+  const registered = opts.registered ?? [];
+  if (!Array.isArray(registered)) throw new KeyHistoryError("bad-option", "registered must be a list of { iss, jwks }");
+  const regIss = registered.map((r) => (r !== null && typeof r === "object" ? r.iss : undefined));
   if (phase === "witness") {
-    if (opts.urls.length !== 0) throw new KeyHistoryError("bad-option", "phase witness observes nothing: give no URL");
-  } else if (opts.urls.length === 0 || new Set(opts.urls).size !== opts.urls.length) {
-    throw new KeyHistoryError("bad-option", "give at least one URL, each once");
+    if (opts.urls.length !== 0 || registered.length !== 0) throw new KeyHistoryError("bad-option", "phase witness observes nothing: give no URL and no registered set");
+  } else if (opts.urls.length + registered.length === 0 || new Set(opts.urls).size !== opts.urls.length) {
+    throw new KeyHistoryError("bad-option", "give at least one URL or registered set, each URL once");
+  } else if (regIss.some((i) => typeof i !== "string") || new Set(regIss).size !== regIss.length) {
+    throw new KeyHistoryError("bad-option", "each registered set needs an iss, each iss once");
   }
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const h = openKeyHistory({
@@ -126,7 +135,10 @@ export async function runKeyHistoryJob(opts: KeyHistoryJobOptions): Promise<KeyH
   }
   const results: KeyHistoryJobUrlResult[] = [];
   try {
-    if (phase !== "witness") await observeAll(h, opts, retries, sleep, results);
+    if (phase !== "witness") {
+      await observeAll(h, opts, retries, sleep, results);
+      observeRegistered(h, registered, opts.now, results);
+    }
   } finally {
     await h.close({ checkpoint: phase !== "observe" });
   }
@@ -175,6 +187,23 @@ async function observeAll(
         results.push({ url, ok: false, attempts, error: err });
         break;
       }
+    }
+  }
+}
+
+// L-18. One observation of each registered set: no fetch, so no retry. A set
+// that is refused (a private member, an iss that is not an https issuer
+// identifier) fails that entry only.
+function observeRegistered(h: KeyHistory, registered: { iss: string; jwks: unknown }[], now: (() => Date) | undefined, results: KeyHistoryJobUrlResult[]): void {
+  for (const r of registered) {
+    // The name the set is recorded under; an iss that cannot be one is named as given.
+    const url = REGISTERED_JWKS_PREFIX + String(r.iss);
+    try {
+      const o = h.observe(registeredKeySet({ iss: r.iss, jwks: r.jwks, ...(now !== undefined ? { now } : {}) }));
+      results.push({ url, ok: true, attempts: 1, written: o.written, setHash: o.setHash, added: o.added, removed: o.removed });
+    } catch (e) {
+      const err = e instanceof KeyHistoryError ? { code: e.code, message: e.message } : { code: "error", message: (e as Error).message };
+      results.push({ url, ok: false, attempts: 1, error: err });
     }
   }
 }

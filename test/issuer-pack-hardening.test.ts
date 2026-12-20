@@ -16,7 +16,9 @@ import { cleanupTmpDir, makeTmpDir, runCli } from "./helpers.js";
 import { buildFixture, bytesOf, jsonOf, newKey, NOW, publicJwkOf, resign, type Fixture, type Obj } from "./issuer-pack-fixture.js";
 
 const CLI_TIMEOUT = 60_000;
-const USAGE = "usage: chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]\n";
+// L-18 widened the usage line with the grant and key history options.
+const USAGE =
+  "usage: chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--expect-grant-issuer-thumbprint <thumbprint>]... [--expect-key-history-observer <thumbprint>]... [--key-history-witness-key <hex|jwk-file> [--key-history-witness-name <name>] [--key-history-witness <base-url>]] [--require-grant-key-history] [--json]\n";
 // The refused set as the ruling states it, written out here rather than
 // imported, so a narrowed set in the code fails these tests.
 const REFUSED = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
