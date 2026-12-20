@@ -56,3 +56,31 @@ export type {
   Verdict,
   VerifyIssuerProofOptions,
 } from "./proof.js";
+
+// Key-set history: a witnessed record of the keys a JWKS URL served over time
+// (key-history.ts, key-proof.ts). Its record types are chirindo's addition,
+// not part of any draft.
+export { KEY_HISTORY_RECORD_TYPES } from "./records.js";
+export type { KeyHistoryRecord, KeysetRecord, KeysetUnchangedRecord } from "./records.js";
+export {
+  DEFAULT_OBSERVER,
+  KeyHistory,
+  KeyHistoryError,
+  PRIVATE_MEMBERS,
+  PUBLIC_MEMBERS,
+  jwkThumbprint,
+  openKeyHistory,
+  publicKeySet,
+  setHashOf,
+  snapshotKeySet,
+  urlTagOf,
+} from "./key-history.js";
+export type { FetchLike, KeyHistoryErrorCode, KeyHistoryOptions, KeySetSnapshot, ObserveResult, PublicJwk } from "./key-history.js";
+export {
+  KEY_PROOF_SCOPE,
+  KEY_PROOF_VERSION,
+  KEY_RESULT_VERSION,
+  formatKeyProofResult,
+  verifyKeyProof,
+} from "./key-proof.js";
+export type { KeyCheck, KeyCheckId, KeyObservation, KeyProofBundle, KeyProofResult, VerifyKeyProofOptions } from "./key-proof.js";

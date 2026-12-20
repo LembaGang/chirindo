@@ -1,0 +1,16 @@
+$ chirindo key-history-check examples/kyapay-key-history/proof-after.json --expect-thumbprint pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c --witness-key <key_2026_v1>
+PASS         bundle: 1 segment(s) for key 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk at http://127.0.0.1:55813/.well-known/jwks.json, at 2026-12-20T10:03:46.597Z
+PASS         records: 1 record(s) recompute to their commitments; no observation of this URL between them is left out
+PASS         chain: session 8e6ba4ec-5843-4a73-8d43-c8ce23349237 counts 2..2: linked and signed under key pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c
+PASS         continuity: one session
+PASS         observations: at 2026-12-20T10:03:45.597Z the URL served a set that did NOT include key 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk; no later observation is in the proof, so nothing after the before observation is shown
+PASS         observer-key: observer key pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c is the pinned key
+PASS         coverage: session 8e6ba4ec-5843-4a73-8d43-c8ce23349237: head at count 2 covered by headlessoracle.com
+PASS         receipt-consistency: every receipt in the bundle matches the chain at its count
+PASS         receipt-completeness: headlessoracle.com, session 8e6ba4ec-5843-4a73-8d43-c8ce23349237: 1 receipt(s) read, 1 count(s) in the window match
+INFO         timing: before: fetchedAt 2026-12-20T10:03:45.597Z is the observer's clock; a witness received a head covering it at 2026-12-20T10:03:47.560Z
+INFO         unwitnessed: every record in the proof is at or before a covered head
+BEFORE       2026-12-20T10:03:45.597Z: key 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk NOT IN SET
+SCOPE        This proves what the URL served when it was observed, not that the issuer controlled the key, and nothing about the set between two observations.
+VERDICT OK
+exit 0

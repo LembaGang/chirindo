@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough, type Readable, type Writable } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { runInit, loadFullIdentity } from "../src/vendor/recorder/index.js";
 import type { DownstreamProcess } from "../src/proxy.js";
 import type { Policy } from "../src/policy.js";
@@ -140,6 +141,7 @@ export function fakeServerPath(): string {
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 export const CLI_ENTRY = join(REPO_ROOT, "src", "cli.ts");
 export const TSX_CLI = join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
+const TSX_LOADER_URL = pathToFileURL(join(REPO_ROOT, "node_modules", "tsx", "dist", "loader.mjs")).href;
 
 // Each CLI spawn is killed after this long, below the per-test budget, so a
 // hung child fails the test as a named spawn timeout, not as a test timeout.
@@ -174,6 +176,54 @@ export function runCli(
     throw new Error(`spawn failed: \`chirindo ${args.join(" ")}\`: ${r.error.message}`);
   }
   return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+}
+
+// runCli without blocking the test worker (L-16). spawnSync stops the
+// worker's event loop until the child's pipes close, and vitest's test and
+// hook timeouts are timers on that loop: a CLI child that stalls (or a
+// process still holding its pipes after the kill) stalls the whole file with
+// no timeout firing and no test named. Here the worker stays responsive, so
+// the test's own timeout always fires; the child is killed at timeoutMs and
+// the promise rejects with the same spawn-timeout message as runCli. tsx is
+// registered in the child with --import (as test/trial-helpers.ts startCli
+// does), so the CLI is one process and the kill reaches it: tsx's CLI file
+// would run the program in a second child that a SIGKILL leaves running.
+export function runCliAsync(
+  args: string[],
+  opts: { timeoutMs?: number } = {},
+): Promise<CliResult> {
+  const timeoutMs = opts.timeoutMs ?? CLI_SPAWN_TIMEOUT_MS;
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, ["--import", TSX_LOADER_URL, CLI_ENTRY, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    child.stdout.setEncoding("utf8").on("data", (c: string) => (stdout += c));
+    child.stderr.setEncoding("utf8").on("data", (c: string) => (stderr += c));
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGKILL");
+      fail(
+        new Error(
+          `spawn timeout: \`chirindo ${args.join(" ")}\` did not exit within ${timeoutMs} ms and was killed (SIGKILL); ` +
+            `this is the CLI child, not an assertion`,
+        ),
+      );
+    }, timeoutMs);
+    child.on("error", (e) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fail(new Error(`spawn failed: \`chirindo ${args.join(" ")}\`: ${e.message}`));
+    });
+    child.on("close", (status) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      done({ stdout, stderr, status });
+    });
+  });
 }
 
 // The same launcher form for a downstream the proxy spawns itself
