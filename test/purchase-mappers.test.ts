@@ -28,8 +28,11 @@ import {
   merchantIdOf,
   toMinorUnits,
   toZ,
+  MAPPER_SPECS,
   type MapOptions,
 } from "../src/purchase/mappers.js";
+import * as mapperModule from "../src/purchase/mappers.js";
+import * as purchaseEntry from "../src/purchase/index.js";
 import { GATE, PRINCIPAL, expectVocabulary, type Obj } from "./purchase-helpers.js";
 // @ts-expect-error -- plain .mjs without declarations; the reference verifier
 import { ANNEX_A3, m6Instruction } from "../examples/evidence-bundle/lib/instructions.mjs";
@@ -524,5 +527,102 @@ describe("B-441: Stripe Shared Payment Issued Token and Nevermined card delegati
     }
     expect(code(() => mapNeverminedCardDelegation(NEVERMINED_STRIPE, opts() as never))).toBe("bad-option");
     expect(code(() => mapNeverminedCardDelegation(NEVERMINED_STRIPE, nvmOpts({ createdAt: "yesterday" })))).toBe("bad-time");
+  });
+});
+
+// L-02 (R435): every mapper is pinned to the issuer spec it reads. The list
+// of mappers is derived from what the module and the package entry export
+// (every function named map<Issuer>...), never written out by hand, so a
+// mapper added without a MAPPER_SPECS row fails here.
+const mapperNames = (ns: Record<string, unknown>): string[] =>
+  Object.keys(ns)
+    .filter((k) => /^map[A-Z]/.test(k) && typeof ns[k] === "function")
+    .sort();
+
+// The fixture copied from each source's documented example, by mapper and URL.
+// A source with claims and no fixture here fails the claim-name test.
+const SPEC_FIXTURES: Record<string, Record<string, Obj>> = {
+  mapCrossmintOrderIntent: { "https://docs.crossmint.com/agents/payment-methods/cards/create-card-permissions": CROSSMINT_INTENT },
+  mapBasisTheoryAllowance: { "https://developers.basistheory.com/docs/api/agentic-commerce/allowances": BASIS_THEORY_ALLOWANCE },
+  mapPravaMandate: {
+    "https://docs.prava.space/api-reference/mandate-get.md": PRAVA_MANDATE,
+    "https://docs.prava.space/api-reference/create-session.md": PRAVA_SESSION,
+  },
+  mapReapMandate: { "https://docs.reap.global/agentic-payments/recurring-purchases.md": REAP_MANDATE },
+  mapSkyfirePayToken: {
+    "https://docs.skyfire.xyz/docs/example-pay-token.md": SKYFIRE_PAY,
+    "https://www.ietf.org/archive/id/draft-skyfire-oauth-kyapay-token-04.txt": SKYFIRE_PAY_04,
+  },
+  mapStripeSharedPaymentIssuedToken: { "https://docs.stripe.com/api/shared-payment/issued-token/object.md": STRIPE_ISSUED },
+  mapNeverminedCardDelegation: { "https://nevermined.ai/docs/products/payments/mandates.md": NEVERMINED_STRIPE },
+};
+
+// Whether a dot path names a member the object carries (a null value counts:
+// the member is there). "x[]" steps into the first entry of the list x.
+const carries = (o: unknown, path: string): boolean => {
+  let cur: unknown = o;
+  for (const seg of path.split(".")) {
+    const list = seg.endsWith("[]");
+    const key = list ? seg.slice(0, -2) : seg;
+    if (cur === null || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, key)) return false;
+    cur = (cur as Obj)[key];
+    if (list) {
+      if (!Array.isArray(cur) || cur.length === 0) return false;
+      cur = cur[0];
+    }
+  }
+  return true;
+};
+
+describe("L-02 (R435): every mapper is pinned to the issuer spec it reads", () => {
+  it("every mapper the module exports has a MAPPER_SPECS row, and every row names an exported mapper", () => {
+    const names = mapperNames(mapperModule as Record<string, unknown>);
+    expect(names.length).toBeGreaterThan(0);
+    const missing = names.filter((n) => !Object.prototype.hasOwnProperty.call(MAPPER_SPECS, n));
+    expect(missing, `mappers with no MAPPER_SPECS row: ${missing.join(", ")}`).toEqual([]);
+    expect(Object.keys(MAPPER_SPECS).sort()).toEqual(names);
+  });
+
+  it("every mapper the package entry exports has a MAPPER_SPECS row", () => {
+    const names = mapperNames(purchaseEntry as Record<string, unknown>);
+    expect(names.length).toBeGreaterThan(0);
+    expect(names.filter((n) => !Object.prototype.hasOwnProperty.call(MAPPER_SPECS, n))).toEqual([]);
+  });
+
+  it("each row names its issuer, and each source a URL, a version and the date it was read", () => {
+    for (const [name, row] of Object.entries(MAPPER_SPECS)) {
+      expect(row.issuer.trim(), name).not.toBe("");
+      expect(row.sources.length, name).toBeGreaterThan(0);
+      for (const s of row.sources) {
+        expect(new URL(s.url).protocol, `${name} ${s.url}`).toBe("https:");
+        expect(s.version.trim(), `${name} ${s.url}`).not.toBe("");
+        expect(s.read, `${name} ${s.url}`).toMatch(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$/);
+        expect(Number.isNaN(Date.parse(s.read)), `${name} ${s.url}`).toBe(false);
+      }
+      expect(new Set(row.sources.map((s) => s.url)).size, name).toBe(row.sources.length);
+    }
+  });
+
+  it("each source's fixture carries the claim names that version defines, and none it does not", () => {
+    for (const [name, row] of Object.entries(MAPPER_SPECS)) {
+      for (const s of row.sources) {
+        if (s.claims.length === 0 && s.notDefined === undefined) continue;
+        const fixture = SPEC_FIXTURES[name]?.[s.url];
+        expect(fixture, `${name}: no fixture for ${s.url}`).toBeDefined();
+        const absent = s.claims.filter((c) => !carries(fixture, c));
+        expect(absent, `${name} ${s.version}: claims not in its fixture`).toEqual([]);
+        const extra = (s.notDefined ?? []).filter((c) => carries(fixture, c));
+        expect(extra, `${name} ${s.version}: names this version does not define`).toEqual([]);
+      }
+    }
+  });
+
+  it("Skyfire: the draft -04 row is pinned to -04 and its fixture maps the same as the docs one", () => {
+    const sky = MAPPER_SPECS["mapSkyfirePayToken"]!;
+    const draft = sky.sources.find((s) => s.version.startsWith("draft-skyfire-oauth-kyapay-token-"));
+    expect(draft?.version).toBe("draft-skyfire-oauth-kyapay-token-04");
+    expect(draft?.url).toContain(draft!.version);
+    const o = opts({ approvedAt: AT_04 });
+    expect(card(mapSkyfirePayToken(SKYFIRE_PAY_04, o))).toEqual(card(mapSkyfirePayToken(SKYFIRE_PAY, o)));
   });
 });
