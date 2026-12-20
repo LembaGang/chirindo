@@ -326,8 +326,8 @@ function numericDateToZ(v: unknown, what: string): string {
 // (limit 4); aud, the seller agent account, is the one merchant, so the
 // provider sets order.merchant_id to the seller's account id; exp is
 // valid_until. When the pricing scheme is pay_per_use, or absent, maxUses may
-// not exceed mnr; mnr with a scheme other than pay_per_use or subscription
-// refuses. The service id becomes the instruction's text. The mapper does not
+// not exceed mnr; mnr with a scheme value -04 does not name refuses. The
+// service id becomes the instruction's text. The mapper does not
 // verify the token's own signature: the provider maps a token it issued or
 // has verified.
 //
@@ -349,6 +349,9 @@ function skyfireClaim(p: Obj, docsName: string, draftName: string): unknown {
   return docs !== undefined ? docs : draft;
 }
 
+// The tps values draft-skyfire-oauth-kyapay-token-04 Section 3.5 names.
+const SKYFIRE_PRICING_SCHEMES: ReadonlySet<string> = new Set(["pay_per_use", "subscription", "pay_per_mb", "custom"]);
+
 export function mapSkyfirePayToken(payload: unknown, o: MapOptions): Obj {
   if (!isObj(payload)) refuse("bad-field", "the token payload is not an object");
   const p = payload as Obj;
@@ -359,17 +362,18 @@ export function mapSkyfirePayToken(payload: unknown, o: MapOptions): Obj {
   const validUntil = numericDateToZ(p["exp"], "exp");
   const scheme = skyfireClaim(p, "sps", "tps");
   const serviceId = skyfireClaim(p, "ssi", "tsi");
-  // mnr fails closed. The scheme names when mnr caps: pay_per_use caps,
-  // subscription does not. With mnr and no scheme under either name (a later
-  // draft could rename the claim again), the cap applies: the stricter
+  // mnr fails closed. -04 Section 3.5 names four tps values: pay_per_use,
+  // subscription, pay_per_mb and custom, and defines mnr only for pay_per_use.
+  // pay_per_use caps; the other three named values carry no mnr meaning, so
+  // mnr is ignored for them. With mnr and no scheme under either name (a
+  // later draft could rename the claim again), the cap applies: the stricter
   // reading, so a token is never allowed more requests than its mnr. With mnr
-  // and any other scheme value the mapper cannot tell whether mnr binds, so it
-  // refuses rather than skip the cap. -04 Section 3.5 also names pay_per_mb
-  // and custom and allows more values; it defines mnr only for pay_per_use, so
-  // those refuse too when mnr is present. Without mnr nothing here changes.
-  if (p["mnr"] !== undefined && scheme !== undefined && scheme !== "pay_per_use" && scheme !== "subscription") {
+  // and a scheme value -04 does not name, the mapper cannot tell whether mnr
+  // binds, so it refuses rather than skip the cap. Without mnr nothing here
+  // changes.
+  if (p["mnr"] !== undefined && scheme !== undefined && !SKYFIRE_PRICING_SCHEMES.has(scheme as string)) {
     const claim = p["sps"] !== undefined ? "sps" : "tps";
-    refuse("bad-field", `${claim} ${JSON.stringify(scheme)} is not pay_per_use or subscription, so mnr cannot be applied`);
+    refuse("bad-field", `${claim} ${JSON.stringify(scheme)} is not a pricing scheme draft -04 names, so mnr cannot be applied`);
   }
   if ((scheme === "pay_per_use" || scheme === undefined) && p["mnr"] !== undefined) {
     const mnr = p["mnr"];
