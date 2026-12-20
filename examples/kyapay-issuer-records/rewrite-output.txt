@@ -1,0 +1,56 @@
+Demo 2: "why not sign and chain it ourselves?"
+==============================================
+A second made-up issuer (key YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4, session 2244b024-6e58-4f75-8730-cf21de01985d) writes the same token's records
+and checkpoints its head (count 11) to the live witness. Then, on a copy of its own
+directory, it changes the 10.00 USD charge (count 7) to 1.00 USD, recomputes that record's
+commitment, re-signs every chain entry from count 7 on with its own key, deletes the stored
+receipts that would contradict the new chain, appends one more record and takes a fresh
+checkpoint to the live witness (count 12). It then makes a new proof (proof-rewrite.json).
+
+(i) The issuer-only check: records and chain under the issuer key, no witness.
+    This is all a log the issuer signs and chains itself can prove.
+
+PASS         records: 5 record(s) recompute to their commitments; no entry of this token is left out
+PASS         chain: session 2244b024-6e58-4f75-8730-cf21de01985d counts 1..12: linked and signed under key YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4
+PASS         issuer-key: issuer key YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4 is the pinned key
+
+  (full output)
+$ chirindo issuer-proof-check examples/kyapay-issuer-records/proof-rewrite.json --expect-thumbprint YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4 --offline
+PASS         bundle: 1 segment(s) for iss https://example.net/pay_token_issuer jti b9821893-7699-4d24-af06-803a6a16476b
+PASS         records: 5 record(s) recompute to their commitments; no entry of this token is left out
+PASS         chain: session 2244b024-6e58-4f75-8730-cf21de01985d counts 1..12: linked and signed under key YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4
+PASS         issuer-key: issuer key YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4 is the pinned key
+NOT-VERIFIED coverage: no witness key given, so no receipt can be checked
+NOT-VERIFIED receipt-consistency: no witness key given
+SKIPPED      receipt-completeness: offline: only the receipts the bundle carries were checked; whether the witness holds a receipt that contradicts this chain needs the witness online
+INFO         unwitnessed: session 2244b024-6e58-4f75-8730-cf21de01985d: no head in this segment is signed by a pinned witness, so record(s) at count 1, 2, 3, 7, 11 are unwitnessed in this check
+VERDICT NOT-VERIFIED
+(exit 1)
+
+(ii) Offline, with only the fresh receipt the rewriter kept:
+
+$ chirindo issuer-proof-check examples/kyapay-issuer-records/proof-rewrite.json --expect-thumbprint YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4 --witness-key 03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178 --offline
+PASS         bundle: 1 segment(s) for iss https://example.net/pay_token_issuer jti b9821893-7699-4d24-af06-803a6a16476b
+PASS         records: 5 record(s) recompute to their commitments; no entry of this token is left out
+PASS         chain: session 2244b024-6e58-4f75-8730-cf21de01985d counts 1..12: linked and signed under key YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4
+PASS         issuer-key: issuer key YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4 is the pinned key
+PASS         coverage: session 2244b024-6e58-4f75-8730-cf21de01985d: head at count 12 covered by headlessoracle.com
+PASS         receipt-consistency: every receipt in the bundle matches the chain at its count
+SKIPPED      receipt-completeness: offline: only the receipts the bundle carries were checked; whether the witness holds a receipt that contradicts this chain needs the witness online
+INFO         unwitnessed: no record of this token comes after the last covered head
+VERDICT NOT-VERIFIED
+(exit 1)
+
+(iii) Online: the witness is asked for every receipt it holds for this key and session.
+
+$ chirindo issuer-proof-check examples/kyapay-issuer-records/proof-rewrite.json --expect-thumbprint YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4 --witness-key 03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178
+PASS         bundle: 1 segment(s) for iss https://example.net/pay_token_issuer jti b9821893-7699-4d24-af06-803a6a16476b
+PASS         records: 5 record(s) recompute to their commitments; no entry of this token is left out
+PASS         chain: session 2244b024-6e58-4f75-8730-cf21de01985d counts 1..12: linked and signed under key YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4
+PASS         issuer-key: issuer key YbO2F6QeD3mNEHirK_M06jOvyU0ha6iaSVSekC9IaV4 is the pinned key
+PASS         coverage: session 2244b024-6e58-4f75-8730-cf21de01985d: head at count 12 covered by headlessoracle.com
+PASS         receipt-consistency: every receipt in the bundle matches the chain at its count
+FAIL         receipt-completeness: fork at count 11 in session 2244b024-6e58-4f75-8730-cf21de01985d: headlessoracle.com holds a receipt for head sha256:a8ea4cc582a2b083b406ee64e5ccf1c864bfe7cbe45a21555edca6825bf25ec9, the proof's chain has sha256:b618a15250a748f232ebe7d34d17f061c822cd31091f118c69d96892ce7411b6
+INFO         unwitnessed: no record of this token comes after the last covered head
+VERDICT FAIL
+(exit 1)

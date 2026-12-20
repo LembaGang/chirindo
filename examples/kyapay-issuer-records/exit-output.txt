@@ -1,0 +1,32 @@
+Demo 5: "what if you disappear?"
+================================
+The witness is pointed at an unroutable address (https://10.255.255.1), standing in for Headless Oracle
+being gone. The proof carries the receipts the issuer stored.
+
+Offline: records, chain, coverage and receipt-consistency all PASS; only receipt-completeness is skipped.
+
+$ chirindo issuer-proof-check examples/kyapay-issuer-records/proof-example.json --expect-thumbprint fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY --witness-key 03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178 --witness https://10.255.255.1 --offline
+PASS         bundle: 1 segment(s) for iss https://example.net/pay_token_issuer jti b9821893-7699-4d24-af06-803a6a16476b
+PASS         records: 5 record(s) recompute to their commitments; no entry of this token is left out
+PASS         chain: session 06bfaf16-b140-4a6f-8b3c-e25040f1659c counts 1..55: linked and signed under key fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY
+PASS         issuer-key: issuer key fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY is the pinned key
+PASS         coverage: session 06bfaf16-b140-4a6f-8b3c-e25040f1659c: head at count 55 covered by headlessoracle.com
+PASS         receipt-consistency: every receipt in the bundle matches the chain at its count
+SKIPPED      receipt-completeness: offline: only the receipts the bundle carries were checked; whether the witness holds a receipt that contradicts this chain needs the witness online
+INFO         unwitnessed: no record of this token comes after the last covered head
+VERDICT NOT-VERIFIED
+(exit 1)
+
+The same check without --offline cannot reach the witness, and says so (it never reads OK):
+
+$ chirindo issuer-proof-check examples/kyapay-issuer-records/proof-example.json --expect-thumbprint fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY --witness-key 03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178 --witness https://10.255.255.1
+PASS         bundle: 1 segment(s) for iss https://example.net/pay_token_issuer jti b9821893-7699-4d24-af06-803a6a16476b
+PASS         records: 5 record(s) recompute to their commitments; no entry of this token is left out
+PASS         chain: session 06bfaf16-b140-4a6f-8b3c-e25040f1659c counts 1..55: linked and signed under key fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY
+PASS         issuer-key: issuer key fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY is the pinned key
+PASS         coverage: session 06bfaf16-b140-4a6f-8b3c-e25040f1659c: head at count 55 covered by headlessoracle.com
+PASS         receipt-consistency: every receipt in the bundle matches the chain at its count
+NOT-VERIFIED receipt-completeness: headlessoracle.com: GET https://10.255.255.1/v1/witness/checkpoints?kid=fD7jsjd4oNyev_Yi70Q4KHJKWDNvEaoyDR5x7OahwxY&session_id=06bfaf16-b140-4a6f-8b3c-e25040f1659c failed: timeout
+INFO         unwitnessed: no record of this token comes after the last covered head
+VERDICT NOT-VERIFIED
+(exit 1)
