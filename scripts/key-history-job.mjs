@@ -20,7 +20,10 @@
 // Identity Provider in a grant issuers file (a JSON list of { iss, jwks }, the
 // file the purchase check's grant option and issuer-pack --grant-issuers
 // read), each under urn:chirindo:registered-jwks:<iss>. A platform that
-// publishes its keys at a URL is recorded with --url instead. Either or both;
+// publishes its keys at a URL is recorded with --url instead, with that URL
+// exactly as its entry's jwks_url gives it (L-18b: issuer-pack carries, and
+// issuer-pack-check ties to the issuer, only a history of that exact string);
+// an entry's jwks_url that is not a JWKS URL is a usage error. Either or both;
 // at least one --url or --grant-issuers for observe.
 //
 // observe sends no checkpoint and takes no account key. witness observes
@@ -82,9 +85,13 @@ if (phase !== "witness" && !a.url?.length && !a["grant-issuers"]) usage("--url o
 let registered = [];
 if (a["grant-issuers"]) {
   const { readIssuers } = await import(pathToFileURL(join(ROOT, "dist", "wag", "verify.js")).href);
+  const { grantIssuerJwksUrls } = await import(pathToFileURL(join(ROOT, "dist", "issuer-records", "key-history.js")).href);
   try {
     registered = JSON.parse(readFileSync(a["grant-issuers"], "utf8"));
     readIssuers(registered);
+    // L-18b: an entry's optional jwks_url must be a JWKS URL (the file is the
+    // one issuer-pack reads to tie a history of a URL to the issuer).
+    grantIssuerJwksUrls(registered);
   } catch (e) {
     usage(`--grant-issuers ${a["grant-issuers"]}: ${e.message}`);
   }

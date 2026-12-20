@@ -57,7 +57,7 @@ export const GRANT_LIMITS: Record<string, string> = {
 // L-18: the limit an issuer-pack/3 pack adds.
 export const KEY_HISTORY_LIMITS: Record<string, string> = {
   "grant 9":
-    "A key history shows which keys an observer saw at the grant issuer's key location (or in the provider's registered set for that issuer) when it looked, signed by the observer's key and sent to a witness. It does not show that the platform controlled a key, or anything between two observations. That the location is the platform's is the observer's statement. The checker reads the observer's key as carried unless the person checking pins it with --expect-key-history-observer, and asks the witness for every receipt only with --key-history-witness.",
+    "A key history shows which keys an observer saw at the grant issuer's key location (or in the provider's registered set for that issuer) when it looked, signed by the observer's key and sent to a witness. It does not show that the platform controlled a key, or anything between two observations. That the location is the platform's rests on grants/issuers.json: the checker ties a history of a URL to the issuer only when it is the jwks_url that file gives for the issuer, and that is the provider's statement unless the URL has the same origin as the issuer identifier. The checker reads the observer's key as carried unless the person checking pins it with --expect-key-history-observer, and asks the witness for every receipt only with --key-history-witness.",
 };
 
 export const POLICY_DIGEST_LIMIT =

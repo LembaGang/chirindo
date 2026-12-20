@@ -2,7 +2,8 @@
 // the issuer pack (issuer-pack/3, grants/key-history/), and the checker's
 // answer for each decision citing a grant: was the key the grant verified
 // under in the issuer's set at the decision time? IN HISTORY, NOT IN HISTORY,
-// NO HISTORY or PROOF FAILS. Every key, grant and history is made in memory
+// NO HISTORY or PROOF FAILS. L-18b: a history of a URL is tied to the issuer
+// only by the jwks_url grants/issuers.json gives for it. Every key, grant and history is made in memory
 // on each run (CONTRIBUTING.md); a local JWKS server and the in-process stub
 // witness (test/witness-stub.ts) stand in for the platform and the witness.
 
@@ -19,7 +20,9 @@ import { pdfLines } from "../src/issuer/pdf.js";
 import { createPurchaseCheck } from "../src/purchase/check.js";
 import { mapCrossmintOrderIntent } from "../src/purchase/mappers.js";
 import { jcsSha256, signInstruction } from "../src/purchase/m6.js";
-import { jwkThumbprint as wagThumbprint } from "../src/wag/verify.js";
+import { jwkThumbprint as wagThumbprint, readIssuers } from "../src/wag/verify.js";
+// A namespace import, so this file still loads where L-18b's exports are absent.
+import * as keyHistoryModule from "../src/issuer-records/key-history.js";
 import { rfc7638Thumbprint, writeIdentity } from "../src/vendor/recorder/index.js";
 import {
   KeyHistoryError,
@@ -146,16 +149,22 @@ async function fixture(): Promise<Fixture> {
 // (before the decisions) and 6 November (after), each served by `serve`,
 // checkpointed to the stub witness after each day. Proofs of the grant key at
 // each decision time are written to a fresh directory.
-async function history(f: Fixture, day1: unknown[], day2: unknown[], how: "url" | "registered" = "url") {
+async function history(f: Fixture, day1: unknown[], day2: unknown[], how: "url" | "registered" | "same-origin" = "url") {
   const dir = tmp("chirindo-l18-history-");
   const clock = testClock("2026-11-05T06:00:00.000Z");
   const h = openKeyHistory({ dir, witnesses: [witnessCfg(f.w)], checkpointEvery: { records: 1_000_000, seconds: 3600 }, now: clock.now });
   handles.push(h);
   const js = await jwksServer();
+  // "same-origin": the platform's own https origin, served by a stub fetch.
+  const sameOriginUrl = `${f.wip.iss}/.well-known/jwks.json`;
   const observe = async (keys: unknown[]) => {
     if (how === "url") {
       js.serve(keys);
       return h.observe(await snapshotKeySet({ jwksUrl: js.url, now: clock.now }));
+    }
+    if (how === "same-origin") {
+      const stub = async () => new Response(JSON.stringify({ keys }), { status: 200, headers: { "content-type": "application/json" } });
+      return h.observe(await snapshotKeySet({ jwksUrl: sameOriginUrl, fetch: stub, now: clock.now }));
     }
     return h.observe(registeredKeySet({ iss: f.wip.iss, jwks: { keys }, now: clock.now }));
   };
@@ -164,7 +173,7 @@ async function history(f: Fixture, day1: unknown[], day2: unknown[], how: "url" 
   clock.jump("2026-11-06T06:00:00.000Z");
   await observe(day2);
   await h.checkpointNow();
-  const url = how === "url" ? js.url : registeredJwksUrl(f.wip.iss);
+  const url = how === "url" ? js.url : how === "same-origin" ? sameOriginUrl : registeredJwksUrl(f.wip.iss);
   const proofs = tmp("chirindo-l18-proofs-");
   TIMES.forEach((at, i) => writeFileSync(join(proofs, `decision-${i}.json`), JSON.stringify(h.proveKey({ url, thumbprint: f.wipTp, at }), null, 2)));
   return { h, url, proofs, observer: rfc7638Thumbprint(h.publicKey) };
@@ -176,11 +185,23 @@ const online = (f: Fixture, observer: string): PackCheckOptions => ({
 });
 const ids = (c: PackCheck, state: string) => [...new Set(c.checks.filter((k) => k.state === state).map((k) => k.id))].sort();
 const kh = (c: PackCheck) => c.grant_key_history.map((e) => [e.seq, e.history, e.state]);
-async function packWith(f: Fixture, proofs: string): Promise<Buffer> {
-  const r = await buildIssuerPack({ ...f.opts, grantKeyProofsDir: proofs });
+// A grant issuers file: the fixture's issuer, with `extra` members (L-18b: jwks_url).
+function issuersFile(f: Fixture, extra: Obj): string {
+  const p = join(tmp("chirindo-l18-issuers-"), "grant-issuers.json");
+  writeFileSync(p, JSON.stringify([{ ...f.wip.entry, ...extra }]));
+  return p;
+}
+// The pack built with the history's proofs. For a history of a URL the grant
+// issuers file gives that URL as the issuer's jwks_url (L-18b), unless
+// `jwksUrl` says otherwise (null: no jwks_url).
+async function packWith(f: Fixture, hist: { url: string; proofs: string }, jwksUrl?: string | null): Promise<Buffer> {
+  const url = jwksUrl !== undefined ? jwksUrl : hist.url.startsWith("urn:") ? null : hist.url;
+  const r = await buildIssuerPack({ ...f.opts, grantKeyProofsDir: hist.proofs, ...(url !== null ? { grantIssuersFile: issuersFile(f, { jwks_url: url }) } : {}) });
   if (!r.ok) throw new Error(`expected a pack, got ${r.refusal}: ${r.message}`);
   return r.zip;
 }
+// The pack re-signed by the provider with grants/issuers.json replaced.
+const withIssuers = (f: Fixture, zip: Buffer, entry: Obj) => resign(zip, f.provider.priv, (z) => z.set("grants/issuers.json", bytesOf([entry])));
 const khMembers = (zip: Buffer) => [...readZip(zip).keys()].filter((k) => k.startsWith("grants/key-history/")).sort();
 
 describe("L-18: before, a pack with no key history", () => {
@@ -204,7 +225,7 @@ describe("L-18: before, a pack with no key history", () => {
   it("an issuer-pack/2 pack that carries a key history member: FAIL grant-binding (only issuer-pack/3 carries them)", async () => {
     const f = await fx();
     const hist = await history(f, [f.wipJwk], [f.wipJwk]);
-    const v3 = await packWith(f, hist.proofs);
+    const v3 = await packWith(f, hist);
     const name = khMembers(v3)[0]!;
     const smuggled = resign(f.v2zip, f.provider.priv, (z, m) => {
       z.set(name, readZip(v3).get(name)!);
@@ -223,7 +244,7 @@ describe("L-18: after, a pack carrying the grant issuer's key history (issuer-pa
     if (f === undefined) {
       f = await fixture();
       hist = await history(f, [f.wipJwk, otherKey("other-1")], [f.wipJwk]);
-      zip = await packWith(f, hist.proofs);
+      zip = await packWith(f, hist);
     }
     return { f, hist, zip };
   };
@@ -262,9 +283,11 @@ describe("L-18: after, a pack carrying the grant issuer's key history (issuer-pa
     const c = await checkIssuerPack(zip, { expectGrantIssuerThumbprints: [f.wipTp], ...online(f, hist.observer) });
     expect(c.verdict).toBe("OK");
     expect(kh(c)).toEqual([0, 1, 2, 3].map((s) => [s, "IN HISTORY", "PASS"]));
-    for (const e of c.grant_key_history) expect([e.kind, e.url, e.observed_at, e.key_thumbprint]).toEqual(["published", hist.url, "2026-11-05T06:00:00.000Z", f.wipTp]);
+    for (const e of c.grant_key_history) expect([e.kind, e.tie, e.url, e.observed_at, e.key_thumbprint]).toEqual(["published", "provider-statement", hist.url, "2026-11-05T06:00:00.000Z", f.wipTp]);
     const line = c.lines.find((l) => l.startsWith("OK ") && l.includes("IN HISTORY"))!;
-    expect(line).toContain(`grant key ${f.wipTp} (issuer https://wip.example) IN HISTORY: in the set served at ${hist.url} (the observer's statement that the issuer publishes its keys there) at the observation of 2026-11-05T06:00:00.000Z, the last at or before the decision time 2026-11-05T12:00:00.000Z; the next observation, 2026-11-06T06:00:00.000Z, shows it IN the set`);
+    // The history is of http://127.0.0.1:<port>/..., not the issuer's origin: only the provider's statement ties it.
+    expect(line).toContain(`grant key ${f.wipTp} (issuer https://wip.example) IN HISTORY: in the set served at ${hist.url}, the jwks_url grants/issuers.json gives for the issuer (tied to the issuer by: the provider's statement in grants/issuers.json) at the observation of 2026-11-05T06:00:00.000Z, the last at or before the decision time 2026-11-05T12:00:00.000Z; the next observation, 2026-11-06T06:00:00.000Z, shows it IN the set`);
+    expect(line).not.toContain("observer's statement");
     expect(line).toContain("pinned; the witness was asked for every receipt");
   });
 
@@ -370,7 +393,7 @@ describe("L-18: NOT IN HISTORY", () => {
   it("the grant key absent from the platform's set before and after the decisions: FAIL NOT IN HISTORY, online and pinned", async () => {
     const f = await fixture();
     const hist = await history(f, [otherKey("other-1")], [otherKey("other-2")]);
-    const zip = await packWith(f, hist.proofs);
+    const zip = await packWith(f, hist);
     const c = await checkIssuerPack(zip, online(f, hist.observer));
     expect([c.verdict, ids(c, "FAIL")]).toEqual(["FAIL", ["grant-key-history"]]);
     expect(kh(c)).toEqual([0, 1, 2, 3].map((s) => [s, "NOT IN HISTORY", "FAIL"]));
@@ -380,7 +403,7 @@ describe("L-18: NOT IN HISTORY", () => {
   it("first in the set at the next observation, after the decisions: NOT-VERIFIED, as it may have been added in between", async () => {
     const f = await fixture();
     const hist = await history(f, [otherKey("other-1")], [f.wipJwk]);
-    const zip = await packWith(f, hist.proofs);
+    const zip = await packWith(f, hist);
     const c = await checkIssuerPack(zip, online(f, hist.observer));
     expect([c.verdict, ids(c, "NOT-VERIFIED")]).toEqual(["NOT-VERIFIED", ["grant-key-history"]]);
     expect(kh(c)).toEqual([0, 1, 2, 3].map((s) => [s, "NOT IN HISTORY", "NOT-VERIFIED"]));
@@ -393,7 +416,7 @@ describe("L-18: a registered JWK Set (configured for the issuer, not fetched)", 
     const f = await fixture();
     const hist = await history(f, [f.wipJwk], [f.wipJwk], "registered");
     expect(hist.url).toBe("urn:chirindo:registered-jwks:https://wip.example");
-    const zip = await packWith(f, hist.proofs);
+    const zip = await packWith(f, hist);
     const c = await checkIssuerPack(zip, online(f, hist.observer));
     expect(c.verdict).toBe("OK");
     expect(c.grant_key_history.map((e) => [e.history, e.state, e.kind])).toEqual([0, 1, 2, 3].map(() => ["IN HISTORY", "PASS", "registered"]));
@@ -413,7 +436,7 @@ describe("L-18: a registered JWK Set (configured for the issuer, not fetched)", 
     expect(r.ok && jsonOf(readZip(r.zip).get("MANIFEST.json")!)["v"]).toBe("issuer-pack/2");
     // Crafted: the provider builds a v3 pack from an honest history, then swaps in the other issuer's.
     const honest = await history(f, [f.wipJwk], [f.wipJwk], "registered");
-    const zip = await packWith(f, honest.proofs);
+    const zip = await packWith(f, honest);
     const name = khMembers(zip)[0]!;
     const at = jsonOf(readZip(zip).get(name)!)["at"];
     const i = TIMES.indexOf(String(at));
@@ -438,5 +461,144 @@ describe("L-18: a registered JWK Set (configured for the issuer, not fetched)", 
     const records = readFileSync(join(dir, "records.jsonl"), "utf8");
     expect(records).toContain('"url":"urn:chirindo:registered-jwks:https://wip.example"');
     await expect(runKeyHistoryJob({ dir, phase: "witness", urls: [], registered: [{ iss: f.wip.iss, jwks: f.wip.entry.jwks }], witnesses: [witnessCfg(f.w)] })).rejects.toThrow(/give no URL/);
+  });
+});
+
+describe("L-18b: a history of a URL is tied to the grant issuer only by grants/issuers.json jwks_url", () => {
+  let f: Fixture;
+  let hist: Awaited<ReturnType<typeof history>>;
+  let zip: Buffer;
+  const fx = async () => {
+    if (f === undefined) {
+      f = await fixture();
+      hist = await history(f, [f.wipJwk], [f.wipJwk]);
+      zip = await packWith(f, hist);
+    }
+    return { f, hist, zip };
+  };
+  const wrongUrl = "https://wip.example/other/jwks.json";
+
+  it("jwksUrlProblem: https with no credentials, query or fragment; http only for 127.0.0.1 or localhost", () => {
+    const { jwksUrlProblem } = keyHistoryModule;
+    for (const ok of ["https://wip.example/.well-known/jwks.json", "https://wip.example:8443/keys", "http://127.0.0.1:8080/jwks.json", "http://localhost/jwks.json"]) expect([ok, jwksUrlProblem(ok)]).toEqual([ok, null]);
+    const bad: [unknown, RegExp][] = [
+      ["http://wip.example/jwks.json", /not https/],
+      ["http://[::1]/jwks.json", /not https/],
+      ["ftp://wip.example/jwks.json", /not https/],
+      ["https://u:p@wip.example/jwks.json", /credentials/],
+      ["https://wip.example/jwks.json?v=1", /query or a fragment/],
+      ["https://wip.example/jwks.json#k", /query or a fragment/],
+      [" https://wip.example/jwks.json", /whitespace/],
+      ["urn:chirindo:registered-jwks:https://wip.example", /not https/],
+      ["", /non-empty string/],
+      [42, /non-empty string/],
+      ["not a url", /whitespace|not a URL/],
+    ];
+    for (const [v, why] of bad) expect(jwksUrlProblem(v)).toMatch(why);
+  });
+
+  it("grantIssuerJwksUrls reads each entry's jwks_url by iss and names a bad one; readIssuers ignores jwks_url and other extra members", () => {
+    const { grantIssuerJwksUrls } = keyHistoryModule;
+    const a = newIssuer("https://a.example");
+    const b = newIssuer("https://b.example");
+    expect([...grantIssuerJwksUrls([{ ...a.entry, jwks_url: "https://a.example/jwks" }, b.entry])]).toEqual([["https://a.example", "https://a.example/jwks"]]);
+    expect(() => grantIssuerJwksUrls([a.entry, { ...b.entry, jwks_url: "http://b.example/jwks" }])).toThrow(/^issuers\[1\]\.jwks_url is not a JWKS URL \(not https/);
+    const plain = readIssuers([a.entry, b.entry]);
+    expect(readIssuers([{ ...a.entry, jwks_url: "not even a URL", note: 1 }, { ...b.entry, jwks_url: 7 }])).toEqual(plain);
+  });
+
+  it("the builder skips a proof of a URL the issuer's entry does not name as its jwks_url: issuer-pack/2, byte for byte as before", async () => {
+    const { f, hist } = await fx();
+    // No jwks_url: the same issuers file as the issuer-pack/2 build, so the same bytes.
+    const none = await buildIssuerPack({ ...f.opts, grantKeyProofsDir: hist.proofs });
+    expect(none.ok && none.zip.equals(f.v2zip)).toBe(true);
+    // Another URL: still issuer-pack/2, nothing under grants/key-history/.
+    const other = await packWith(f, hist, wrongUrl);
+    expect([jsonOf(readZip(other).get("MANIFEST.json")!)["v"], khMembers(other)]).toEqual(["issuer-pack/2", []]);
+    // The jwks_url compared as an exact string: a trailing slash is another URL.
+    const slash = await packWith(f, hist, `${hist.url}/`);
+    expect(jsonOf(readZip(slash).get("MANIFEST.json")!)["v"]).toBe("issuer-pack/2");
+    // The history's own URL: carried.
+    expect(khMembers(await packWith(f, hist))).toHaveLength(4);
+  });
+
+  it("the builder refuses a jwks_url that is not a JWKS URL when it reads key histories; without --grant-key-proofs the grant check ignores it", async () => {
+    const { f, hist } = await fx();
+    for (const bad of ["http://wip.example/jwks.json", "https://wip.example/jwks.json?x=1", "https://u:p@wip.example/jwks.json"]) {
+      const r = await buildIssuerPack({ ...f.opts, grantKeyProofsDir: hist.proofs, grantIssuersFile: issuersFile(f, { jwks_url: bad }) });
+      expect(r.ok ? "built" : [r.refusal, /issuers\[0\]\.jwks_url is not a JWKS URL/.test(r.message)]).toEqual(["invalid-input", true]);
+    }
+    const v2 = await buildIssuerPack({ ...f.opts, grantIssuersFile: issuersFile(f, { jwks_url: "http://wip.example/jwks.json" }) });
+    expect(v2.ok && jsonOf(readZip(v2.zip).get("MANIFEST.json")!)["v"]).toBe("issuer-pack/2");
+    // An issuer-pack/2 checker reads no key history, so the jwks_url is not read either.
+    const c = await checkIssuerPack((v2 as { zip: Buffer }).zip, { expectGrantIssuerThumbprints: [f.wipTp] });
+    expect(c.verdict).toBe("OK");
+  });
+
+  it("checker, the issuer's entry has no jwks_url: NOT CHECKED (NOT-VERIFIED), the history cannot be tied to the issuer", async () => {
+    const { f, hist, zip } = await fx();
+    const c = await checkIssuerPack(withIssuers(f, zip, { ...f.wip.entry }), online(f, hist.observer));
+    expect([c.verdict, ids(c, "NOT-VERIFIED"), ids(c, "FAIL")]).toEqual(["NOT-VERIFIED", ["grant-key-history"], []]);
+    expect(kh(c)).toEqual([0, 1, 2, 3].map((s) => [s, "NOT CHECKED", "NOT-VERIFIED"]));
+    expect(c.grant_key_history.map((e) => [e.kind, e.tie])).toEqual([0, 1, 2, 3].map(() => ["published", null]));
+    const line = c.lines.find((l) => l.includes("NOT CHECKED") || l.includes("was not checked"))!;
+    expect(line).toContain("grants/issuers.json does not say where https://wip.example publishes its keys, so this history cannot be tied to the issuer");
+    expect(line).toContain(`it is a history of ${hist.url}`);
+  });
+
+  it("checker, the entry's jwks_url is another URL: FAIL PROOF FAILS, naming both URLs", async () => {
+    const { f, hist, zip } = await fx();
+    const c = await checkIssuerPack(withIssuers(f, zip, { ...f.wip.entry, jwks_url: wrongUrl }), online(f, hist.observer));
+    expect([c.verdict, ids(c, "FAIL")]).toEqual(["FAIL", ["grant-key-history"]]);
+    expect(kh(c)).toEqual([0, 1, 2, 3].map((s) => [s, "PROOF FAILS", "FAIL"]));
+    expect(c.lines.filter((l) => l.startsWith("FAIL") && l.includes(`is a history of ${hist.url}, not of ${wrongUrl}, where grants/issuers.json says https://wip.example publishes its keys`))).toHaveLength(4);
+  });
+
+  it("checker, a jwks_url that is not a JWKS URL in an issuer-pack/3 pack: FAIL", async () => {
+    const { f, hist, zip } = await fx();
+    const c = await checkIssuerPack(withIssuers(f, zip, { ...f.wip.entry, jwks_url: "http://wip.example/jwks.json" }), online(f, hist.observer));
+    expect([c.verdict, ids(c, "FAIL")]).toEqual(["FAIL", ["grant-key-history"]]);
+    expect(c.lines.some((l) => l.startsWith("FAIL") && l.includes("grants/issuers.json issuers[0].jwks_url (issuer https://wip.example) is not a JWKS URL (not https"))).toBe(true);
+    expect(kh(c)).toEqual([0, 1, 2, 3].map((s) => [s, "PROOF FAILS", "FAIL"]));
+  });
+
+  it("checker, the jwks_url is the history's URL on another origin: IN HISTORY, tied by the provider's statement", async () => {
+    const { f, hist, zip } = await fx();
+    const c = await checkIssuerPack(zip, { expectGrantIssuerThumbprints: [f.wipTp], ...online(f, hist.observer) });
+    expect(c.verdict).toBe("OK");
+    expect(c.grant_key_history.map((e) => [e.history, e.state, e.tie])).toEqual([0, 1, 2, 3].map(() => ["IN HISTORY", "PASS", "provider-statement"]));
+    expect(c.lines.filter((l) => l.startsWith("OK ") && l.includes(`IN HISTORY: in the set served at ${hist.url}, the jwks_url grants/issuers.json gives for the issuer (tied to the issuer by: the provider's statement in grants/issuers.json)`))).toHaveLength(4);
+  });
+
+  it("checker, the jwks_url is on the issuer identifier's own origin: IN HISTORY, tied by same origin", async () => {
+    const { f } = await fx();
+    const same = await history(f, [f.wipJwk], [f.wipJwk], "same-origin");
+    expect(same.url).toBe("https://wip.example/.well-known/jwks.json");
+    const z = await packWith(f, same);
+    const c = await checkIssuerPack(z, { expectGrantIssuerThumbprints: [f.wipTp], ...online(f, same.observer) });
+    expect(c.verdict).toBe("OK");
+    expect(c.grant_key_history.map((e) => [e.history, e.state, e.kind, e.tie])).toEqual([0, 1, 2, 3].map(() => ["IN HISTORY", "PASS", "published", "same-origin"]));
+    const line = c.lines.find((l) => l.startsWith("OK ") && l.includes("IN HISTORY"))!;
+    expect(line).toContain("IN HISTORY: in the set served at https://wip.example/.well-known/jwks.json, the jwks_url grants/issuers.json gives for the issuer (tied to the issuer by: same origin as the issuer identifier)");
+    expect(line).not.toContain("provider's statement");
+  });
+
+  it("a registered set needs no jwks_url: unchanged, IN HISTORY with no tie", async () => {
+    const { f } = await fx();
+    const reg = await history(f, [f.wipJwk], [f.wipJwk], "registered");
+    const z = await packWith(f, reg);
+    const c = await checkIssuerPack(z, online(f, reg.observer));
+    expect(c.verdict).toBe("OK");
+    expect(c.grant_key_history.map((e) => [e.history, e.kind, e.tie])).toEqual([0, 1, 2, 3].map(() => ["IN HISTORY", "registered", null]));
+  });
+
+  it("the wording: no text calls the key location the observer's statement; the limit says what ties it", () => {
+    const limit = KEY_HISTORY_LIMITS["grant 9"]!;
+    expect(limit).toContain("grants/issuers.json");
+    expect(limit).toContain("jwks_url");
+    expect(limit).toContain("the provider's statement unless the URL has the same origin as the issuer identifier");
+    for (const rel of ["README.md", "examples/wag-grant-key-history/README.md", "src/issuer/texts.ts", "src/issuer/pack.ts", "src/cli.ts"]) {
+      expect([rel, readFileSync(join(ROOT, rel), "utf8").includes("observer's statement")]).toEqual([rel, false]);
+    }
   });
 });

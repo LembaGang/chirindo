@@ -42,7 +42,7 @@ import { isPlainObject, jcsSha256, m6Check, parseStrictJson, readInstruction } f
 import { compareInstants, TIME_RE } from "../purchase/time.js";
 import { checkPolicyDigests, type PolicyDigestReport } from "../policy-digest.js";
 import { agentKey, readIssuers, sha256Of, verifyWag, type WagIssuer } from "../wag/verify.js";
-import { registeredIssuerOf } from "../issuer-records/key-history.js";
+import { grantIssuerJwksUrls, jwksUrlProblem, registeredIssuerOf } from "../issuer-records/key-history.js";
 import { KEY_PROOF_VERSION, KEY_PROOF_VERSION_2, verifyKeyProof, type KeyProofResult } from "../issuer-records/key-proof.js";
 import type { ProofWitnessKey } from "../issuer-records/proof.js";
 import { renderPdf, PDF_MAX_BYTES, type PdfLine } from "./pdf.js";
@@ -106,8 +106,11 @@ export interface IssuerPackOptions {
   // each decision citing a grant, the pack carries the proof whose thumbprint
   // is the key the grant verified under and whose `at` is the decision's gate
   // time, when the directory holds one, at grants/key-history/<entry hash>.json;
-  // a pack carrying any is issuer-pack/3. A proof of a URL is preferred to one
-  // of a registered set; a registered set of another issuer is never carried.
+  // a pack carrying any is issuer-pack/3. A proof of a URL is carried only
+  // when that URL is, as an exact string, the jwks_url the --grant-issuers
+  // entry gives for the grant's issuer (L-18b; no normalisation, as the
+  // recorder stores the URL as given), and is preferred to one of a
+  // registered set; a registered set of another issuer is never carried.
   // The builder does not verify the proofs: issuer-pack-check does.
   grantKeyProofsDir?: string;
 }
@@ -396,6 +399,15 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
   const keyHistoryFiles = new Map<string, Buffer>();
   const keyHistoryOf = new Map<string, string>();
   if (opts.grantKeyProofsDir !== undefined) {
+    // L-18b: where the provider says each issuer publishes its keys.
+    let jwksUrls = new Map<string, string>();
+    if (grantIssuers !== null) {
+      try {
+        jwksUrls = grantIssuerJwksUrls(grantIssuers);
+      } catch (e) {
+        refuse("invalid-input", `--grant-issuers ${opts.grantIssuersFile}: ${(e as Error).message}`);
+      }
+    }
     let proofNames: string[];
     try {
       proofNames = readdirSync(opts.grantKeyProofsDir).filter((n) => n.endsWith(".json")).sort();
@@ -411,7 +423,8 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
       return { bytes, url: o["url"] as string, thumbprint: o["thumbprint"] as string, at: o["at"] as string };
     });
     for (const q of keyQueries) {
-      const fits = proofs.filter((p) => p.thumbprint === q.thumbprint && p.at === q.at && (registeredIssuerOf(p.url) === null || registeredIssuerOf(p.url) === q.iss));
+      // A registered set must be this issuer's; a URL must be the issuer's jwks_url.
+      const fits = proofs.filter((p) => p.thumbprint === q.thumbprint && p.at === q.at && (registeredIssuerOf(p.url) === null ? p.url === jwksUrls.get(q.iss) : registeredIssuerOf(p.url) === q.iss));
       const best = fits.find((p) => registeredIssuerOf(p.url) === null) ?? fits[0];
       if (best === undefined) continue;
       const member = `grants/key-history/${q.entryHex}.json`;
@@ -828,8 +841,11 @@ export interface PackCheck {
 // observation's set, as the key may have been added in between). NO HISTORY:
 // the pack carries none for the decision (a NOTE, or FAIL when the person
 // checking requires one). PROOF FAILS: the history does not verify, or is
-// about another key, time or issuer (FAIL). NOT CHECKED: the pack carries one
-// but no witness key was at hand to check it with (NOT-VERIFIED).
+// about another key, time or issuer, or is of a URL other than the jwks_url
+// grants/issuers.json gives for the issuer (FAIL). NOT CHECKED: the pack
+// carries one but it was not checked (NOT-VERIFIED): no witness key was at
+// hand, or it is of a URL and grants/issuers.json gives the issuer no
+// jwks_url, so nothing ties that URL to the issuer (L-18b).
 export type GrantKeyHistoryLabel = "IN HISTORY" | "NOT IN HISTORY" | "NO HISTORY" | "PROOF FAILS" | "NOT CHECKED";
 export interface GrantKeyHistoryEntry {
   session_id: string;
@@ -840,11 +856,16 @@ export interface GrantKeyHistoryEntry {
   history: GrantKeyHistoryLabel;
   // The check state, or null for a NO HISTORY that is only a NOTE.
   state: PackCheckState | null;
-  // The history's URL, and whether it is one the issuer publishes at
-  // ("published", as the observer states it) or the provider's registered set
-  // for this issuer ("registered").
+  // The history's URL, and whether it is a URL keys are served at
+  // ("published") or the provider's registered set for this issuer
+  // ("registered").
   url: string | null;
   kind: "published" | "registered" | null;
+  // L-18b. For a "published" history that is of the jwks_url grants/issuers.json
+  // gives for the issuer, what ties that URL to the issuer: "same-origin" (its
+  // scheme, host and port are the issuer identifier's) or "provider-statement"
+  // (only the provider's statement in grants/issuers.json). Null otherwise.
+  tie: "same-origin" | "provider-statement" | null;
   // fetched_at of the last observation at or before the decision.
   observed_at: string | null;
 }
@@ -1342,6 +1363,19 @@ interface GrantCheckSink {
   keyHistory: GrantKeyHistoryEntry[];
 }
 
+// L-18b: what grants/issuers.json says about where one issuer publishes its keys.
+type StatedJwksUrl = { kind: "none" } | { kind: "url"; url: string } | { kind: "invalid"; problem: string };
+
+// Same scheme, host and port (URL.origin: lower-case host, default port
+// elided). False when either does not parse.
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 interface KeyHistoryCheckOptions {
   v3: boolean;
   witnessKeys: ProofWitnessKey[] | null;
@@ -1389,12 +1423,25 @@ async function checkGrantsAndPolicy(
 
   // The issuers: read, every key's thumbprint computed here, pinned or noted.
   let issuers: WagIssuer[] | null = null;
+  // L-18b, issuer-pack/3: each issuer's jwks_url, where the provider says it publishes its keys.
+  const jwksUrlOf = new Map<string, StatedJwksUrl>();
   if (issuersBytes === undefined) bad("grant-issuers", "grants/issuers.json is missing, so no grant can be verified");
   else {
     try {
       const parsed = strictJsonParse(issuersBytes.toString("utf8"));
       const read = readIssuers(parsed);
       issuers = parsed as WagIssuer[];
+      if (kh.v3) {
+        (parsed as Obj[]).forEach((e, i) => {
+          if (!Object.prototype.hasOwnProperty.call(e, "jwks_url")) return;
+          const problem = jwksUrlProblem(e["jwks_url"]);
+          if (problem === null) jwksUrlOf.set(String(e["iss"]), { kind: "url", url: e["jwks_url"] as string });
+          else {
+            jwksUrlOf.set(String(e["iss"]), { kind: "invalid", problem });
+            bad("grant-key-history", `grants/issuers.json issuers[${i}].jwks_url (issuer ${String(e["iss"])}) is not a JWKS URL (${problem})`);
+          }
+        });
+      }
       const before = [];
       for (const i of read) {
         for (const k of i.keys) {
@@ -1467,7 +1514,7 @@ async function checkGrantsAndPolicy(
     else add("grant", "PASS", line);
     // L-18: was the key the grant verified under in the issuer's published
     // (or registered) set at the decision time?
-    await checkGrantKeyHistory(z, { where, session: chain.session, record, grantMember: name, iss: v.iss, thumbprint: v.key_thumbprint }, kh, out);
+    await checkGrantKeyHistory(z, { where, session: chain.session, record, grantMember: name, iss: v.iss, thumbprint: v.key_thumbprint, stated: jwksUrlOf.get(v.iss) ?? { kind: "none" } }, kh, out);
   }
   if (!kh.v3) {
     // An issuer-pack/2 pack carries no key history; any under grants/ already failed above.
@@ -1494,14 +1541,14 @@ async function checkGrantsAndPolicy(
 // observer or a witness that was not asked reads NOT-VERIFIED, never OK.
 async function checkGrantKeyHistory(
   z: Map<string, Buffer>,
-  d: { where: string; session: string; record: SignedRecord; grantMember: string; iss: string; thumbprint: string },
+  d: { where: string; session: string; record: SignedRecord; grantMember: string; iss: string; thumbprint: string; stated: StatedJwksUrl },
   kh: KeyHistoryCheckOptions,
   out: GrantCheckSink,
 ): Promise<void> {
   const { add, bad, note } = out;
   const at = new Date(d.record.ts).toISOString();
   const member = `grants/key-history/${hexOf(entryHashOfCanonical(jcsBytes(contentOf(d.record))))}.json`;
-  const entry: GrantKeyHistoryEntry = { session_id: d.session, seq: d.record.seq, grant: d.grantMember, key_thumbprint: d.thumbprint, member: null, history: "NO HISTORY", state: null, url: null, kind: null, observed_at: null };
+  const entry: GrantKeyHistoryEntry = { session_id: d.session, seq: d.record.seq, grant: d.grantMember, key_thumbprint: d.thumbprint, member: null, history: "NO HISTORY", state: null, url: null, kind: null, tie: null, observed_at: null };
   out.keyHistory.push(entry);
   const head = `${d.where}: grant key ${d.thumbprint} (issuer ${d.iss})`;
   const bytes = kh.v3 ? z.get(member) : undefined;
@@ -1537,7 +1584,23 @@ async function checkGrantKeyHistory(
   if (url.startsWith("urn:") && regIss === null) return failProof(`names ${JSON.stringify(url)}, neither a URL nor a registered set`);
   if (regIss !== null && regIss !== d.iss) return failProof(`is a history of issuer ${regIss}'s registered set, not of ${d.iss}`);
   entry.kind = regIss !== null ? "registered" : "published";
-  const where = regIss !== null ? "the provider's registered set for it" : `the set served at ${url} (the observer's statement that the issuer publishes its keys there)`;
+  let where = "the provider's registered set for it";
+  if (regIss === null) {
+    // L-18b: a history of a URL is a history of this issuer's keys only when
+    // grants/issuers.json says the issuer publishes its keys at that URL
+    // (exact string: the recorder stores the URL as given).
+    const s = d.stated;
+    if (s.kind === "invalid") return failProof(`cannot be tied to the issuer: grants/issuers.json gives ${d.iss} a jwks_url that is not a JWKS URL (${s.problem})`);
+    if (s.kind === "none") {
+      entry.state = "NOT-VERIFIED";
+      entry.history = "NOT CHECKED";
+      add("grant-key-history", "NOT-VERIFIED", `${head}: ${quoteName(member)} was not checked: grants/issuers.json does not say where ${d.iss} publishes its keys, so this history cannot be tied to the issuer (it is a history of ${url})`);
+      return;
+    }
+    if (url !== s.url) return failProof(`is a history of ${url}, not of ${s.url}, where grants/issuers.json says ${d.iss} publishes its keys`);
+    entry.tie = sameOrigin(s.url, d.iss) ? "same-origin" : "provider-statement";
+    where = `the set served at ${url}, the jwks_url grants/issuers.json gives for the issuer (tied to the issuer by: ${entry.tie === "same-origin" ? "same origin as the issuer identifier" : "the provider's statement in grants/issuers.json"})`;
+  }
   if (kh.witnessKeys === null) {
     // Nothing about the witnessing can be checked, so the history is not read.
     entry.state = "NOT-VERIFIED";

@@ -263,15 +263,18 @@ Issuer pack:
   chain's policy digest state. --grant-key-proofs <dir> (L-18) carries, for
   each decision citing a grant, the key history proof in <dir> (made by
   KeyHistory.proveKey) of the grant issuer's key set at the decision time,
-  about the key the grant verified under; a pack carrying any is
-  issuer-pack/3. issuer-pack-check checks a
+  about the key the grant verified under (a proof of a URL only when it is
+  the jwks_url the --grant-issuers entry gives for that issuer); a pack
+  carrying any is issuer-pack/3. issuer-pack-check checks a
   pack offline from its members alone and ends with VERDICT OK, FAIL or
   NOT-VERIFIED: exit 0 only for OK, 1 for FAIL or NOT-VERIFIED.
   --expect-thumbprint (repeatable) pins the gate key;
   --expect-grant-issuer-thumbprint (repeatable) pins the grant issuer keys;
   for each decision citing a grant it reports the grant key IN HISTORY, NOT
   IN HISTORY, NO HISTORY (a NOTE; FAIL with --require-grant-key-history) or
-  PROOF FAILS. A history reads OK only with its observer pinned
+  PROOF FAILS (NOT CHECKED when a history of a URL cannot be tied to the
+  issuer: grants/issuers.json gives it no jwks_url). A history reads OK
+  only with its observer pinned
   (--expect-key-history-observer, repeatable) and its witness asked
   (--key-history-witness-key with --key-history-witness); otherwise it is
   checked under the pack's own witness key, offline, and reads NOT-VERIFIED;

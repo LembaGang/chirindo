@@ -153,3 +153,40 @@ describe("key-history-keys check-key", () => {
     expect(run(["check-key", "--key-dir", k.dir]).code).toBe(2);
   });
 });
+
+// L-18b: the job reads a grant issuers file for key histories, so an entry's
+// jwks_url must be a JWKS URL there too. The issuer key is made on each run.
+describe("key-history-job --grant-issuers checks each entry's jwks_url", () => {
+  const JOB = join(ROOT, "scripts", "key-history-job.mjs");
+  const issuersWith = (extra: Record<string, unknown>) => {
+    const base = mkdtempSync(join(tmpdir(), "chirindo-job-issuers-"));
+    dirs.push(base);
+    const jwk = { ...generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" }), kid: "k1", use: "sig" };
+    const file = join(base, "grant-issuers.json");
+    writeFileSync(file, JSON.stringify([{ iss: "https://wip.example", jwks: { keys: [jwk] }, ...extra }]));
+    return { base, file };
+  };
+  const job = (args: string[]) => {
+    try {
+      execFileSync(process.execPath, [JOB, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      return { code: 0, err: "" };
+    } catch (e) {
+      const x = e as { status: number; stderr: string };
+      return { code: x.status, err: x.stderr };
+    }
+  };
+
+  it("a jwks_url that is not a JWKS URL: usage error (exit 2), naming the entry; nothing observed", () => {
+    const { base, file } = issuersWith({ jwks_url: "http://wip.example/jwks.json" });
+    const r = job(["--phase", "observe", "--dir", join(base, "history"), "--grant-issuers", file, "--witness-key", "0".repeat(64)]);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("issuers[0].jwks_url is not a JWKS URL (not https");
+  });
+
+  it("a valid jwks_url passes the file check (the run then stops on the missing observer identity, as any run would)", () => {
+    const { base, file } = issuersWith({ jwks_url: "https://wip.example/.well-known/jwks.json" });
+    const r = job(["--phase", "observe", "--dir", join(base, "history"), "--grant-issuers", file, "--witness-key", "0".repeat(64)]);
+    expect(r.code).toBe(2);
+    expect(r.err).not.toContain("jwks_url");
+  });
+});

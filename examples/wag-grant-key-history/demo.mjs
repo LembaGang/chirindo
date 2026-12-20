@@ -8,11 +8,14 @@
 // (the agent's platform) with an EC P-256 key set served on 127.0.0.1, an
 // observer that records that set twice and sends each head to a reference
 // witness running in this process, and a provider whose purchase check
-// decides three purchases on a grant the platform signed. The provider then
-// builds three issuer packs and the script checks each:
+// decides three purchases on a grant the platform signed. Its grant issuers
+// file gives the platform's jwks_url, the local URL the observer records,
+// which ties that history to the platform (L-18b). The provider then builds
+// four issuer packs and the script checks each:
 //
 //   before   no key history carried: issuer-pack/2, VERDICT OK, NO HISTORY notes
-//   after    the history carried: issuer-pack/3, VERDICT OK, IN HISTORY (PASS)
+//   after    the history carried: issuer-pack/3, VERDICT OK, IN HISTORY (PASS),
+//            tied to the issuer by the provider's statement in grants/issuers.json
 //   offline  the same pack, the witness not asked: VERDICT NOT-VERIFIED
 //   tampered a history whose stored key set was edited: VERDICT FAIL
 //
@@ -97,7 +100,11 @@ const header = { typ: "oauth-wag+jwt", alg: "ES256", kid: A.jwk.kid };
 const claims = { iss: ISS, sub: "agent/demo-1", aud: AS, iat: secs("2026-11-05T11:59:50Z"), exp: secs("2026-11-05T12:04:50Z"), jti: "jti-demo-1", scope: "purchase" };
 const input = `${b64(header)}.${b64(claims)}`;
 const grant = `${input}.${sign("sha256", Buffer.from(input), { key: A.priv, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
-const issuers = [{ iss: ISS, jwks: { keys: [A.jwk, B.jwk] } }];
+// jwks_url (L-18b): where the provider says the platform publishes its keys.
+// It ties the history of JWKS_URL to ISS; a history of any other URL would
+// not be carried. Here it is not the issuer's origin, so the tie is the
+// provider's statement.
+const issuers = [{ iss: ISS, jwks: { keys: [A.jwk, B.jwk] }, jwks_url: JWKS_URL }];
 
 const dir = join(WORK, "provider");
 const inputs = join(WORK, "inputs");
@@ -174,8 +181,13 @@ for (const [name, extra, opts, want, version] of runs) {
   const c = await checkIssuerPack(r.zip, opts);
   writeFileSync(join(OUT, `check-${name}.txt`), c.lines.join("\n") + "\n");
   const lines = c.lines.filter((l) => /HISTORY|PROOF FAILS|NOT CHECKED/.test(l));
-  summary.push(`${name}: ${c.pack_version}, VERDICT ${c.verdict}`, ...lines.slice(0, 1).map((l) => `  ${l.length > 300 ? l.slice(0, 300) + "..." : l}`), `  (${lines.length} decision line(s); all in check-${name}.txt)`);
+  summary.push(`${name}: ${c.pack_version}, VERDICT ${c.verdict}`, ...lines.slice(0, 1).map((l) => `  ${l.length > 420 ? l.slice(0, 420) + "..." : l}`), `  (${lines.length} decision line(s); all in check-${name}.txt)`);
   if (c.verdict !== want || c.pack_version !== version) fail(`${name}: got ${c.pack_version} VERDICT ${c.verdict}, expected ${version} VERDICT ${want}`);
+  // L-18b: each IN HISTORY names what ties JWKS_URL to the issuer, here the provider's statement.
+  const inHistory = c.grant_key_history.filter((e) => e.history === "IN HISTORY");
+  if (inHistory.some((e) => e.tie !== "provider-statement") || lines.some((l) => l.includes("IN HISTORY") && !l.includes("tied to the issuer by: the provider's statement in grants/issuers.json"))) {
+    fail(`${name}: an IN HISTORY line does not name the provider's statement as the tie`);
+  }
 }
 await witness.close();
 await new Promise((r) => jwks.close(r));

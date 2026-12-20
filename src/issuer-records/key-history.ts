@@ -236,6 +236,47 @@ export function registeredJwksUrl(iss: string): string {
   return url;
 }
 
+// L-18b. A grant issuers file entry (grants/issuers.json, { iss, jwks }) may
+// carry `jwks_url`: where the provider says that issuer publishes its keys.
+// It is what ties a key history of a URL to the grant's issuer: a history of
+// any other URL is not a history of that issuer's keys. A JWKS URL here is
+// https, with no credentials, query or fragment, and no whitespace or control
+// character; http only for host 127.0.0.1 or localhost (a local demo or test).
+// The recorder stores the URL string exactly as given (no normalisation), so
+// the tie is an exact string match, and this check never rewrites the value.
+// The problem with `v` as a jwks_url, or null when it is one.
+export function jwksUrlProblem(v: unknown): string | null {
+  if (typeof v !== "string" || v.length === 0) return "not a non-empty string";
+  if (/[\s\x00-\x1f\x7f]/.test(v)) return "it holds whitespace or a control character";
+  if (v.includes("?") || v.includes("#")) return "it has a query or a fragment";
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return "not a URL";
+  }
+  if (u.username !== "" || u.password !== "") return "it carries credentials";
+  if (u.protocol === "https:") return null;
+  if (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost")) return null;
+  return "not https (http only for host 127.0.0.1 or localhost)";
+}
+
+// Each entry's jwks_url, by iss, for the entries of a grant issuers file that
+// carry one. Throws a TypeError naming the entry whose jwks_url is not a JWKS
+// URL. Reads only iss and jwks_url; the rest of the entry is readIssuers'
+// (src/wag/verify.ts) to check, which ignores jwks_url.
+export function grantIssuerJwksUrls(issuers: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!Array.isArray(issuers)) throw new TypeError("issuers must be a list of { iss, jwks }");
+  issuers.forEach((e: unknown, i) => {
+    if (!isObj(e) || !Object.prototype.hasOwnProperty.call(e, "jwks_url")) return;
+    const problem = jwksUrlProblem(e["jwks_url"]);
+    if (problem !== null) throw new TypeError(`issuers[${i}].jwks_url is not a JWKS URL (${problem})`);
+    if (typeof e["iss"] === "string") out.set(e["iss"], e["jwks_url"] as string);
+  });
+  return out;
+}
+
 function checkJwksUrl(url: string): void {
   if (registeredIssuerOf(url) !== null) return;
   let u: URL;
