@@ -17,7 +17,10 @@
 //     application/json (media type compared without parameters); OPTIONS and
 //     every other method are refused; no response carries an
 //     Access-Control-* header. With a token, every request needs
-//     "Authorization: Bearer <token>" (compared in constant time).
+//     "Authorization: Bearer <token>" (compared in constant time). The web-page
+//     test is src/loopback.ts, the rule every loopback server chirindo ships
+//     follows (L-05, R373); test/loopback-conformance.test.ts holds all of
+//     them to it.
 //   - POST /v1/traces: OTLP/HTTP protobuf or JSON, optional gzip (src/otlp);
 //     every span becomes one signed tool_call record (decision observed,
 //     decision_source n/a, gate null), appended synchronously in arrival order.
@@ -81,6 +84,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import { OTLP_MAX_BODY_BYTES, OtlpDecodeError, mapTraceBody } from "../otlp/index.js";
 import { GATE_AGENT } from "../receipt.js";
+import { CROSS_ORIGIN, fromWebPage } from "../loopback.js";
 import {
   IDENTITY_FILENAME,
   PRIVATE_KEY_FILENAME,
@@ -212,14 +216,10 @@ export function ipv6Unavailable(code: string | undefined): boolean {
   return code === "EAFNOSUPPORT" || code === "EADDRNOTAVAIL";
 }
 
-// A request a web page made: it carries Origin, or a Sec-Fetch-Site other than
-// "none" (a user typing the URL). OTLP SDKs send neither.
-export function fromWebPage(headers: IncomingMessage["headers"]): string | undefined {
-  if (headers.origin !== undefined) return "origin";
-  const s = headers["sec-fetch-site"];
-  if (s !== undefined && String(s).toLowerCase() !== "none") return "sec-fetch-site";
-  return undefined;
-}
+// A request a web page made (src/loopback.ts, shared by every loopback server
+// chirindo ships, L-05): it carries Origin, or a Sec-Fetch-Site other than
+// "none". OTLP SDKs send neither. Re-exported here for existing importers.
+export { fromWebPage };
 
 // The media type of a Content-Type header: parameters removed, lower case.
 export function mediaType(v: string | string[] | undefined): string {
@@ -738,8 +738,8 @@ export function createOtelReceiver(o: OtelReceiverOptions): OtelReceiver {
     }
     const web = fromWebPage(req.headers);
     if (web !== undefined) {
-      refuse(where, "cross-origin", { header: web });
-      return sendJson(res, 403, { error: "cross-origin" }, { connection: "close" });
+      refuse(where, CROSS_ORIGIN, { header: web });
+      return sendJson(res, 403, { error: CROSS_ORIGIN }, { connection: "close" });
     }
     if (route === undefined) return sendJson(res, 404, { error: "not-found" }, { connection: "close" });
     if (req.method !== "POST") {
