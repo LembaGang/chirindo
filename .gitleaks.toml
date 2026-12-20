@@ -227,3 +227,26 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(^|/)examples/kyapay-issuer-records/README\.md$''']
 regexes = ['''^03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178$''']
+
+[[allowlists]]
+# examples/kyapay-key-history, both proofs: `kid` and every chain entry's
+# `key_thumbprint`/`kid` are the RFC 7638 thumbprint of the made-up observer's
+# PUBLIC key, which the same file carries as `observer_key` (crv/kty/x, no
+# "d"). sha256(JCS({crv,kty,x})) of that key reproduces this value; a reviewer
+# pins it with --expect-thumbprint, so it is public by design.
+description = "Key-history demo proofs: RFC 7638 thumbprint of the made-up observer's public key"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)examples/kyapay-key-history/proof-(before|after)\.json$''']
+regexes = ['''^pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c$''']
+
+[[allowlists]]
+# examples/kyapay-key-history/setup-output.txt: the same observer thumbprint,
+# and the RFC 7638 thumbprint of the made-up issuer's key A, whose public JWK
+# (crv/kty/x/y, no "d") is in jwks-before.json in the same folder and
+# reproduces it. The demo's whole point is to prove A's presence by this value.
+description = "Key-history demo setup output: thumbprints of the made-up observer's and issuer's public keys"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)examples/kyapay-key-history/setup-output\.txt$''']
+regexes = ['''^pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c$''', '''^9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk$''']
