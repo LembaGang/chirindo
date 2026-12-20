@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { WAG_PROBLEMS, agentKey, readIssuers, typOk, verifyWag, type WagIssuer } from "../src/wag/index.js";
 import { ROOT } from "./trial-helpers.js";
+import { AS, grantOf, newIssuer, secs } from "./wag-helpers.js";
 
 const FIX = join(ROOT, "test", "fixtures", "wag");
 const read = (p: string) => readFileSync(join(FIX, p), "utf8");
@@ -62,6 +63,15 @@ describe("WAG vectors", () => {
     for (const bad of ["application/jwt", "oauth-wag+jwt; extra", "oauth-wag+jwt;extra", " oauth-wag+jwt", "oauth-wag+jwt ", "text/oauth-wag+jwt", "application/application/oauth-wag+jwt", "", "JWT", 1, null, undefined]) {
       expect(typOk(bad), String(bad)).toBe(false);
     }
+  });
+
+  it("an iat or exp that is not a whole number (RFC 7519 allows it) is refused as payload-not-strict-json, even with a good signature", () => {
+    const wip = newIssuer();
+    const o = { issuers: [wip.entry], audiences: [AS], at: "2026-11-05T12:00:00.000Z" };
+    const base = { iat: "2026-11-05T11:59:50Z", exp: "2026-11-05T12:04:50Z" };
+    expect(verifyWag(grantOf(wip, base), o)).toMatchObject({ ok: true });
+    expect(verifyWag(grantOf(wip, { ...base, claims: { iat: secs(base.iat) + 0.5 } }), o)).toEqual({ ok: false, problem: "payload-not-strict-json" });
+    expect(verifyWag(grantOf(wip, { ...base, claims: { exp: secs(base.exp) + 0.25 } }), o)).toEqual({ ok: false, problem: "payload-not-strict-json" });
   });
 
   it("a grant outside its time still names its agent, so a deny can record which agent it was", () => {

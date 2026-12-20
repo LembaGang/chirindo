@@ -38,7 +38,9 @@ export const GRANT_LIMITS: Record<string, string> = {
     "Replay is an open issue in draft -02. The gate counts a grant's reuse within a session but does not refuse it, so one grant can stand behind several decisions.",
   "grant 6": "The agent is the pair of the grant's iss and sub, never sub alone. The grant's nickname is never read.",
   "grant 7":
-    "The provider holds the key that signs the pack, so it can remove the grants and relabel a pack as issuer-pack/1. Checkers built before this change read such a pack as OK. This version fails it, so check packs with the current checker.",
+    "A provider holds the key that signs the pack, so it could take the grants out and label the pack issuer-pack/1. The receipts in the chain still name each grant, so this checker fails such a pack; a checker built from earlier code does not look, and could read it as OK.",
+  "grant 8":
+    "The refusal to pack an unexpired grant reads the pack's creation time, which is the generator's clock or the --now the person building the pack gives. It protects the provider from handing out a live credential by mistake; it is not a check a reader of the pack can rely on.",
 };
 export const POLICY_DIGEST_LIMIT =
   "Each chain's policy digest state is recomputed from the chain. Purchase-check receipts carry no gate.policy_digest, so for them the state reads absent. Absent is not a pass: it shows only that no receipt names a policy.";

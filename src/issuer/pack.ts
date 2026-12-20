@@ -1301,7 +1301,7 @@ function checkGrantsAndPolicy(z: Map<string, Buffer>, chains: { session: string;
     const c = checkOf(record)!;
     const decision = (record.event as unknown as Obj)["decision"];
     const reasons = Array.isArray(c["grant_reasons"]) ? (c["grant_reasons"] as string[]) : [];
-    const line = `${where}: ${quoteName(name)} verified under issuer ${v.iss} with computed JWK thumbprint ${v.key_thumbprint}; agent (${v.iss}, ${v.sub}), agent key ${agentKey(v)}; in force at decision seq ${record.seq} time ${record.ts}: ${inForce ? "yes" : "no"}; scope required: ${scopeState}; decision ${String(decision)}, grant reasons: ${reasons.length === 0 ? "none" : reasons.join(" ")}`;
+    const line = `${where}: ${quoteName(name)} verified under issuer ${v.iss} with computed JWK thumbprint ${v.key_thumbprint}; agent (${v.iss}, ${v.sub}), agent key ${agentKey(v)}; aud ${v.aud} (as stated: the pack does not carry the audiences the gate accepted, so the checker reads aud as stated, not as checked against the provider's own authorization server); in force at decision seq ${record.seq} time ${record.ts}: ${inForce ? "yes" : "no"}; scope required: ${scopeState}; decision ${String(decision)}, grant reasons: ${reasons.length === 0 ? "none" : reasons.join(" ")}`;
     const timeReason = reasons.includes("grant-expired") || reasons.includes("grant-not-yet-valid");
     if (grantPins.length > 0 && !grantPins.includes(v.key_thumbprint)) bad("grant", `${line}; the key is not among the pinned grant issuer thumbprints`);
     else if (decision === "allow" && (!inForce || reasons.length > 0 || scopeState === "absent")) bad("grant", `${line}; the gate allowed a decision its grant did not support`);

@@ -9,7 +9,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildIssuerPack, checkIssuerPack, type IssuerPackOptions, type IssuerPackResult } from "../src/issuer/pack.js";
-import { ISSUER_PACK_2_MARKER_PATH, GRANT_LIMITS, POLICY_DIGEST_LIMIT } from "../src/issuer/texts.js";
+import { FIRST_SCREEN_LIMITS, FIRST_SCREEN_LIMITS_2, ISSUER_PACK_2_MARKER_PATH, GRANT_LIMITS, POLICY_DIGEST_LIMIT } from "../src/issuer/texts.js";
 import { readZip } from "../src/issuer/zip.js";
 import { pdfLines } from "../src/issuer/pdf.js";
 import { createPurchaseCheck } from "../src/purchase/check.js";
@@ -120,6 +120,12 @@ describe("WAG-01: issuer-pack/2 scenarios", () => {
       ["3", "no"],
     ]);
     expect(pinned.lines.some((l) => l.includes("scope required: present"))).toBe(true);
+    // aud is printed and read as stated: the pack carries no list of the audiences the gate accepted.
+    const grantLines = pinned.lines.filter((l) => l.startsWith("OK ") && l.includes("in force at decision"));
+    expect(grantLines.length).toBe(4);
+    for (const l of grantLines) {
+      expect(l).toContain("; aud https://as.provider.example (as stated: the pack does not carry the audiences the gate accepted, so the checker reads aud as stated, not as checked against the provider's own authorization server); in force at decision");
+    }
     expect(pinned.lines.some((l) => /^NOTE .* policy digest absent: .* this is not a pass$/.test(l))).toBe(true);
     const unpinned = await checkIssuerPack(zip);
     expect(unpinned.verdict).toBe("OK");
@@ -147,6 +153,12 @@ describe("WAG-01: issuer-pack/2 scenarios", () => {
     expect((ds[3]!["grant"] as Obj)["sub"]).toBe("agent/7f3d9as3");
     const limits = z.get("LIMITS.txt")!.toString("utf8");
     for (const t of [...Object.values(GRANT_LIMITS), POLICY_DIGEST_LIMIT]) expect(limits).toContain(t);
+    expect(Object.keys(GRANT_LIMITS)).toEqual(["grant 1", "grant 2", "grant 3", "grant 4", "grant 5", "grant 6", "grant 7", "grant 8"]);
+    expect(GRANT_LIMITS["grant 7"]).toBe("A provider holds the key that signs the pack, so it could take the grants out and label the pack issuer-pack/1. The receipts in the chain still name each grant, so this checker fails such a pack; a checker built from earlier code does not look, and could read it as OK.");
+    expect(GRANT_LIMITS["grant 8"]).toBe("The refusal to pack an unexpired grant reads the pack's creation time, which is the generator's clock or the --now the person building the pack gives. It protects the provider from handing out a live credential by mistake; it is not a check a reader of the pack can rely on.");
+    expect(FIRST_SCREEN_LIMITS_2).toEqual([...FIRST_SCREEN_LIMITS, "grant 1", "grant 2"]);
+    expect(limits.indexOf("grant 7:")).toBeLessThan(limits.indexOf("grant 8:"));
+    expect(limits.indexOf("grant 8:")).toBeLessThan(limits.indexOf("policy digest:"));
     expect(limits.includes("\u2014")).toBe(false);
     const pdf = pdfLines(z.get("summary.pdf")!).join(" ").replace(/\s+/g, " ");
     for (const t of [...Object.values(GRANT_LIMITS), POLICY_DIGEST_LIMIT]) expect([t, pdf.includes(t)]).toEqual([t, true]);

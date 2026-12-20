@@ -21,7 +21,7 @@ const b64 = (v: unknown) => Buffer.from(JSON.stringify(v), "utf8").toString("bas
 export const secs = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 
 // A grant from `issuer` naming `sub`, issued at iat and expiring at exp (Z instants).
-export function grantOf(issuer: TestIssuer, o: { sub?: string; jti?: string; iat: string; exp: string; scope?: string; aud?: string; header?: Record<string, unknown> }): string {
+export function grantOf(issuer: TestIssuer, o: { sub?: string; jti?: string; iat: string; exp: string; scope?: string; aud?: string; header?: Record<string, unknown>; claims?: Record<string, unknown> }): string {
   const header = { typ: "oauth-wag+jwt", alg: "ES256", kid: issuer.kid, ...(o.header ?? {}) };
   const payload = {
     iss: issuer.iss,
@@ -32,6 +32,7 @@ export function grantOf(issuer: TestIssuer, o: { sub?: string; jti?: string; iat
     jti: o.jti ?? "jti-1",
     nickname: "Booking helper",
     ...(o.scope !== undefined ? { scope: o.scope } : {}),
+    ...(o.claims ?? {}),
   };
   const input = `${b64(header)}.${b64(payload)}`;
   return `${input}.${sign("sha256", Buffer.from(input), { key: issuer.priv, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
