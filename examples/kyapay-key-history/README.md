@@ -175,6 +175,154 @@ Without `--phase`, the script observes and sends checkpoints in one process,
 as before. That is fine for a history that is not pushed anywhere, and wrong
 for one that is.
 
+## Changing the observer key
+
+Every entry in the history is signed by the observer key, and a verifier pins
+that key. If the key has to change (a planned rotation) or is lost, a history
+that simply restarted under a new key would show a break with nothing signed
+across it. So the history carries a signed hand-over instead.
+
+It works with three keys at any time: the current key, which the scheduled job
+uses; the next key, which is kept offline and never goes near the job; and,
+once a hand-over happens, a following key that becomes the new offline key.
+
+- The current key signs a commitment to the next key: a `key-commitment`
+  record holding the next key's RFC 7638 thumbprint (a SHA-256 digest of its
+  public key). The last commitment it signed is the one in force, and each
+  new day's link record repeats it.
+- Planned hand-over: the current key signs a `key-handover` record naming the
+  next key, as its last record. The next key's first session opens with the
+  usual link record, naming that last entry, then commits to the following
+  key.
+- Recovery: the current key is lost and signs nothing more. The committed next
+  key takes over on the strength of the commitment alone: its first session
+  links to the old key's last entry and commits to the following key.
+
+The commands are in `scripts/key-history-keys.mjs`. Each one that writes to
+the history sends nothing to the witness. As with an observation, commit and
+push the history, then run the job's witness phase.
+
+### (a) Make the next key and commit to it
+
+On the machine that will keep the next key offline:
+
+```sh
+node scripts/key-history-keys.mjs new-key --out /offline/next-key
+```
+
+It prints the new key's `kid`. Keep both files in that directory offline and
+back them up somewhere separate. Only the `kid` leaves the machine. Then, where
+the current key is (the scheduled job's environment), with the history checked
+out:
+
+```sh
+node scripts/key-history-keys.mjs commit --dir history \
+  --next-kid <next kid> --witness-key <key_2026_v1 from GET /v5/keys>
+```
+
+Commit and push `history/`, then run the witness phase. The commitment counts
+for a recovery only once a witness receipt covers it. To replace the offline
+key later, make a new one and commit to it the same way: the newer commitment
+replaces the older one. Where the current key and the next key may be on one
+machine, `commit --dir history --next-dir <dir>` makes the key pair in `<dir>`
+and commits to it in one step.
+
+### (b) A planned hand-over
+
+1. Where the current key is, sign the hand-over to the committed key, then
+   push and run the witness phase with the current key:
+
+   ```sh
+   node scripts/key-history-keys.mjs handover --dir history \
+     --next-kid <next kid> --witness-key <key_2026_v1>
+   ```
+
+   From here the current key writes nothing more, so the job's observe phase
+   fails until step 3. Pause the schedule if you do not want those failures.
+2. On the machine that holds the next key, with the pushed history checked
+   out, make the following key and take over:
+
+   ```sh
+   node scripts/key-history-keys.mjs new-key --out /offline/following-key
+   node scripts/key-history-keys.mjs takeover --dir history \
+     --key-dir /offline/next-key --following-kid <following kid> \
+     --witness-key <key_2026_v1>
+   ```
+
+   It refuses unless a witness receipt in the history covers the hand-over.
+   It writes the new key's first session, adds `observer-keys.jsonl` (every
+   key the history has used), and replaces `history/identity.json` with the
+   new key's public identity. Commit and push `history/`.
+3. Replace the job's observer private key (its secret) with
+   `/offline/next-key/private-key.pem`, run the witness phase, and resume the
+   schedule. The job itself is unchanged. The next key is now the current key,
+   and the following key is the new offline key.
+
+### (c) A recovery, when the current key is lost
+
+1. Stop the schedule. Be sure the key is lost, not just out of reach: a
+   recovery is for a key nobody can use any more.
+2. On the machine that holds the next key, with the history checked out:
+
+   ```sh
+   node scripts/key-history-keys.mjs new-key --out /offline/following-key
+   node scripts/key-history-keys.mjs takeover --dir history --recovery \
+     --key-dir /offline/next-key --following-kid <following kid> \
+     --witness-key <key_2026_v1>
+   ```
+
+   It refuses unless the commitment in force at the old key's last entry
+   names this key and a witness receipt in the history covers that
+   commitment. Without `--recovery` it refuses too, so a planned hand-over
+   that was not finished is never taken for a recovery by mistake.
+3. Commit and push `history/`, replace the job's secret as in (b) step 3, run
+   the witness phase, and resume the schedule.
+
+### What a verifier sees
+
+A proof whose range spans a change of key is `key-history-proof/2`. It carries
+each key that took over, and `chirindo key-history-check` adds a `handover`
+line saying which kind it was:
+
+- planned: PASS when the old key's last record, signed by the old key, names
+  the new key, and the new key's first session links to it;
+- recovery: PASS when the commitment in force at the old key's last entry
+  names the new key, and a pinned witness received a head covering that
+  commitment before any head of the new key's session.
+
+It reads FAIL for a take-over by a key no commitment names, a hand-over record
+not signed by the old key, and a commitment no pinned witness received before
+the take-over. Each of those means the proof shows no authority for the new
+key, which is a failed check, not one that could not run. Offline, the proof
+reads NOT-VERIFIED as any other proof does, because the witness was not asked.
+Pin the key the proof starts under with `--expect-thumbprint`. Trust reaches
+the later keys only through the `handover` check. A proof that spans no
+change of key is `key-history-proof/1` and is checked exactly as before.
+
+### What the hand-over does not protect against
+
+- **Losing the next key too.** If the offline next key is lost as well as the
+  current key, no key can take over. The history ends there, and a new one
+  starts with a break that verifiers will see. Keep the offline key backed up
+  apart from the job.
+- **Theft of the next key.** A recovery needs nothing but the committed key,
+  so whoever steals it can take over the history. If you suspect it, commit
+  to a fresh next key at once, while the current key is still yours.
+- **Theft of the current key.** The thief can sign observations, and can sign
+  a new commitment or a hand-over to a key of its own. The commitment protects
+  against the current key being lost, not stolen. Hand over to a fresh key as
+  soon as you suspect theft. Your proofs then show your hand-over, but the
+  thief's records can exist beside them, and a verifier given one proof sees
+  only one of the two.
+- **A planned hand-over to another key.** The tool refuses to hand over to a
+  key other than the committed one, but the verifier accepts any hand-over
+  the old key signed. It rests on the old key's signature alone.
+- **Records that never reached the repository.** The new key links to the old
+  key's last entry in the history. Records the old key wrote that were never
+  pushed are lost with it.
+- **Older verifiers.** A verifier from before this change reads a proof that
+  spans a hand-over as FAIL.
+
 ## What this does not show
 
 - **That the issuer controlled the key.** A proof shows what the URL served

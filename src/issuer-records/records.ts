@@ -51,7 +51,11 @@ export type IssuerRecordType = (typeof RECORD_TYPES)[number];
 // and are chirindo's addition, not part of any draft.
 export const KEY_HISTORY_RECORD_TYPES = ["keyset", "keyset-unchanged"] as const;
 export type KeyHistoryRecordType = (typeof KEY_HISTORY_RECORD_TYPES)[number];
-export type StoredRecordType = IssuerRecordType | "link" | KeyHistoryRecordType;
+// Written only by the key-set history when its observer key changes
+// (key-history.ts, "Changing the observer key"); chirindo's addition.
+export const KEY_CHANGE_RECORD_TYPES = ["key-commitment", "key-handover"] as const;
+export type KeyChangeRecordType = (typeof KEY_CHANGE_RECORD_TYPES)[number];
+export type StoredRecordType = IssuerRecordType | "link" | KeyHistoryRecordType | KeyChangeRecordType;
 
 // The chain entry's tool_name is this prefix plus the record type, so the type
 // is visible in the chain (it is not secret) while the content is not.
@@ -112,6 +116,28 @@ export interface LinkRecord {
   prev_session_id: string;
   prev_count: number;
   prev_last_entry_hash: string;
+  // Key-set history only, member next_kid: the RFC 7638 thumbprint of the
+  // observer's committed next key, restated in each new session while a
+  // commitment is in force, so the commitment in force at any head is always
+  // inside that head's session. Absent when there is no commitment (and
+  // always in issuer-records).
+  [k: string]: Json;
+}
+
+// chirindo's addition, not in any draft. Signed by the current observer key:
+// the RFC 7638 thumbprint of the key that may take over from it. The last one
+// the key signed is the one in force.
+export interface KeyCommitmentRecord {
+  type: "key-commitment";
+  next_kid: string;
+  [k: string]: Json;
+}
+
+// chirindo's addition, not in any draft. The last record the current observer
+// key signs before a planned hand-over: it names the key that takes over.
+export interface KeyHandoverRecord {
+  type: "key-handover";
+  next_kid: string;
   [k: string]: Json;
 }
 
@@ -140,7 +166,8 @@ export interface KeysetUnchangedRecord {
 
 export type IssuerRecord = VerificationRecord | AuthorizationRecord | IssuanceRecord | ChargeRecord;
 export type KeyHistoryRecord = KeysetRecord | KeysetUnchangedRecord;
-export type StoredRecord = IssuerRecord | LinkRecord | KeyHistoryRecord;
+export type KeyChangeRecord = KeyCommitmentRecord | KeyHandoverRecord;
+export type StoredRecord = IssuerRecord | LinkRecord | KeyHistoryRecord | KeyChangeRecord;
 
 export class IssuerRecordError extends Error {
   constructor(
