@@ -1356,9 +1356,19 @@ a proof that `chirindo key-history-check` checks: the key was, or was not, in
 the set the URL served at the last observation at or before `at`, with the
 next observation after it. It proves what the URL served when observed, not
 that the issuer controlled the key, and nothing between two observations.
-The record types are this project's addition, not part of any draft. A
-demo with a made-up issuer against the live witness is in
+It shows publication, not validity: under Mastercard's Verifiable Intent,
+removing a key from the JWKS revokes it, so "the key was published at time
+T" does not mean "a token signed with that key is still valid". The record
+types are this project's addition, not part of any draft. A demo with a
+made-up issuer against the live witness is in
 [`examples/kyapay-key-history/`](examples/kyapay-key-history/README.md).
+
+Running it on a schedule: `scripts/key-history-job.mjs --phase observe`
+records and sends nothing; the job then commits and pushes the history;
+`--phase witness` then sends the heads to the witness, and the job pushes
+the receipts. The push comes before the witness signs, so a failed push
+never leaves the witness holding a head the repository does not have. The
+example's README says why in full.
 
 ## Honesty about what `isError: true` does and doesn't do
 
