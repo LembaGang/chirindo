@@ -40,7 +40,7 @@ import {
   type RecordContent,
   type SignedRecord,
 } from "./vendor/recorder/index.js";
-import type { PurchaseCheckMember } from "./purchase/member.js";
+import type { AnyPurchaseCheckMember } from "./purchase/member.js";
 import { POLICY_DIGEST_RE } from "./policy.js";
 import { GATE_VERSION } from "./version.js";
 
@@ -51,7 +51,7 @@ import { GATE_VERSION } from "./version.js";
 export type GateBlockWithPolicy = GateBlock & { policy_digest?: string };
 export type GateRecordContent = Omit<RecordContent, "gate"> & {
   gate: GateBlockWithPolicy | null;
-  check?: PurchaseCheckMember;
+  check?: AnyPurchaseCheckMember;
 };
 
 export interface GateDecisionAllow {
@@ -118,7 +118,7 @@ export interface ReceiptInputs {
   // top-level `check` member. Only createPurchaseCheck sets it. Omitted ⇒ the
   // key is not a member and the bytes are those of a receipt written before
   // it existed (test/purchase-receipts.test.ts holds this to an 84b52d7 vector).
-  check?: PurchaseCheckMember;
+  check?: AnyPurchaseCheckMember;
   // OPTIONAL — the digest of the policy that made this decision (L-08),
   // "sha256:" + 64 lowercase hex chars, from Policy.digest (src/policy.ts).
   // Written as gate.policy_digest inside the signed bytes, so the receipt

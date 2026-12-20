@@ -1,0 +1,161 @@
+{
+  "generated_by": "test/fixtures/wag/generate.mjs",
+  "audiences": [
+    "https://as.saas.example"
+  ],
+  "issuers_file": "issuers.json",
+  "cases": [
+    {
+      "name": "positive-es256",
+      "file": "vectors/positive-es256.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "ok"
+    },
+    {
+      "name": "positive-eddsa",
+      "file": "vectors/positive-eddsa.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "ok"
+    },
+    {
+      "name": "typ-jwt",
+      "file": "vectors/typ-jwt.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "wrong-typ"
+    },
+    {
+      "name": "typ-at-jwt",
+      "file": "vectors/typ-at-jwt.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "wrong-typ"
+    },
+    {
+      "name": "alg-none",
+      "file": "vectors/alg-none.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "alg-not-allowed"
+    },
+    {
+      "name": "alg-hs256-public-key-secret",
+      "file": "vectors/alg-hs256-public-key-secret.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "alg-not-allowed"
+    },
+    {
+      "name": "header-jwk-attacker-key",
+      "file": "vectors/header-jwk-attacker-key.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "key-in-header"
+    },
+    {
+      "name": "header-jku",
+      "file": "vectors/header-jku.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "key-in-header"
+    },
+    {
+      "name": "crit-present",
+      "file": "vectors/crit-present.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "crit-present"
+    },
+    {
+      "name": "second-issuer-key-under-first-iss",
+      "file": "vectors/second-issuer-key-under-first-iss.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "bad-signature"
+    },
+    {
+      "name": "iss-with-query",
+      "file": "vectors/iss-with-query.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "iss-malformed"
+    },
+    {
+      "name": "iss-trailing-slash",
+      "file": "vectors/iss-trailing-slash.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "iss-unknown"
+    },
+    {
+      "name": "aud-two-member-array",
+      "file": "vectors/aud-two-member-array.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "aud-not-single"
+    },
+    {
+      "name": "aud-other-as",
+      "file": "vectors/aud-other-as.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "aud-unknown"
+    },
+    {
+      "name": "missing-jti",
+      "file": "vectors/missing-jti.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "claim-missing"
+    },
+    {
+      "name": "exp-before-iat",
+      "file": "vectors/exp-before-iat.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "exp-not-after-iat"
+    },
+    {
+      "name": "at-1s-before-iat",
+      "file": "vectors/at-1s-before-iat.jwt",
+      "at": "2026-07-28T20:47:59.000Z",
+      "expect": "not-yet-valid"
+    },
+    {
+      "name": "at-exactly-exp",
+      "file": "vectors/at-exactly-exp.jwt",
+      "at": "2026-07-28T20:53:00.000Z",
+      "expect": "expired"
+    },
+    {
+      "name": "duplicate-sub",
+      "file": "vectors/duplicate-sub.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "payload-not-strict-json"
+    },
+    {
+      "name": "scope-lacks-required",
+      "file": "vectors/scope-lacks-required.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "scope-missing",
+      "requiredScope": "tickets:write"
+    },
+    {
+      "name": "kid-absent-two-keys",
+      "file": "vectors/kid-absent-two-keys.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "kid-missing"
+    },
+    {
+      "name": "kid-unknown",
+      "file": "vectors/kid-unknown.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "kid-unknown"
+    },
+    {
+      "name": "kid-of-eddsa-key-alg-es256",
+      "file": "vectors/kid-of-eddsa-key-alg-es256.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "key-alg-mismatch"
+    },
+    {
+      "name": "two-parts",
+      "file": "vectors/two-parts.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "not-three-parts"
+    }
+  ],
+  "identity": [
+    "identity/same-nickname-a.jwt",
+    "identity/same-nickname-b.jwt",
+    "identity/same-sub-issuer-1.jwt",
+    "identity/same-sub-issuer-2.jwt"
+  ],
+  "identity_at": "2026-07-28T20:49:00.000Z"
+}

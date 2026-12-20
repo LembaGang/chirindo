@@ -4,6 +4,8 @@ Every reason the Chirindo purchase check gives, in `CheckResult.reasons` and in 
 
 The same list is exported as `PURCHASE_REASON_PATTERNS` (`src/purchase/reasons.ts`), and `test/purchase-vocabulary.test.ts` holds this file to it.
 
+A check opened with the `grant` option writes `purchase-check/0.2`. Its `check.reasons` still use exactly this list. The grant's reasons are in a separate list, `check.grant_reasons`, published in [purchase-check-grant-reasons.md](purchase-check-grant-reasons.md).
+
 ## How a reason is read
 
 A reason is a prefix and, for most patterns, a suffix. The suffix is one of:

@@ -164,7 +164,9 @@ Usage:
                        [--witness <base-url> --witness-key <hex|jwk-file> --witness-name <name>
                         | --witness-file-only --witness-key <hex|jwk-file> [--witness-name <name>]]
                        [--now <Z-instant>] [--allow-failed] [--same-party]
-  chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]
+                       [--grant-issuers <issuers.json>] [--grant-required-scope <scope>]
+  chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]...
+                       [--expect-grant-issuer-thumbprint <thumbprint>]... [--json]
   chirindo issuer-proof-check <bundle.json> [--expect-thumbprint <tp>]
                        [--witness-key <hex|jwk-file>]... [--witness <base-url>]...
                        [--witness-name <name>]... [--require <k>] [--offline] [--json]
@@ -246,11 +248,20 @@ Issuer pack:
   a refusal writes no zip, prints one JSON line {"refusal", "message"} and
   exits 2 invalid-input, 3 chain-broken, 4 decision-without-instruction or
   decision-without-args, 5 no-records, 6 consent-missing, 7 shared-chain or
-  several-instructions (one customer per pack). issuer-pack-check checks a
+  several-instructions (one customer per pack), 4 decision-without-grant
+  (a receipt cites a grant whose bytes are not under purchase-grants/), 8
+  grant-unexpired (a carried grant is still in force at the pack's
+  created_at: an unexpired bearer credential never leaves the provider).
+  A pack whose chains hold purchase-check/0.2 receipts (grant checking on)
+  is issuer-pack/2: it carries each cited grant under grants/, the
+  --grant-issuers file as grants/issuers.json (required then), and each
+  chain's policy digest state. issuer-pack-check checks a
   pack offline from its members alone and ends with VERDICT OK, FAIL or
   NOT-VERIFIED: exit 0 only for OK, 1 for FAIL or NOT-VERIFIED.
-  --expect-thumbprint (repeatable) pins the gate key; --json prints one JSON
-  object (v issuer-pack-check-result/1) instead of the lines.
+  --expect-thumbprint (repeatable) pins the gate key;
+  --expect-grant-issuer-thumbprint (repeatable) pins the grant issuer keys;
+  --json prints one JSON object (v issuer-pack-check-result/1) instead of
+  the lines.
 
 Issuer records proof (KYAPay Section 5; not issuer-pack):
   issuer-proof-check checks a proof bundle made by the issuer-records adapter
@@ -1585,7 +1596,7 @@ async function cmdIssuerPack(args: ParsedArgs): Promise<number> {
     const v = args.flags.get(name);
     return typeof v === "string" ? v : undefined;
   };
-  for (const name of ["dir", "out", "instructions-dir", "request-file", "consent-file", "provider-key", "from", "to", "order-ref", "instruction", "charge-file", "key", "jwks", "witness", "witness-key", "witness-name", "now"]) {
+  for (const name of ["dir", "out", "instructions-dir", "request-file", "consent-file", "provider-key", "from", "to", "order-ref", "instruction", "charge-file", "key", "jwks", "witness", "witness-key", "witness-name", "now", "grant-issuers", "grant-required-scope"]) {
     if (args.flags.get(name) === true) return usage(`--${name} takes a value`);
   }
   for (const name of ["dir", "out", "instructions-dir", "request-file", "consent-file", "provider-key"]) {
@@ -1647,6 +1658,8 @@ async function cmdIssuerPack(args: ParsedArgs): Promise<number> {
     ...(jwks !== undefined ? { jwksUrl: jwks } : {}),
     ...(witness !== undefined ? { witness } : {}),
     ...(str("now") !== undefined ? { now: str("now")! } : {}),
+    ...(str("grant-issuers") !== undefined ? { grantIssuersFile: resolvePath(str("grant-issuers")!) } : {}),
+    ...(str("grant-required-scope") !== undefined ? { grantRequiredScope: str("grant-required-scope")! } : {}),
   });
   if (!r.ok) {
     out({ refusal: r.refusal, message: r.message });
@@ -1670,11 +1683,12 @@ async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
   // A pin given with no value is a usage error, never an unpinned check; so is
   // --json given a value (--json=1), which takes none.
   const json = args.flags.get("json");
-  if (args.flags.get("expect-thumbprint") === true || (json !== undefined && json !== true)) {
+  if (args.flags.get("expect-thumbprint") === true || args.flags.get("expect-grant-issuer-thumbprint") === true || (json !== undefined && json !== true)) {
     process.stderr.write("usage: chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]\n");
     return 2;
   }
   const expectThumbprints = args.multi.get("expect-thumbprint") ?? [];
+  const expectGrantIssuerThumbprints = args.multi.get("expect-grant-issuer-thumbprint") ?? [];
   let bytes: Buffer;
   try {
     bytes = readFileSync(resolvePath(p));
@@ -1682,7 +1696,7 @@ async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
     process.stderr.write(`chirindo issuer-pack-check: cannot read ${p} (${(e as NodeJS.ErrnoException).code ?? "error"})\n`);
     return 2;
   }
-  const c = await checkIssuerPack(bytes, { expectThumbprints });
+  const c = await checkIssuerPack(bytes, { expectThumbprints, expectGrantIssuerThumbprints });
   if (json === true) {
     process.stdout.write(
       JSON.stringify({
@@ -1691,6 +1705,8 @@ async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
         provider_thumbprint: c.provider_thumbprint,
         gate_thumbprint: c.gate_thumbprint,
         gate_pinned: c.gate_pinned,
+        // issuer-pack/2 only, so the result for an issuer-pack/1 pack is as before.
+        ...(c.pack_version === "issuer-pack/2" ? { pack_version: c.pack_version, grant_issuer_pinned: c.grant_issuer_pinned, policy_digests: c.policy_digests } : {}),
         checks: c.checks.map((k) => ({ id: k.id, state: k.state, message: k.message })),
       }) + "\n",
     );

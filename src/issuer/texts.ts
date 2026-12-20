@@ -11,6 +11,36 @@
 
 export const ISSUER_PACK_VERSION = "issuer-pack/1";
 
+// WAG-01: the version of a pack that carries grants (grants/) or the chains'
+// policy digest states (pack.json chains[].policy_digest). A pack with
+// neither is still issuer-pack/1, byte for byte.
+export const ISSUER_PACK_VERSION_2 = "issuer-pack/2";
+
+// The member every issuer-pack/2 pack carries at chains/issuer-pack-2.txt.
+// It is there so that the issuer-pack-check of issuer-pack/1 (main c078463),
+// which fails any member under chains/ not named chains/<32 hex>.jsonl, can
+// never print VERDICT OK on a pack whose grants it does not read. The
+// issuer-pack/2 checker requires it, with exactly these bytes.
+export const ISSUER_PACK_2_MARKER =
+  "This is an issuer-pack/2 pack. It carries WIMSE Workload Authorization Grants (grants/) and each chain's policy digest state, which a checker of issuer-pack/1 does not read. Check it with an issuer-pack-check that reads issuer-pack/2.\n";
+export const ISSUER_PACK_2_MARKER_PATH = "chains/issuer-pack-2.txt";
+
+// WAG-01: the limits an issuer-pack/2 pack adds. Plain words, no em dashes.
+export const GRANT_LIMITS: Record<string, string> = {
+  "grant 1":
+    "A grant shows that a platform's key vouched for an agent identifier at that time. It does not show that the agent's owner or the customer consented to the purchase: the instruction carries that.",
+  "grant 2":
+    "Draft -02 of the Workload Authorization Grant defines no revocation. The pack cannot show that the platform had not withdrawn the agent when the gate decided.",
+  "grant 3": "A grant's scope is what the platform asserted in it. It is not what any authorization server granted.",
+  "grant 4":
+    "Who controls an issuer key is the provider's statement in grants/issuers.json, unless the person checking the pack pins the key's thumbprint with --expect-grant-issuer-thumbprint.",
+  "grant 5":
+    "Replay is an open issue in draft -02. The gate counts a grant's reuse within a session but does not refuse it, so one grant can stand behind several decisions.",
+  "grant 6": "The agent is the pair of the grant's iss and sub, never sub alone. The grant's nickname is never read.",
+};
+export const POLICY_DIGEST_LIMIT =
+  "Each chain's policy digest state is recomputed from the chain. Purchase-check receipts carry no gate.policy_digest, so for them the state reads absent. Absent is not a pass: it shows only that no receipt names a policy.";
+
 // Purchase-check limits 1 to 8 and 10 (spec §6: not 9, the MCP gate).
 export const PURCHASE_LIMITS: Record<number, string> = {
   1: "It checks only purchases the provider sends through it. A purchase made around it is not checked, and a deny binds only if the provider obeys it. A repeat allow is not a second purchase.",
@@ -47,18 +77,27 @@ export interface PackLimit {
 
 // Every limit the pack prints, in spec §6's order. L14 only when one party
 // runs both the gate and the witness (--same-party).
-export function packLimits(sameParty: boolean): PackLimit[] {
+// An issuer-pack/2 pack (v2) adds the grant limits and the policy digest
+// limit after them; an issuer-pack/1 pack prints exactly the list it did.
+export function packLimits(sameParty: boolean, v2 = false): PackLimit[] {
   const out: PackLimit[] = [1, 2, 3, 4, 5, 6, 7, 8, 10].map((n) => ({ id: `purchase-check ${n}`, text: PURCHASE_LIMITS[n]! }));
   for (const id of ["L1", "L3", "L7", "L8", "L9", "L12", "L14", "L24", "L25"]) {
     if (id === "L14" && !sameParty) continue;
     out.push({ id, text: BUNDLE_LIMITS[id]! });
   }
   out.push({ id: "pack", text: STATEMENTS_LIMIT });
+  if (v2) {
+    for (const [id, text] of Object.entries(GRANT_LIMITS)) out.push({ id, text });
+    out.push({ id: "policy digest", text: POLICY_DIGEST_LIMIT });
+  }
   return out;
 }
 
 // Spec §6's first screen, in its order.
 export const FIRST_SCREEN_LIMITS = ["purchase-check 2", "purchase-check 1", "purchase-check 6", "purchase-check 7", "L1", "L9", "L3", "pack"];
+// An issuer-pack/2 pack's first screen adds the two grant limits a reader
+// most needs.
+export const FIRST_SCREEN_LIMITS_2 = [...FIRST_SCREEN_LIMITS, "grant 1", "grant 2"];
 
 // Spec §9.
 export const NOT_ENDORSED = "Not reviewed or endorsed by any card network.";

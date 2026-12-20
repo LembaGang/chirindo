@@ -10,6 +10,9 @@
 //   purchase-chains/<session_id>.jsonl          one chain per process session
 //   purchase-chains/<session_id>.jsonl.witness.ndjson   its witness sidecar
 //   purchase-args/<session_id>/<seq>-<32 hex>.json      each receipt's arguments, as JCS bytes
+//   purchase-grants/<session_id>/<64 hex>.jwt            with the grant option: each grant a
+//                                                        receipt names in check.grant, its exact
+//                                                        bytes, named by their sha256
 // Never dir/chains or dir/args, which are the trial recorder's.
 
 import { randomBytes } from "node:crypto";
@@ -46,7 +49,14 @@ import {
 } from "../vendor/recorder/index.js";
 import { cardLimitsOf, checkOptions, judgeInput, judgeLimits, type CardLimitRow, type Prepared } from "./limits.js";
 import { isPlainObject, jcsSha256 } from "./m6.js";
-import { PURCHASE_CHECK_VERSION, type PurchaseCheckMember } from "./member.js";
+import {
+  PURCHASE_CHECK_VERSION,
+  PURCHASE_CHECK_VERSION_GRANT,
+  type AnyPurchaseCheckMember,
+  type PurchaseCheckMember,
+  type PurchaseGrantMember,
+} from "./member.js";
+import { agentKey, readIssuers, sha256Of, verifyWag, type WagIssuer } from "../wag/verify.js";
 import { compareInstants } from "./time.js";
 
 const TOOL_NAME = "check";
@@ -83,12 +93,36 @@ export interface PurchaseCheckOptions {
   // The gate clock, for tests. A clock that throws or answers no ISO UTC
   // calendar instant makes every answer deny record-failed (T0 ruling 4).
   now?: () => string;
+  // Off by default (WAG-01). When set, every check also requires a WIMSE
+  // Workload Authorization Grant (draft-carleton-workload-authz-grant-02) in
+  // CheckInput.grant, verified offline at the decision's own time under the
+  // issuers given here; its findings go in check.grant and
+  // check.grant_reasons, never in check.reasons, and receipts carry check.v
+  // purchase-check/0.2. Unset, the check and its receipts are exactly those
+  // of purchase-check/0.1.
+  grant?: PurchaseGrantOptions;
+}
+
+export interface PurchaseGrantOptions {
+  // The Workload Identity Providers the provider trusts, each with its JWK
+  // Set; keys are never taken from a grant (Section 6.1).
+  issuers: WagIssuer[];
+  // The identifiers accepted as the grant's aud.
+  audiences: string[];
+  // A scope token every grant must carry.
+  requiredScope?: string;
+  // The only mode: a check without a grant that verifies is denied.
+  mode: "require";
 }
 
 export interface CheckInput {
   // The instruction's JSON text, so duplicate members are detectable.
   instruction: string;
   order: unknown;
+  // With the grant option: the grant, a JWT, exactly as the agent presented
+  // it. A bearer credential: it is kept under purchase-grants/ and never
+  // written to a receipt, its arguments, a log line or an error.
+  grant?: string;
 }
 
 export interface CheckResult {
@@ -107,6 +141,15 @@ export interface CheckResult {
   receipt: { seq: number; entry_hash: string } | null;
   // True when this is an earlier allow returned again: not a second purchase.
   repeat: boolean;
+  // Only with the grant option. The grant's reasons, beside `reasons`; the
+  // decision is allow only when both are empty.
+  grant_reasons?: string[];
+  // Only with the grant option: check.grant as recorded, or null.
+  grant?: PurchaseGrantMember | null;
+  // Only with the grant option: how many earlier decisions in this session
+  // (receipts written) cited a grant with the same iss and jti. Reuse is
+  // reported, not denied: draft -02 Section 9 leaves replay open.
+  grant_jti_prior_decisions?: number;
 }
 
 // What checkWitnessed learned about the witness for this decision's record.
@@ -152,6 +195,8 @@ export interface ResolvedPurchaseOptions {
   witness?: WitnessTarget;
   // Set only by a valid awaitWitness option.
   awaitWitnessMs?: number;
+  // Set only by a valid grant option.
+  grant?: { issuers: WagIssuer[]; audiences: string[]; requiredScope?: string };
   now: () => string;
   log: (line: string) => void;
   appendEntry?: typeof appendReceipt;
@@ -168,7 +213,7 @@ function fail(msg: string): never {
 // verify; nothing after it throws.
 export function createPurchaseCheck(options: PurchaseCheckOptions): PurchaseCheck {
   if (typeof options !== "object" || options === null) fail("options must be an object");
-  const { dir, serverLabel = "purchase-check", jwksUri, witness, awaitWitness, now } = options;
+  const { dir, serverLabel = "purchase-check", jwksUri, witness, awaitWitness, now, grant } = options;
   if (typeof dir !== "string" || dir === "") fail("dir must be a non-empty string");
   if (typeof serverLabel !== "string" || serverLabel === "") fail("serverLabel must be a non-empty string");
   if (jwksUri !== undefined) {
@@ -182,12 +227,14 @@ export function createPurchaseCheck(options: PurchaseCheckOptions): PurchaseChec
   }
   if (now !== undefined && typeof now !== "function") fail("now must be a function");
   const awaitWitnessMs = awaitWitness !== undefined ? awaitWitnessMsOf(awaitWitness, witness) : undefined;
+  const grantOptions = grant !== undefined ? grantOptionsOf(grant) : undefined;
   return openPurchaseCheck({
     dir: isAbsolute(dir) ? dir : resolve(process.cwd(), dir),
     serverLabel,
     ...(jwksUri !== undefined ? { jwksUri } : {}),
     ...(witness !== undefined ? { witness: witnessTarget(witness) } : {}),
     ...(awaitWitnessMs !== undefined ? { awaitWitnessMs } : {}),
+    ...(grantOptions !== undefined ? { grant: grantOptions } : {}),
     now: now ?? (() => new Date().toISOString()),
     log: (l) => process.stderr.write(l + "\n"),
   });
@@ -207,6 +254,49 @@ function awaitWitnessMsOf(a: AwaitWitnessOptions, witness: TrialWitnessOptions |
     fail(`awaitWitness.timeoutMs must be a positive integer of at most ${MAX_WITNESS_WAIT_MS} ms (a larger value is refused, not reduced)`);
   }
   return ms;
+}
+
+// The grant option, validated and copied, so a later change to the caller's
+// objects does not reach the check.
+function grantOptionsOf(g: PurchaseGrantOptions): NonNullable<ResolvedPurchaseOptions["grant"]> {
+  if (typeof g !== "object" || g === null) fail("grant must be an object { issuers, audiences, requiredScope?, mode }");
+  if (g.mode !== "require") fail('grant.mode must be "require"');
+  let issuers: WagIssuer[];
+  try {
+    issuers = structuredClone(g.issuers);
+    readIssuers(issuers);
+  } catch (e) {
+    fail(`grant.issuers: ${(e as Error).message}`);
+  }
+  if (!Array.isArray(g.audiences) || g.audiences.length === 0 || !g.audiences.every((a) => typeof a === "string" && a.length > 0)) {
+    fail("grant.audiences must be a non-empty list of non-empty strings");
+  }
+  if (g.requiredScope !== undefined && (typeof g.requiredScope !== "string" || !/^[\x21\x23-\x5B\x5D-\x7E]+$/.test(g.requiredScope))) {
+    fail("grant.requiredScope must be one scope token");
+  }
+  return { issuers, audiences: [...g.audiences], ...(g.requiredScope !== undefined ? { requiredScope: g.requiredScope } : {}) };
+}
+
+// What the gate learned about the grant of one check.
+interface GrantJudgement {
+  reasons: string[];
+  member: PurchaseGrantMember | null;
+  // The sha256 of the grant as presented, when it was a string; null otherwise.
+  presented: string | null;
+  // The grant's text, kept only to be stored when member is set.
+  text: string | null;
+}
+
+// Judges the grant at the decision's own time. Never throws.
+export function judgeGrant(text: unknown, at: string, g: NonNullable<ResolvedPurchaseOptions["grant"]>): GrantJudgement {
+  if (text === undefined) return { reasons: ["grant-missing"], member: null, presented: null, text: null };
+  const presented = typeof text === "string" ? sha256Of(text) : null;
+  const r = verifyWag(text, { issuers: g.issuers, audiences: g.audiences, at, ...(g.requiredScope !== undefined ? { requiredScope: g.requiredScope } : {}) });
+  const v = r.ok ? r.grant : r.grant;
+  const member: PurchaseGrantMember | null =
+    v === undefined ? null : { iss: v.iss, sub: v.sub, agent: agentKey(v), aud: v.aud, jti: v.jti, iat: v.iat, exp: v.exp, scope: v.scope, sha256: v.sha256 };
+  const reasons = r.ok ? [] : r.problem === "expired" ? ["grant-expired"] : r.problem === "not-yet-valid" ? ["grant-not-yet-valid"] : [`grant-invalid:${r.problem}`];
+  return { reasons, member, presented, text: member !== null ? (text as string) : null };
 }
 
 // The trial recorder's witness options, read the same way.
@@ -290,6 +380,24 @@ const isStr = (v: unknown): v is string => typeof v === "string";
 const nullOrStr = (v: unknown) => v === null || isStr(v);
 const strList = (v: unknown) => Array.isArray(v) && v.every(isStr);
 const MEMBER_KEYS = ["v", "instruction_sha256", "order_sha256", "merchant_id", "merchant_order_id", "checkout_ref", "at", "reasons", "exceeded"];
+// purchase-check/0.2: exactly MEMBER_KEYS plus grant and grant_reasons.
+const GRANT_MEMBER_KEYS = [...MEMBER_KEYS, "grant", "grant_reasons"];
+const GRANT_KEYS = ["iss", "sub", "agent", "aud", "jti", "iat", "exp", "scope", "sha256"];
+const isNumericDate = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
+// Why check.grant is malformed, or null.
+function grantMemberProblem(g: unknown): string | null {
+  if (g === null) return null;
+  if (!isPlainObject(g)) return "check.grant is neither null nor an object";
+  const keys = Object.keys(g);
+  if (keys.length !== GRANT_KEYS.length || !GRANT_KEYS.every((k) => keys.includes(k))) return "check.grant does not have exactly its members";
+  if (!isStr(g["iss"]) || !isStr(g["sub"]) || !isStr(g["aud"]) || !isStr(g["jti"])) return "check.grant's names are malformed";
+  if (g["agent"] !== agentKey({ iss: g["iss"], sub: g["sub"] })) return "check.grant.agent is not the agent key of its iss and sub";
+  if (!isNumericDate(g["iat"]) || !isNumericDate(g["exp"])) return "check.grant's times are malformed";
+  if (g["scope"] !== null && !strList(g["scope"])) return "check.grant.scope is neither null nor a list of strings";
+  if (!isStr(g["sha256"]) || !SHA256_RE.test(g["sha256"])) return "check.grant.sha256 is malformed";
+  return null;
+}
 
 // What makes a verified record unusable for the rebuild, or null.
 function recordProblem(r: SignedRecord, sessionId: string): string | null {
@@ -299,15 +407,28 @@ function recordProblem(r: SignedRecord, sessionId: string): string | null {
   if (e["decision"] !== "allow" && e["decision"] !== "deny") return "event.decision is neither allow nor deny";
   const c = (r as unknown as Obj)["check"];
   if (!isPlainObject(c)) return "no check member";
+  // purchase-check/0.1 is read exactly as before WAG-01; purchase-check/0.2
+  // has exactly two members more.
+  const v = c["v"];
+  const expected = v === PURCHASE_CHECK_VERSION ? MEMBER_KEYS : v === PURCHASE_CHECK_VERSION_GRANT ? GRANT_MEMBER_KEYS : null;
+  if (expected === null) return `check.v is neither ${PURCHASE_CHECK_VERSION} nor ${PURCHASE_CHECK_VERSION_GRANT}`;
   const keys = Object.keys(c);
-  if (keys.length !== MEMBER_KEYS.length || !MEMBER_KEYS.every((k) => keys.includes(k))) return "check does not have exactly its members";
-  if (c["v"] !== PURCHASE_CHECK_VERSION) return `check.v is not ${PURCHASE_CHECK_VERSION}`;
+  if (keys.length !== expected.length || !expected.every((k) => keys.includes(k))) return "check does not have exactly its members";
   if (!isStr(c["instruction_sha256"]) || !SHA256_RE.test(c["instruction_sha256"])) return "check.instruction_sha256 is malformed";
   if (!isStr(c["order_sha256"]) || !SHA256_RE.test(c["order_sha256"])) return "check.order_sha256 is malformed";
   if (!isStr(c["merchant_id"]) || !nullOrStr(c["merchant_order_id"]) || !nullOrStr(c["checkout_ref"])) return "check's key parts are malformed";
   if (c["at"] !== r.ts) return "check.at is not the receipt's ts";
   if (!strList(c["reasons"]) || !strList(c["exceeded"])) return "check.reasons or check.exceeded is not a list of strings";
-  if ((e["decision"] === "allow") !== ((c["reasons"] as string[]).length === 0)) return "the decision and check.reasons disagree";
+  if (v === PURCHASE_CHECK_VERSION) {
+    if ((e["decision"] === "allow") !== ((c["reasons"] as string[]).length === 0)) return "the decision and check.reasons disagree";
+    return null;
+  }
+  const gp = grantMemberProblem(c["grant"]);
+  if (gp !== null) return gp;
+  if (!strList(c["grant_reasons"])) return "check.grant_reasons is not a list of strings";
+  const clear = (c["reasons"] as string[]).length === 0 && (c["grant_reasons"] as string[]).length === 0;
+  if ((e["decision"] === "allow") !== clear) return "the decision and check.reasons with check.grant_reasons disagree";
+  if (e["decision"] === "allow" && c["grant"] === null) return "an allow names no grant";
   return null;
 }
 
@@ -375,6 +496,7 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
   }
   const chainsDir = join(o.dir, "purchase-chains");
   const argsRoot = join(o.dir, "purchase-args");
+  const grantsRoot = join(o.dir, "purchase-grants");
   const lockPath = join(chainsDir, ".lock");
   ensureDir(chainsDir);
   ensureDir(argsRoot);
@@ -414,7 +536,7 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
         const problem = recordProblem(r, m[1]!);
         if (problem !== null) fail(`chain ${path} record ${r.seq}: ${problem}`);
         if (r.event.type !== "mcp_call" || r.event.decision !== "allow") continue;
-        const c = (r as unknown as { check: PurchaseCheckMember }).check;
+        const c = (r as unknown as { check: AnyPurchaseCheckMember }).check;
         uses.set(c.instruction_sha256, (uses.get(c.instruction_sha256) ?? 0) + 1);
         const key = JSON.stringify([c.instruction_sha256, c.merchant_id, c.merchant_order_id, c.checkout_ref]);
         if (!allowed.has(key)) {
@@ -430,6 +552,13 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
   const sessionId = randomBytes(16).toString("hex");
   const chainPath = join(chainsDir, `${sessionId}.jsonl`);
   const argsDir = join(argsRoot, sessionId);
+  const grantsDir = join(grantsRoot, sessionId);
+  // Decisions with a receipt in this session per grant (iss, jti): the jti
+  // is the issuer's, so it is read within its issuer (Section 6.1).
+  const jtiSeen = new Map<string, number>();
+  const jtiKey = (m: PurchaseGrantMember) => JSON.stringify([m.iss, m.jti]);
+  const grantFields = (g: GrantJudgement | null): Partial<CheckResult> =>
+    g === null ? {} : { grant_reasons: g.reasons, grant: g.member, grant_jti_prior_decisions: g.member === null ? 0 : (jtiSeen.get(jtiKey(g.member)) ?? 0) };
   let head = { seq: 0, prevHash: genesisPrevHash(sessionId) };
   let chainCreated = false;
   let chainBytes = 0;
@@ -491,10 +620,13 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
     digest: string,
     order: Obj,
     at: string,
+    g: GrantJudgement | null,
   ): CheckResult => {
-    const decided = { exceeded, card_limits, instruction_sha256: digest };
+    const decided = { exceeded, card_limits, instruction_sha256: digest, ...grantFields(g) };
     if (chainBroken) return recordFailed(at, { reasons, ...decided });
-    const args = decision === "allow" ? { order, instruction_sha256: digest } : { order, denied_instruction_sha256: digest };
+    const base = decision === "allow" ? { order, instruction_sha256: digest } : { order, denied_instruction_sha256: digest };
+    // Only with the grant option, so the arguments without it are as before.
+    const args = g === null ? base : { ...base, grant_sha256: g.presented };
     const ah = argsHash(args);
     const seq = head.seq;
     const argsPath = join(argsDir, `${seq}-${ah.slice("sha256:".length, "sha256:".length + 32)}.json`);
@@ -509,7 +641,36 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
       }
       return recordFailed(at, { reasons, ...decided });
     }
-    const member: PurchaseCheckMember = {
+    // The grant's bytes, before the receipt that names them, as the arguments
+    // are. Content-addressed: a grant already stored is left as it is.
+    let grantPath: string | null = null;
+    let grantCreated = false;
+    if (g !== null && g.member !== null) {
+      grantPath = join(grantsDir, `${g.member.sha256.slice("sha256:".length)}.jwt`);
+      try {
+        ensureDir(grantsDir);
+        let same = false;
+        try {
+          same = sha256Of(readFileSync(grantPath)) === g.member.sha256;
+        } catch {
+          same = false;
+        }
+        if (!same) {
+          writeArgs(grantPath, Buffer.from(g.text!, "utf8"));
+          grantCreated = true;
+        }
+      } catch {
+        for (const p of [argsPath, ...(grantCreated ? [grantPath] : [])]) {
+          try {
+            rmSync(p, { force: true });
+          } catch {
+            /* an orphan: no receipt names it */
+          }
+        }
+        return recordFailed(at, { reasons, ...decided });
+      }
+    }
+    const base01: PurchaseCheckMember = {
       v: PURCHASE_CHECK_VERSION,
       instruction_sha256: digest,
       order_sha256: jcsSha256(order),
@@ -520,6 +681,7 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
       reasons,
       exceeded,
     };
+    const member: AnyPurchaseCheckMember = g === null ? base01 : { ...base01, v: PURCHASE_CHECK_VERSION_GRANT, grant: g.member, grant_reasons: g.reasons };
     let entry: SignedRecord;
     try {
       if (!chainCreated) {
@@ -534,17 +696,19 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
         server: o.serverLabel,
         toolName: TOOL_NAME,
         toolArgs: args,
-        decision: decision === "allow" ? { kind: "allow" } : { kind: "deny", reason: reasons.join(" ") },
+        decision: decision === "allow" ? { kind: "allow" } : { kind: "deny", reason: [...reasons, ...(g?.reasons ?? [])].join(" ") },
         ...(o.jwksUri !== undefined ? { jwksUri: o.jwksUri } : {}),
         ts: at,
         head: { seq, prevHash: head.prevHash },
         check: member,
       });
     } catch {
-      try {
-        rmSync(argsPath, { force: true });
-      } catch {
-        /* an orphan: no receipt names it */
+      for (const p of [argsPath, ...(grantCreated && grantPath !== null ? [grantPath] : [])]) {
+        try {
+          rmSync(p, { force: true });
+        } catch {
+          /* an orphan: no receipt names it */
+        }
       }
       if (chainCreated) {
         try {
@@ -561,6 +725,7 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
     const entryHash = entryHashOfCanonical(jcsBytes(contentOf(entry)));
     head = { seq: seq + 1, prevHash: entryHash };
     lastTsMs = Math.max(lastTsMs ?? -Infinity, Date.parse(at));
+    if (g !== null && g.member !== null) jtiSeen.set(jtiKey(g.member), (jtiSeen.get(jtiKey(g.member)) ?? 0) + 1);
     if (decision === "allow") {
       uses.set(digest, (uses.get(digest) ?? 0) + 1);
       allowed.set(keyOf(digest, order), { order_sha256: member.order_sha256, seq, entry_hash: entryHash, at });
@@ -585,31 +750,36 @@ export function openPurchaseCheck(o: ResolvedPurchaseOptions): PurchaseCheck {
     }
     if (lastTsMs !== null && Date.parse(at) + MAX_SKEW_MS < lastTsMs) return recordFailed(at);
 
+    // The grant, judged at the decision's own time, beside the instruction.
+    const g = o.grant !== undefined ? judgeGrant(own(input, "grant"), at, o.grant) : null;
+    const grantClear = g === null || g.reasons.length === 0;
+
     // Steps 1 and 2.
     const r = judgeInput(own(input, "instruction"), own(input, "order"));
     if (!r.ok) {
       const j = r.judgement;
-      if (j.step === 1) return answer({ decision: "deny", reasons: j.reasons, at });
-      return write("deny", j.reasons, [], [], j.instruction_sha256!, j.order!, at);
+      if (j.step === 1) return answer({ decision: "deny", reasons: j.reasons, at, ...grantFields(g) });
+      return write("deny", j.reasons, [], [], j.instruction_sha256!, j.order!, at, g);
     }
     const p: Prepared = r.prepared;
 
-    // Step 2b: the repeat lookup.
+    // Step 2b: the repeat lookup. A repeat is returned only when the grant
+    // (if required) verifies now; otherwise the check is decided afresh.
     const prior = allowed.get(keyOf(p.digest, p.order));
     if (prior !== undefined) {
-      if (prior.order_sha256 !== jcsSha256(p.order)) return write("deny", ["order-ref-reused"], [], [], p.digest, p.order, at);
+      if (prior.order_sha256 !== jcsSha256(p.order)) return write("deny", ["order-ref-reused"], [], [], p.digest, p.order, at, g);
       const validUntil = (p.instruction["constraints"] as Obj)["valid_until"] as string;
-      if (compareInstants(at, validUntil) <= 0) {
+      if (grantClear && compareInstants(at, validUntil) <= 0) {
         // The card limits depend on the instruction and the order alone, so
         // they are the earlier allow's.
         const { card_limits } = cardLimitsOf(p.instruction, p.order, { kid: identity.kid, authorizedAt: at }, 1);
-        return answer({ decision: "allow", reasons: [], card_limits, instruction_sha256: p.digest, at: prior.at, receipt: { seq: prior.seq, entry_hash: prior.entry_hash }, repeat: true });
+        return answer({ decision: "allow", reasons: [], card_limits, instruction_sha256: p.digest, at: prior.at, receipt: { seq: prior.seq, entry_hash: prior.entry_hash }, repeat: true, ...grantFields(g) });
       }
     }
 
     // Steps 3 and 4, then 5.
     const j = judgeLimits(p, { kid: identity.kid, at, usesSoFar: uses.get(p.digest) ?? 0 });
-    return write(j.reasons.length === 0 ? "allow" : "deny", j.reasons, j.exceeded, j.card_limits, p.digest, p.order, at);
+    return write(j.reasons.length === 0 && grantClear ? "allow" : "deny", j.reasons, j.exceeded, j.card_limits, p.digest, p.order, at, g);
   };
 
   const checkOnce = (input: CheckInput): CheckResult => {

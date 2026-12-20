@@ -1014,6 +1014,31 @@ If a process holding the directory ends without closing (a crash, a kill), `<dir
 
 Every reason matches exactly one pattern of the frozen vocabulary of `purchase-check/0.1`, published in [docs/purchase-check-reasons.md](docs/purchase-check-reasons.md) and exported as `PURCHASE_REASON_PATTERNS`. A change to the vocabulary is a new `check.v`.
 
+### The agent's grant (opt-in)
+
+The instruction answers "was the amount within what the customer allowed". It does not say which outside agent asked. With the `grant` option, the check also requires a WIMSE Workload Authorization Grant, as defined in draft-carleton-workload-authz-grant-02 (2 November 2026, an individual Internet-Draft, Intended status Informational). The grant answers "which outside agent was this, and did its platform vouch for it at that moment". The two answers are kept apart and never folded into one.
+
+```js
+const pc = createPurchaseCheck({
+  dir: "./chirindo-data",
+  grant: {
+    issuers: [{ iss: "https://wip.example", jwks: { keys: [/* the platform's public keys */] } }],
+    audiences: ["https://as.provider.example"],
+    requiredScope: "purchase", // optional
+    mode: "require",
+  },
+});
+const r = pc.check({ instruction, order, grant: jwtText });
+// r.reasons: the instruction's reasons; r.grant_reasons: the grant's
+```
+
+- **What is checked.** The grant is verified offline at the decision's own time, under the keys configured for its issuer. The draft says the server "MUST verify the signature only under a key configured or retrieved for the matched registration's issuer identifier - never under key material or key locations carried in the assertion". So a header carrying `jwk`, `jku`, `x5u`, `x5c` or `crit` is refused. Only `ES256` and `EdDSA` are accepted; `none` and every `HS*` are refused. `typ` must be exactly `oauth-wag+jwt`, `iss` must match a configured issuer by simple string comparison, and `aud` must be a single value that is one of the configured audiences.
+- **Who the agent is.** The draft says "The Agent Identifier is opaque and immutable;" and that it "MUST NOT be reassigned to a different Agent". Records for an agent are kept "with its Workload Identity Provider and sub value, never on its sub value alone". So the receipt names the agent as the pair `iss` and `sub`, and as `check.grant.agent`, the SHA-256 of that pair. The grant's `nickname` is never read: the draft says it "MUST NOT be used in an authorization decision or as an identifier".
+- **What the receipt records.** Receipts carry `check.v` `purchase-check/0.2`, the grant's `iss`, `sub`, `agent`, `aud`, `jti`, `iat`, `exp`, `scope` and the SHA-256 of its exact bytes in `check.grant`, and the grant's reasons in `check.grant_reasons`, beside `check.reasons`. A decision is allow only when both lists are empty. The grant's reasons are published in [docs/purchase-check-grant-reasons.md](docs/purchase-check-grant-reasons.md). Without the option, the check and its receipts are `purchase-check/0.1`, byte for byte as before.
+- **The grant itself.** "The assertion is a bearer credential", so the grant is kept under `purchase-grants/<session_id>/<sha256>.jwt` and never written to a receipt, its arguments, a log line or an error.
+- **Replay.** The draft lists replay as an open issue: "whether an Authorization Server is required to reject a jti it has already accepted while the assertion is still valid". The check reports, in `grant_jti_prior_decisions`, how many earlier decisions in the session cited the same `iss` and `jti`. It does not refuse reuse.
+- **What it does not show.** The draft defines no revocation, so a grant that verifies may have been withdrawn by its platform. A grant shows that a platform's key vouched for an agent identifier at that time. It does not show that the agent's owner or the customer consented to the purchase: the instruction carries that. The scope is what the platform asserted, not what any authorization server granted. The draft says "This document covers workloads acting on their own behalf."
+
 ### Mappers
 
 The mappers follow each provider's public documentation as read on 30 Oct 2026; no provider has reviewed or endorsed them.
@@ -1214,7 +1239,8 @@ chirindo issuer-pack --dir <purchase-check-dir> --out <pack.zip> \
   --provider-key <pkcs8-pem> [--charge-file <stated-charge.json>] \
   [--key <identity.json> | --jwks <https-url>] \
   [--witness <base-url> --witness-key <hex|jwk-file> --witness-name <name> | --witness-file-only --witness-key <hex|jwk-file>] \
-  [--now <Z-instant>] [--allow-failed] [--same-party]
+  [--now <Z-instant>] [--allow-failed] [--same-party] \
+  [--grant-issuers <issuers.json>] [--grant-required-scope <scope>]
 ```
 
 - **Selection.** A gate-clock range (start inclusive, end exclusive), one order by merchant and order reference (split at the last colon), or every decision under one instruction.
@@ -1226,6 +1252,8 @@ chirindo issuer-pack --dir <purchase-check-dir> --out <pack.zip> \
 - **`--charge-file`.** Carried in `charge/` as supplied. This package has no evidence-bundle verifier, so no bundle verdict is computed, and `pack.json` says so.
 - **`--now`.** Sets the manifest's creation time and the member times: equal inputs and an equal `--now` give byte-identical zips.
 - **`--same-party`.** Prints L14, for a pack where one party runs both the gate and the witness.
+- **`--grant-issuers`.** Required when a carried decision cites an agent's grant (a `purchase-check/0.2` receipt with `check.grant`): a JSON list of `{"iss", "jwks"}`, the provider's statement of the platforms it trusts. It is carried as `grants/issuers.json` and must verify every cited grant's signature.
+- **`--grant-required-scope`.** The scope the provider states its gate required. The checker then reports it present or absent for each grant; without it, "not stated".
 
 On success it prints `{"out", "manifest_sha256", "members", "failure"}`. The manifest cannot list its own hash, so quote the printed one.
 
@@ -1243,6 +1271,8 @@ A refusal writes no zip and prints one JSON line, `{"refusal", "message"}`:
 | 6 | `consent-missing` | the instruction has no consent entry; `--consent-missing-ok` builds the pack and prints CONSENT NOT SUPPLIED first |
 | 7 | `shared-chain` | a carried chain also holds another instruction's decisions |
 | 7 | `several-instructions` | the selection spans more than one instruction |
+| 4 | `decision-without-grant` | a carried receipt cites a grant whose bytes are not under `purchase-grants/`, or do not hash to its `check.grant.sha256` |
+| 8 | `grant-unexpired` | a carried grant's `exp` is after the pack's creation time: an unexpired bearer credential never leaves the provider, so build the pack after it expires |
 
 `--allow-failed` builds a pack whose chain fails, with the failure as the first line of the PDF and of `pack.json`, so that a dated request can still be answered truthfully.
 
@@ -1264,10 +1294,21 @@ A refusal writes no zip and prints one JSON line, `{"refusal", "message"}`:
 | `request/`, `charge/` | as supplied |
 | `LIMITS.txt` | the limits below, verbatim |
 
+A pack whose chains hold `purchase-check/0.2` receipts (grant checking on), or a chain whose policy digest state is not absent, is `issuer-pack/2`. A pack with neither is `issuer-pack/1`, byte for byte as before. An `issuer-pack/2` pack also carries:
+
+| Member | Holds |
+|---|---|
+| `grants/<sha256-hex>.jwt` | each grant a carried receipt cites, its exact bytes |
+| `grants/issuers.json` | the `--grant-issuers` file: the provider's statement of the platforms it trusts and their keys |
+| `chains/issuer-pack-2.txt` | a fixed text. An `issuer-pack/1` checker fails any member under `chains/` that is not a chain, so it can never print `VERDICT OK` on a pack whose grants it does not read |
+
+Its `pack.json` adds, for each decision, `check_version`, `grant` and `grant_reasons`, and for each chain `policy_digest`, the state of the policy digest report recomputed from the chain. The summary prints the instruction's reasons and the grant's reasons apart, so a decision denied only for its grant never reads "no reasons".
+
 ### Checking a pack
 
 ```
-chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]
+chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... \
+  [--expect-grant-issuer-thumbprint <thumbprint>]... [--json]
 ```
 
 It checks a pack from its members alone, offline. Each check is OK, FAIL or NOT-VERIFIED, and the last line is `VERDICT OK`, `VERDICT FAIL` or `VERDICT NOT-VERIFIED`. It exits 0 only for OK, 1 for FAIL or NOT-VERIFIED, and 2 for a usage or read error.
@@ -1283,7 +1324,13 @@ What it does not show: that the provider key belongs to the provider. Compare th
 
 Before it writes anything to disk, the checker refuses a pack whose member names are absolute, carry a drive letter, contain a `..` segment or a backslash, hold a control, line or paragraph separator, or bidi character, are empty or contain an empty or `.` segment, are longer than 1024 bytes or have a segment longer than 255 bytes, name a file that is also the folder of another member, or would land outside its temp folder. Such a pack fails as a whole. Every member name the checker prints is JSON-quoted, with any such character written as an escape.
 
-With `--json` it prints one JSON object on one line instead of the lines: `{"v":"issuer-pack-check-result/1","verdict","provider_thumbprint","gate_thumbprint","gate_pinned","checks":[{"id","state","message"}]}`, with the same exit codes.
+With `--json` it prints one JSON object on one line instead of the lines: `{"v":"issuer-pack-check-result/1","verdict","provider_thumbprint","gate_thumbprint","gate_pinned","checks":[{"id","state","message"}]}`, with the same exit codes. For an `issuer-pack/2` pack the object also has `pack_version`, `grant_issuer_pinned` and `policy_digests`.
+
+**`issuer-pack/2`.** The checker reads the version from the signed `MANIFEST.json` first. `issuer-pack/1` is checked as above, and fails if it carries anything under `grants/` or a receipt that cites a grant. `issuer-pack/2` must carry `chains/issuer-pack-2.txt` with its fixed text, may carry only the top-level files and folders listed above, and fails on any other member. A version that is neither fails (`pack-version`). It then reports, apart from the instruction's checks:
+- `grant-issuers`: `grants/issuers.json` reads as a list of issuers and their keys, with each key's RFC 7638 thumbprint computed here. With `--expect-grant-issuer-thumbprint` (repeatable), a key outside the pins fails; without it a `NOTE` line says the grant issuer keys came from the pack itself.
+- `grant`: one line per decision that cites a grant. It states the issuer and the computed thumbprint of the key the grant verified under, the agent as the pair (`iss`, `sub`), whether the grant was in force at the decision's time (yes or no), and whether the stated required scope was present, absent or not stated. A grant that does not verify under `grants/issuers.json` is NOT-VERIFIED, never OK. An allow whose grant was not in force, or lacked the stated scope, fails.
+- `grant-binding`: each grant file's sha256 equals the `check.grant.sha256` of the verified receipt that cites it. A mismatch fails, a cited grant the pack lacks fails, and a grant file no decision cites fails.
+- The policy digest of each chain is recomputed from the chain and must equal `pack.json`. For purchase-check chains it reads absent, because purchase-check receipts carry no `gate.policy_digest`. Absent is printed as a `NOTE` and is not a pass.
 
 ### What the pack carries for each category
 
@@ -1321,8 +1368,16 @@ The rule quotes are from the "Visa Core Rules and Visa Product and Service Rules
   - L24: v0.10. For a card payment, the payment proof is the card network's authorization record, which the issuer holds; this bundle neither carries nor verifies it. What this verdict shows is whether the decision and the order the gate recorded were witnessed before the charge's authorization time as stated, and whether that order matches the stated charge: the stated charge and its time are the statements of the person running the verifier, taken from the processor's records.
   - L25: v0.10. The committed order is the agent's statement at decision time, as the gate recorded it: its merchant, items, prices, refundability, dates and places are what the agent's call named. The bundle does not show that the merchant fulfilled that order, that the charge was for it beyond the fields compared, or that an item's attributes are true.
 - **And:** The request, the consent references and any stated charge are the provider's statements, carried as supplied.
+- **An `issuer-pack/2` pack adds:**
+  - grant 1: A grant shows that a platform's key vouched for an agent identifier at that time. It does not show that the agent's owner or the customer consented to the purchase: the instruction carries that.
+  - grant 2: Draft -02 of the Workload Authorization Grant defines no revocation. The pack cannot show that the platform had not withdrawn the agent when the gate decided.
+  - grant 3: A grant's scope is what the platform asserted in it. It is not what any authorization server granted.
+  - grant 4: Who controls an issuer key is the provider's statement in grants/issuers.json, unless the person checking the pack pins the key's thumbprint with --expect-grant-issuer-thumbprint.
+  - grant 5: Replay is an open issue in draft -02. The gate counts a grant's reuse within a session but does not refuse it, so one grant can stand behind several decisions.
+  - grant 6: The agent is the pair of the grant's iss and sub, never sub alone. The grant's nickname is never read.
+  - policy digest: Each chain's policy digest state is recomputed from the chain. Purchase-check receipts carry no gate.policy_digest, so for them the state reads absent. Absent is not a pass: it shows only that no receipt names a policy.
 
-The PDF's first screen holds purchase-check limits 2, 1, 6 and 7, then L1, L9, L3 and that last sentence.
+The PDF's first screen holds purchase-check limits 2, 1, 6 and 7, then L1, L9, L3 and that last sentence; an `issuer-pack/2` pack's also holds grant 1 and grant 2.
 
 ## Issuer records (KYAPay Section 5)
 

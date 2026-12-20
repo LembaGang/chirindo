@@ -1,0 +1,39 @@
+[
+  {
+    "iss": "https://wip.example",
+    "jwks": {
+      "keys": [
+        {
+          "kty": "EC",
+          "x": "7MQuOdRwhwU6x8aZFnG9hv8fhfsz3-WNTx4Tc5KF0VQ",
+          "y": "97uMSgr6pCDBWTj1l6vaLQrUU3jnkMdOUK-mo3RC8pM",
+          "crv": "P-256",
+          "kid": "key-2026-10",
+          "use": "sig"
+        },
+        {
+          "crv": "Ed25519",
+          "x": "I9-VyVF4P5lOJXNcqqNbCXkCnhHZQlJ4b4p9K703edA",
+          "kty": "OKP",
+          "kid": "key-2026-10-ed",
+          "use": "sig"
+        }
+      ]
+    }
+  },
+  {
+    "iss": "https://wip2.example",
+    "jwks": {
+      "keys": [
+        {
+          "kty": "EC",
+          "x": "5RxdwgvPxbfkHO7hWb5aF0i0yHdqjmGlJBClLOuMjMg",
+          "y": "QMwTaC3dszUN0tLjGQb92mBXQTIAhEz2VF8iLdVXj3I",
+          "crv": "P-256",
+          "kid": "key-2026-10",
+          "use": "sig"
+        }
+      ]
+    }
+  }
+]

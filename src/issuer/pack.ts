@@ -40,11 +40,17 @@ import {
 import { collectReceiptsFromWitness, sidecarPathFor, verifyAgainstWitness, type WitnessPub } from "../witness.js";
 import { isPlainObject, jcsSha256, m6Check, parseStrictJson, readInstruction } from "../purchase/m6.js";
 import { compareInstants, TIME_RE } from "../purchase/time.js";
+import { checkPolicyDigests, type PolicyDigestReport } from "../policy-digest.js";
+import { agentKey, readIssuers, sha256Of, verifyWag, type WagIssuer } from "../wag/verify.js";
 import { renderPdf, PDF_MAX_BYTES, type PdfLine } from "./pdf.js";
 import {
   CONSENT_NOT_SUPPLIED,
   FIRST_SCREEN_LIMITS,
+  FIRST_SCREEN_LIMITS_2,
+  ISSUER_PACK_2_MARKER,
+  ISSUER_PACK_2_MARKER_PATH,
   ISSUER_PACK_VERSION,
+  ISSUER_PACK_VERSION_2,
   NOT_CONSENT,
   NOT_ENDORSED,
   NOT_THIS_FORMAT,
@@ -81,6 +87,13 @@ export interface IssuerPackOptions {
   now?: string;
   allowFailed?: boolean;
   sameParty?: boolean;
+  // WAG-01. The provider's statement of the Workload Identity Providers it
+  // trusts: a JSON list of { iss, jwks }. Required when a carried decision
+  // cites a grant (check.grant); carried as grants/issuers.json.
+  grantIssuersFile?: string;
+  // The scope the provider states its gate required of every grant; the
+  // checker then reports it present or absent. Absent: "not stated".
+  grantRequiredScope?: string;
 }
 
 export type Refusal =
@@ -91,7 +104,9 @@ export type Refusal =
   | "no-records"
   | "consent-missing"
   | "shared-chain"
-  | "several-instructions";
+  | "several-instructions"
+  | "decision-without-grant"
+  | "grant-unexpired";
 
 export const REFUSAL_EXIT: Record<Refusal, number> = {
   "invalid-input": 2,
@@ -103,6 +118,11 @@ export const REFUSAL_EXIT: Record<Refusal, number> = {
   // Ruling 1 (one customer per pack); spec §3 gives these no code, so 7.
   "shared-chain": 7,
   "several-instructions": 7,
+  // WAG-01: a receipt cites a grant whose bytes are not in --dir (as
+  // decision-without-args), and a grant still in force at the pack's
+  // created_at: an unexpired bearer credential never leaves the provider.
+  "decision-without-grant": 4,
+  "grant-unexpired": 8,
 };
 
 export type IssuerPackResult =
@@ -167,6 +187,11 @@ interface Decision {
   order_sha256: string;
   args_hash: string;
   witness: string;
+  // issuer-pack/2 only (absent in issuer-pack/1, so its bytes are unchanged):
+  // the receipt's check.v, check.grant and check.grant_reasons.
+  check_version?: string;
+  grant?: Obj | null;
+  grant_reasons?: string[];
 }
 
 const checkOf = (r: SignedRecord) => (r as unknown as { check?: Obj }).check;
@@ -299,6 +324,52 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
     }
   }
 
+  // ---- grants and policy digests (WAG-01) ---------------------------------------
+  // Every receipt in a carried chain that names a grant brings it, so the
+  // checker can bind each one; the chain is carried whole, and so are they.
+  const grantRecords = carried.flatMap((c) => c.records.filter((r) => isPlainObject(checkOf(r)?.["grant"])).map((r) => ({ chain: c, record: r })));
+  const anyV2Record = carried.some((c) => c.records.some((r) => checkOf(r)?.["v"] === "purchase-check/0.2"));
+  const policy = new Map<string, PolicyDigestReport>(carried.map((c) => [c.sessionId, checkPolicyDigests(c.records, [])]));
+  const v2 = anyV2Record || grantRecords.length > 0 || [...policy.values()].some((r) => r.state !== "absent");
+  const grantFiles = new Map<string, Buffer>();
+  let grantIssuers: unknown = null;
+  if (opts.grantRequiredScope !== undefined && !/^[\x21\x23-\x5B\x5D-\x7E]+$/.test(opts.grantRequiredScope)) refuse("invalid-input", "--grant-required-scope must be one scope token");
+  if (grantRecords.length > 0) {
+    if (opts.grantIssuersFile === undefined) refuse("invalid-input", "the carried decisions cite grants (check.grant): --grant-issuers <file> is required, the issuers the provider trusts");
+    grantIssuers = readJsonFile(opts.grantIssuersFile!, "--grant-issuers").value;
+    try {
+      readIssuers(grantIssuers);
+    } catch (e) {
+      refuse("invalid-input", `--grant-issuers ${opts.grantIssuersFile}: ${(e as Error).message}`);
+    }
+    for (const { chain, record } of grantRecords) {
+      const g = checkOf(record)!["grant"] as Obj;
+      const sha = String(g["sha256"]);
+      const at = `chain ${chain.sessionId} record ${record.seq}`;
+      if (!SHA256_RE.test(sha)) refuse("decision-without-grant", `${at}: check.grant.sha256 is malformed`);
+      const path = join(opts.dir, "purchase-grants", chain.sessionId, `${hexOf(sha)}.jwt`);
+      let bytes: Buffer;
+      try {
+        bytes = readFileSync(path);
+      } catch {
+        return refuse("decision-without-grant", `${at} cites grant ${sha}, whose stored bytes are missing (${path})`);
+      }
+      if (sha256Of(bytes) !== sha) refuse("decision-without-grant", `the stored grant ${path} does not hash to ${at}'s check.grant.sha256 ${sha}`);
+      const exp = g["exp"];
+      if (typeof exp !== "number" || exp * 1000 > Date.parse(createdAt)) {
+        refuse("grant-unexpired", `${at} cites grant ${sha}, in force until ${typeof exp === "number" ? new Date(exp * 1000).toISOString() : "an unknown time"}, after the pack's created_at ${createdAt}: an unexpired bearer credential never leaves the provider; build the pack after it expires`);
+      }
+      // The provider's issuers must verify the grant's signature (its time,
+      // audience and scope are the checker's findings, not a refusal).
+      const r = verifyWag(bytes.toString("utf8"), { issuers: grantIssuers as WagIssuer[], audiences: [String(g["aud"])], at: record.ts });
+      const v = r.ok ? r.grant : r.grant;
+      if (v === undefined || v.iss !== g["iss"] || v.sub !== g["sub"] || v.jti !== g["jti"] || agentKey(v) !== g["agent"]) {
+        refuse("invalid-input", `--grant-issuers does not verify the grant ${at} cites (${r.ok ? "its claims differ from the receipt's" : r.problem})`);
+      }
+      grantFiles.set(`grants/${hexOf(sha)}.jwt`, bytes);
+    }
+  }
+
   // ---- verification ------------------------------------------------------------
   const failures: string[] = [];
   const verified = new Map<string, { mode: string; command: string[]; offline: string[]; exit: number; output: string; through: number | null; receivedAt: string | null; receipts: unknown[] | null }>();
@@ -411,6 +482,7 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
       order_sha256: c["order_sha256"] as string,
       args_hash: ah as string,
       witness,
+      ...(v2 ? { check_version: String(c["v"]), grant: isPlainObject(c["grant"]) ? c["grant"] : null, grant_reasons: Array.isArray(c["grant_reasons"]) ? (c["grant_reasons"] as string[]) : [] } : {}),
     });
   }
   decisions.sort((a, b) => compareInstants(a.at, b.at) || (a.session_id < b.session_id ? -1 : a.session_id > b.session_id ? 1 : a.seq - b.seq));
@@ -421,7 +493,8 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
   // ---- the members ---------------------------------------------------------------
   const constraints = isPlainObject(ins!.value["constraints"]) ? ins!.value["constraints"] : {};
   const mapping = mappingRows(consent?.app_login_id !== undefined);
-  const limits = packLimits(opts.sameParty === true);
+  const limits = packLimits(opts.sameParty === true, v2);
+  const packVersion = v2 ? ISSUER_PACK_VERSION_2 : ISSUER_PACK_VERSION;
   const witnessName = opts.witness?.name ?? null;
   const bundleNote =
     charge === null
@@ -453,9 +526,14 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
   members.set("request/request.json", request.bytes);
   if (charge !== null) members.set("charge/charge.json", charge.bytes);
   members.set("LIMITS.txt", Buffer.from(limitsText(limits), "utf8"));
+  if (v2) {
+    members.set(ISSUER_PACK_2_MARKER_PATH, Buffer.from(ISSUER_PACK_2_MARKER, "utf8"));
+    for (const [path, b] of grantFiles) members.set(path, b);
+    if (grantIssuers !== null) members.set("grants/issuers.json", asJson(grantIssuers));
+  }
 
   const packJson = {
-    v: ISSUER_PACK_VERSION,
+    v: packVersion,
     failure,
     consent_supplied: consent !== null,
     notices: { not_endorsed: NOT_ENDORSED, not_this_format: NOT_THIS_FORMAT, not_consent: NOT_CONSENT, rule: RULE_QUOTE },
@@ -472,7 +550,12 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
     decisions,
     chains: carried.map((c) => {
       const v = verified.get(c.sessionId)!;
-      return { session_id: c.sessionId, records: c.records.length, verify: { label: v.mode, exit: v.exit, first_line: v.output.split("\n")[0] ?? "" } };
+      return {
+        session_id: c.sessionId,
+        records: c.records.length,
+        verify: { label: v.mode, exit: v.exit, first_line: v.output.split("\n")[0] ?? "" },
+        ...(v2 ? { policy_digest: policyDigestOf(policy.get(c.sessionId)!) } : {}),
+      };
     }),
     witness_name: witnessName,
     charge_supplied: charge !== null,
@@ -480,18 +563,29 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
     bundle_verdict_note: bundleNote,
     mapping,
     limits,
+    ...(v2
+      ? {
+          grants: {
+            issuers_member: grantIssuers !== null ? "grants/issuers.json" : null,
+            issuers_statement_of: "the provider",
+            required_scope: opts.grantRequiredScope ?? null,
+            required_scope_statement_of: "the provider",
+            members: [...grantFiles.keys()].sort(),
+          },
+        }
+      : {}),
   };
   members.set("pack.json", asJson(packJson));
 
-  let pdf = renderPdf(summaryLines(packJson, decisions, mapping, limits, consent, failure, false));
-  if (pdf.replaced > 0) pdf = renderPdf(summaryLines(packJson, decisions, mapping, limits, consent, failure, true));
+  let pdf = renderPdf(summaryLines(packJson, decisions, mapping, limits, consent, failure, false, v2));
+  if (pdf.replaced > 0) pdf = renderPdf(summaryLines(packJson, decisions, mapping, limits, consent, failure, true, v2));
   if (pdf.bytes.length >= PDF_MAX_BYTES) refuse("invalid-input", `summary.pdf would be ${pdf.bytes.length} bytes, not under ${PDF_MAX_BYTES}`);
   members.set("summary.pdf", pdf.bytes);
 
   // ---- manifest, signature, zip ----------------------------------------------------
   const listed = [...members.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([path, b]) => ({ path, sha256: `sha256:${sha256Hex(b)}`, bytes: b.length }));
   const manifest = {
-    v: ISSUER_PACK_VERSION,
+    v: packVersion,
     generator: { name: "@headlessoracle/chirindo", version: GATE_VERSION, commit: null, commit_note: "the npm package carries no commit id; its version names the release" },
     created_at: createdAt,
     created_at_clock: opts.now !== undefined ? "--now, as the person running the generator gave it" : "the generator's clock",
@@ -510,18 +604,35 @@ async function build(opts: IssuerPackOptions, work: string): Promise<IssuerPackR
   return { ok: true, zip, manifestSha256: `sha256:${sha256Hex(manifestBytes)}`, members: listed, failure, pdfBytes: pdf.bytes.length };
 }
 
+// The state pack.json records for a chain: the report of src/policy-digest.ts
+// with no policy file supplied. The checker recomputes it from the chain.
+export function policyDigestOf(r: PolicyDigestReport): Obj {
+  switch (r.state) {
+    case "absent":
+      return { state: "absent", entries: r.entries };
+    case "unchecked":
+      return { state: "unchecked", entries: r.entries, carrying: r.carrying, digests: r.digests };
+    case "malformed":
+      return { state: "malformed", seq: r.seq };
+    default:
+      // matched and mismatch need a policy file, which is never supplied here.
+      return { state: r.state };
+  }
+}
+
 function limitsText(limits: PackLimit[]): string {
   return limits.map((l) => `${l.id}: ${l.text}`).join("\n\n") + "\n";
 }
 
 function summaryLines(
-  p: { request: Obj; selection: Selection; instruction: Obj; witness_name: string | null; bundle_verdict_note: string; chains: { session_id: string; records: number; verify: { label: string; exit: number; first_line: string } }[] },
+  p: { request: Obj; selection: Selection; instruction: Obj; witness_name: string | null; bundle_verdict_note: string; chains: { session_id: string; records: number; verify: { label: string; exit: number; first_line: string }; policy_digest?: Obj }[]; grants?: { required_scope: string | null; members: string[] } },
   decisions: Decision[],
   mapping: MappingRow[],
   limits: PackLimit[],
   consent: Consent | null,
   failure: string | null,
   replacedNote: boolean,
+  v2 = false,
 ): PdfLine[] {
   const L: PdfLine[] = [];
   const h = (t: string) => L.push({ text: "" }, { text: t, bold: true });
@@ -535,7 +646,7 @@ function summaryLines(
   t(NOT_CONSENT);
   if (replacedNote) t("Characters the PDF font cannot show are printed as ?; pack.json carries the exact text.");
   h("Read first");
-  for (const id of FIRST_SCREEN_LIMITS) {
+  for (const id of v2 ? FIRST_SCREEN_LIMITS_2 : FIRST_SCREEN_LIMITS) {
     const l = limits.find((x) => x.id === id)!;
     t(`${l.id}: ${l.text}`);
   }
@@ -553,12 +664,26 @@ function summaryLines(
   t(consent === null ? "consent reference: NOT SUPPLIED" : `consent reference (the provider's statement): ${consent.reference}`);
   if (consent?.app_login_id !== undefined) t(`APP login ID (the provider's statement): ${consent.app_login_id}`);
   h("Verification of each chain");
-  for (const c of p.chains) t(`chain ${c.session_id}, ${c.records} records: ${c.verify.label}, exit ${c.verify.exit}: ${c.verify.first_line}`);
+  for (const c of p.chains) {
+    t(`chain ${c.session_id}, ${c.records} records: ${c.verify.label}, exit ${c.verify.exit}: ${c.verify.first_line}`);
+    if (c.policy_digest !== undefined) {
+      t(`policy digest: ${String(c.policy_digest["state"])}${c.policy_digest["state"] === "absent" ? " (no receipt names a policy; purchase-check receipts carry none; this is not a pass)" : ""}`, 2);
+    }
+  }
   t(`Settlement verdict: ${p.bundle_verdict_note}`);
+  if (v2 && p.grants !== undefined) {
+    h("Grants (WIMSE Workload Authorization Grants, the agent's platform's statements)");
+    t(`issuers: grants/issuers.json (the provider's statement of the platforms it trusts)`);
+    t(`required scope (the provider's statement): ${p.grants.required_scope ?? "not stated"}`);
+    t(`grant files carried: ${p.grants.members.length}`);
+  }
   h(`Decisions (${decisions.length})`);
+  const listed = (rs: string[]) => (rs.length === 0 ? "no reasons" : rs.join(" "));
   for (const d of decisions.slice(0, PDF_MAX_DECISION_ROWS)) {
-    t(`${d.at}  ${d.decision.toUpperCase()}  ${d.reasons.length === 0 ? "no reasons" : d.reasons.join(" ")}`);
+    if (!v2) t(`${d.at}  ${d.decision.toUpperCase()}  ${listed(d.reasons)}`);
+    else t(`${d.at}  ${d.decision.toUpperCase()}  instruction: ${listed(d.reasons)}; grant: ${d.check_version === "purchase-check/0.2" ? listed(d.grant_reasons ?? []) : "not checked (purchase-check/0.1)"}`);
     t(`merchant ${d.merchant_id}, order ${d.merchant_order_id ?? "-"}, checkout ${d.checkout_ref ?? "-"}; chain ${d.session_id} seq ${d.seq}; witness: ${d.witness}`, 2);
+    if (v2 && d.grant !== undefined && d.grant !== null) t(`agent: iss ${String(d.grant["iss"])}, sub ${String(d.grant["sub"])}; grant jti ${String(d.grant["jti"])}, ${String(d.grant["sha256"])}`, 2);
   }
   if (decisions.length > PDF_MAX_DECISION_ROWS) t(`The other ${decisions.length - PDF_MAX_DECISION_ROWS} decisions are listed in pack.json.`);
   h("What the pack carries for each category");
@@ -585,7 +710,14 @@ export type PackCheckId =
   | "gate-pin"
   | "instruction"
   | "witness-key"
-  | "chain";
+  | "chain"
+  // WAG-01, issuer-pack/2 (pack-version is also given to a pack whose v is
+  // neither issuer-pack/1 nor issuer-pack/2).
+  | "pack-version"
+  | "grant-issuers"
+  | "grant"
+  | "grant-binding"
+  | "policy-digest";
 export interface PackCheckEntry {
   id: PackCheckId;
   state: PackCheckState;
@@ -606,16 +738,40 @@ export interface PackCheck {
   provider_thumbprint: string | null;
   gate_thumbprint: string | null;
   gate_pinned: boolean;
+  // The pack's version as its signed MANIFEST.json states it, or null.
+  pack_version: string | null;
+  // issuer-pack/2: whether grant issuer keys were pinned, and each chain's
+  // recomputed policy digest state.
+  grant_issuer_pinned: boolean;
+  policy_digests: { session_id: string; state: string }[];
 }
 
 export interface PackCheckOptions {
   // Thumbprints the gate key must be among (`--expect-thumbprint`). Empty or
   // absent: the chains are verified under the gate key carried in the pack.
   expectThumbprints?: string[];
+  // Thumbprints every grant issuer key in grants/issuers.json must be among
+  // (`--expect-grant-issuer-thumbprint`). Empty or absent: grants are
+  // verified under the issuer keys carried in the pack, and a NOTE says so.
+  expectGrantIssuerThumbprints?: string[];
 }
 
 const LINE_PREFIX: Record<PackCheckState, string> = { PASS: "OK", FAIL: "FAIL", "NOT-VERIFIED": "NOT-VERIFIED" };
 export const GATE_NOT_PINNED_NOTE = "NOTE gate key not pinned: chains were verified under the keys/gate-identity.json carried in the pack";
+export const GRANT_ISSUER_NOT_PINNED_NOTE =
+  "NOTE grant issuer keys not pinned: grants were verified under the grants/issuers.json carried in the pack, which is the provider's statement of who holds each issuer key";
+
+// issuer-pack/2: the only top-level files and folders a pack may carry.
+const V2_TOP_FILES = new Set(["MANIFEST.json", "MANIFEST.sig", "pack.json", "summary.pdf", "LIMITS.txt"]);
+const V2_FOLDERS = ["chains/", "witness/", "verify/", "args/", "instructions/", "consent/", "keys/", "request/", "charge/", "grants/"];
+const GRANT_FILE_RE = /^grants\/([0-9a-f]{64})\.jwt$/;
+const jsonEqual = (a: unknown, b: unknown) => {
+  try {
+    return jcs(a) === jcs(b);
+  } catch {
+    return false;
+  }
+};
 
 // Internal (not a package export): the second name guard. True when the
 // member name resolves inside `dir`. readZip has already refused absolute,
@@ -672,6 +828,9 @@ function manifestProblem(manifest: unknown): string | null {
 export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOptions = {}): Promise<PackCheck> {
   const { readZip, UnsafeMemberNameError } = await import("./zip.js");
   const pins = options.expectThumbprints ?? [];
+  const grantPins = options.expectGrantIssuerThumbprints ?? [];
+  let packVersion: string | null = null;
+  const policyDigests: { session_id: string; state: string }[] = [];
   const checks: PackCheckEntry[] = [];
   const lines: string[] = [];
   let providerTp: string | null = null;
@@ -696,6 +855,9 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
       provider_thumbprint: providerTp,
       gate_thumbprint: gateTp,
       gate_pinned: pins.length > 0,
+      pack_version: packVersion,
+      grant_issuer_pinned: grantPins.length > 0,
+      policy_digests: policyDigests,
     };
   };
 
@@ -747,6 +909,47 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
     if (problem !== null) {
       bad("manifest", problem);
       return done();
+    }
+    // The version, from the signed manifest, before any member is read for
+    // what it means. issuer-pack/1 is checked as before WAG-01; issuer-pack/2
+    // as below; any other value fails.
+    const mv = manifest["v"];
+    packVersion = typeof mv === "string" ? mv : null;
+    if (mv !== ISSUER_PACK_VERSION && mv !== ISSUER_PACK_VERSION_2) {
+      bad("pack-version", `MANIFEST.json v is ${JSON.stringify(mv ?? null)}, neither ${ISSUER_PACK_VERSION} nor ${ISSUER_PACK_VERSION_2}`);
+      return done();
+    }
+    const v2 = mv === ISSUER_PACK_VERSION_2;
+    let packJson: Obj | null = null;
+    const pj = z.get("pack.json");
+    if (pj !== undefined) {
+      try {
+        const parsed = strictJsonParse(pj.toString("utf8"));
+        if (isPlainObject(parsed)) packJson = parsed;
+      } catch {
+        packJson = null;
+      }
+    }
+    if (v2 && packJson === null) bad("pack-version", "pack.json is missing or does not read as a JSON object");
+    if (packJson !== null && packJson["v"] !== mv) bad("pack-version", `pack.json v ${JSON.stringify(packJson["v"] ?? null)} is not MANIFEST.json v ${JSON.stringify(mv)}`);
+    if (v2) {
+      const marker = z.get(ISSUER_PACK_2_MARKER_PATH);
+      if (marker === undefined || !marker.equals(Buffer.from(ISSUER_PACK_2_MARKER, "utf8"))) bad("pack-version", `${quoteName(ISSUER_PACK_2_MARKER_PATH)} is missing or not its fixed text`);
+      for (const p of [...z.keys()].sort()) {
+        if (V2_TOP_FILES.has(p)) continue;
+        const folder = V2_FOLDERS.find((f) => p.startsWith(f));
+        if (folder === undefined) bad("members", `${quoteName(p)}: not a member an issuer-pack/2 pack carries`);
+        else if (folder === "grants/" && p !== "grants/issuers.json" && !GRANT_FILE_RE.test(p)) bad("grant-binding", `${quoteName(p)}: a member under grants/ that is neither grants/issuers.json nor grants/<64 lower-case hex>.jwt`);
+      }
+      for (const p of [...z.keys()].filter((k) => !k.startsWith("grants/") && aliasKey(k).startsWith("grants/"))) {
+        bad("member-names", `${quoteName(p)}: a member under a folder that differs from grants/ only by case or Unicode normalization`);
+      }
+    } else {
+      // An issuer-pack/1 pack carries no grant: one that does is not a pack
+      // this version's builder writes, and its grants would go unread.
+      for (const p of [...z.keys()].filter((k) => k.startsWith("grants/") || k === ISSUER_PACK_2_MARKER_PATH).sort()) {
+        bad("pack-version", `${quoteName(p)}: an issuer-pack/1 pack carries no grants and no issuer-pack/2 marker`);
+      }
     }
     const listed = manifest["members"] as { path: string; sha256: string; bytes: number }[];
     const names = new Set(listed.map((m) => m.path));
@@ -833,7 +1036,7 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
     // Which members are chains. A member under chains/ with another name, or
     // under witness/ for no chain the pack carries, fails; none is skipped.
     const chainNames: string[] = [];
-    for (const p of [...z.keys()].filter((k) => k.startsWith("chains/")).sort()) {
+    for (const p of [...z.keys()].filter((k) => k.startsWith("chains/") && !(v2 && k === ISSUER_PACK_2_MARKER_PATH)).sort()) {
       if (CHAIN_MEMBER_RE.test(p)) chainNames.push(p);
       else bad("chain", `${quoteName(p)}: a member under chains/ that is not named chains/<32 lower-case hex>.jsonl`);
     }
@@ -898,6 +1101,7 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
         }
       }
 
+      const verifiedChains: { session: string; member: string; records: SignedRecord[] }[] = [];
       for (const [i, p] of chainNames.entries()) {
         try {
           const session = p.slice("chains/".length, -".jsonl".length);
@@ -909,6 +1113,8 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
             bad("chain", `${quoteName(p)}: ${f.line.split("\n")[0]}`);
             continue;
           }
+          // Only a chain that verifies says what its receipts are.
+          verifiedChains.push({ session, member: p, records: readChainFile(chainPath).records });
           // The chain's witness evidence: the sidecar the gate wrote, and the
           // receipts the pack's builder collected from the witness. Each one the
           // pack carries is checked; none is skipped, and one that passes does
@@ -961,6 +1167,13 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
           bad("chain", `${quoteName(p)}: ${errorText(e)}`);
         }
       }
+      if (v2) checkGrantsAndPolicy(z, verifiedChains, packJson, grantPins, { add, bad, note: (l) => lines.push(l), policyDigests });
+      else {
+        for (const c of verifiedChains) {
+          const r = c.records.find((x) => isPlainObject(checkOf(x)?.["grant"]) || checkOf(x)?.["v"] === "purchase-check/0.2");
+          if (r !== undefined) bad("grant", `${quoteName(c.member)} record ${r.seq} is a purchase-check/0.2 receipt, which an issuer-pack/1 pack cannot carry: its grant would go unread`);
+        }
+      }
     } finally {
       // The cleanup never replaces the result.
       try {
@@ -977,4 +1190,129 @@ export async function checkIssuerPack(zipBytes: Buffer, options: PackCheckOption
     bad("zip", `unexpected error: ${errorText(e)}`);
     return done();
   }
+}
+
+interface GrantCheckSink {
+  add: (id: PackCheckId, state: PackCheckState, message: string) => void;
+  bad: (id: PackCheckId, message: string) => void;
+  note: (line: string) => void;
+  policyDigests: { session_id: string; state: string }[];
+}
+
+// issuer-pack/2: the grant issuers, each grant against the verified receipts
+// that cite it, and each chain's policy digest state, recomputed. The grant's
+// findings are reported apart from the instruction's: which agent, under
+// which issuer key, in force at the decision or not, the required scope.
+function checkGrantsAndPolicy(z: Map<string, Buffer>, chains: { session: string; member: string; records: SignedRecord[] }[], packJson: Obj | null, grantPins: string[], out: GrantCheckSink): void {
+  const { add, bad, note } = out;
+
+  // Policy digests (L-08): recomputed, compared with pack.json, never a pass.
+  const stated = Array.isArray(packJson?.["chains"]) ? (packJson!["chains"] as unknown[]) : [];
+  for (const c of chains) {
+    const mine = policyDigestOf(checkPolicyDigests(c.records, []));
+    out.policyDigests.push({ session_id: c.session, state: String(mine["state"]) });
+    const entry = stated.find((e) => isPlainObject(e) && e["session_id"] === c.session) as Obj | undefined;
+    if (entry === undefined || !jsonEqual(entry["policy_digest"], mine)) {
+      bad("policy-digest", `${quoteName(c.member)}: pack.json chains[].policy_digest ${JSON.stringify(entry?.["policy_digest"] ?? null)} is not the state recomputed from the chain, ${JSON.stringify(mine)}`);
+    } else if (mine["state"] === "malformed") {
+      bad("policy-digest", `${quoteName(c.member)}: record ${String(mine["seq"])} carries a gate.policy_digest that is not sha256: and 64 lowercase hex digits`);
+    } else if (mine["state"] === "absent") {
+      note(`NOTE ${quoteName(c.member)} policy digest absent: none of its ${String(mine["entries"])} receipts carries gate.policy_digest (purchase-check receipts carry none); this is not a pass`);
+    } else {
+      note(`NOTE ${quoteName(c.member)} policy digest present, unchecked: ${String(mine["carrying"])} of ${String(mine["entries"])} receipts carry ${JSON.stringify(mine["digests"])}; the pack carries no policy file to compare`);
+    }
+  }
+
+  // The receipts that cite a grant, from chains that verified.
+  const citing = chains.flatMap((c) => c.records.filter((r) => isPlainObject(checkOf(r)?.["grant"])).map((r) => ({ chain: c, record: r, grant: checkOf(r)!["grant"] as Obj })));
+  const grantFiles = [...z.keys()].filter((k) => GRANT_FILE_RE.test(k)).sort();
+  const issuersBytes = z.get("grants/issuers.json");
+  if (citing.length === 0 && grantFiles.length === 0 && issuersBytes === undefined) return;
+
+  // The issuers: read, every key's thumbprint computed here, pinned or noted.
+  let issuers: WagIssuer[] | null = null;
+  if (issuersBytes === undefined) bad("grant-issuers", "grants/issuers.json is missing, so no grant can be verified");
+  else {
+    try {
+      const parsed = strictJsonParse(issuersBytes.toString("utf8"));
+      const read = readIssuers(parsed);
+      issuers = parsed as WagIssuer[];
+      const before = [];
+      for (const i of read) {
+        for (const k of i.keys) {
+          if (grantPins.length > 0 && !grantPins.includes(k.thumbprint)) before.push(`${i.iss} key ${k.thumbprint}`);
+        }
+      }
+      const listing = read.map((i) => `${i.iss} (${i.keys.map((k) => `${k.alg} ${k.thumbprint}`).join(", ")})`).join("; ");
+      if (before.length > 0) bad("grant-issuers", `grants/issuers.json names issuer keys outside the pinned thumbprints (${grantPins.join(", ")}): ${before.join("; ")}`);
+      else add("grant-issuers", "PASS", `grants/issuers.json: ${read.length} issuer(s), computed RFC 7638 thumbprints: ${listing}${grantPins.length > 0 ? "; every key is pinned" : ""}`);
+    } catch (e) {
+      issuers = null;
+      bad("grant-issuers", `grants/issuers.json does not read as a list of { iss, jwks } (${errorText(e)})`);
+    }
+  }
+  if (grantPins.length === 0) note(GRANT_ISSUER_NOT_PINNED_NOTE);
+
+  const requiredScope = isPlainObject(packJson?.["grants"]) ? (packJson!["grants"] as Obj)["required_scope"] : null;
+  const cited = new Set<string>();
+  let bindingFailed = false;
+  for (const { chain, record, grant } of citing) {
+    const where = `${quoteName(chain.member)} seq ${record.seq}`;
+    const sha = String(grant["sha256"]);
+    const name = SHA256_RE.test(sha) ? `grants/${hexOf(sha)}.jwt` : null;
+    if (name === null || !z.has(name)) {
+      bad("grant-binding", `${where} cites grant ${JSON.stringify(sha)}, which the pack does not carry`);
+      bindingFailed = true;
+      continue;
+    }
+    cited.add(name);
+    const bytes = z.get(name)!;
+    if (sha256Of(bytes) !== sha) {
+      bad("grant-binding", `${quoteName(name)}: its sha256 ${sha256Of(bytes)} is not the check.grant.sha256 ${sha} of the verified receipt ${where}`);
+      bindingFailed = true;
+      continue;
+    }
+    if (issuers === null) {
+      add("grant", "NOT-VERIFIED", `${where}: ${quoteName(name)} was not verified, because grants/issuers.json does not read`);
+      continue;
+    }
+    const aud = String(grant["aud"]);
+    let r;
+    try {
+      r = verifyWag(bytes.toString("utf8"), { issuers, audiences: [aud], at: record.ts });
+    } catch (e) {
+      add("grant", "NOT-VERIFIED", `${where}: ${quoteName(name)} could not be verified (${errorText(e)})`);
+      continue;
+    }
+    const v = r.ok ? r.grant : r.grant;
+    if (v === undefined) {
+      add("grant", "NOT-VERIFIED", `${where}: ${quoteName(name)} does not verify under grants/issuers.json (${r.ok ? "" : r.problem})`);
+      continue;
+    }
+    const same = v.iss === grant["iss"] && v.sub === grant["sub"] && v.aud === grant["aud"] && v.jti === grant["jti"] && v.iat === grant["iat"] && v.exp === grant["exp"] && agentKey(v) === grant["agent"] && jsonEqual(v.scope, grant["scope"]);
+    if (!same) {
+      bad("grant-binding", `${quoteName(name)}: its claims are not the check.grant the receipt ${where} records`);
+      bindingFailed = true;
+      continue;
+    }
+    const atMs = Date.parse(record.ts);
+    const inForce = v.exp > v.iat && atMs >= v.iat * 1000 && atMs < v.exp * 1000;
+    const scopeState = typeof requiredScope !== "string" ? "not stated" : v.scope !== null && v.scope.includes(requiredScope) ? "present" : "absent";
+    const c = checkOf(record)!;
+    const decision = (record.event as unknown as Obj)["decision"];
+    const reasons = Array.isArray(c["grant_reasons"]) ? (c["grant_reasons"] as string[]) : [];
+    const line = `${where}: ${quoteName(name)} verified under issuer ${v.iss} with computed JWK thumbprint ${v.key_thumbprint}; agent (${v.iss}, ${v.sub}), agent key ${agentKey(v)}; in force at decision seq ${record.seq} time ${record.ts}: ${inForce ? "yes" : "no"}; scope required: ${scopeState}; decision ${String(decision)}, grant reasons: ${reasons.length === 0 ? "none" : reasons.join(" ")}`;
+    const timeReason = reasons.includes("grant-expired") || reasons.includes("grant-not-yet-valid");
+    if (grantPins.length > 0 && !grantPins.includes(v.key_thumbprint)) bad("grant", `${line}; the key is not among the pinned grant issuer thumbprints`);
+    else if (decision === "allow" && (!inForce || reasons.length > 0 || scopeState === "absent")) bad("grant", `${line}; the gate allowed a decision its grant did not support`);
+    else if (timeReason === inForce) bad("grant", `${line}; the receipt's grant reasons disagree with the grant's time`);
+    else add("grant", "PASS", line);
+  }
+  for (const f of grantFiles) {
+    if (!cited.has(f)) {
+      bad("grant-binding", `${quoteName(f)}: a grant no verified decision in the pack cites`);
+      bindingFailed = true;
+    }
+  }
+  if (!bindingFailed && citing.length > 0) add("grant-binding", "PASS", `${grantFiles.length} grant file(s), each the exact bytes whose sha256 the verified receipts citing it record (${citing.length} decision(s))`);
 }
