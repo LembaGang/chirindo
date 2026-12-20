@@ -25,6 +25,12 @@
 //       same exit codes. Lets a stranger close the loop with ONLY chirindo
 //       installed.
 //
+//   chirindo witness-serve [--port <n>] [--host <addr>] [--data <dir>]
+//                          [--name <witness-name>] [--key-id <id>]
+//       Run the reference witness (src/reference-witness): a checkpoint
+//       witness anyone can run, so an issuer can require two witnesses run by
+//       different parties. Prints its key id and public key.
+//
 //   chirindo trial-recorder --dir <path> --server-label <name> [--port <n>]
 //                           [--host 127.0.0.1|::1] [--token-file <file>] ...
 //       The trial recorder as a loopback HTTP endpoint (src/trial/http.ts).
@@ -96,6 +102,7 @@ import { runOtelReceiverCli } from "./otel/command.js";
 import { DEFAULT_PAYMENT_KEYS_URL, verifyPaymentAttestation, type PaymentKey } from "./payment.js";
 import { buildIssuerPack, checkIssuerPack, type Selection, type WitnessMode } from "./issuer/pack.js";
 import { formatIssuerProofResult, verifyIssuerProof, type ProofWitnessKey } from "./issuer-records/proof.js";
+import { DEFAULT_REFERENCE_NAME, startReferenceWitness } from "./reference-witness/node.js";
 
 // The Evidence plan key for the witness (v0.5) may come from this variable;
 // --witness-account-key-file takes precedence over it.
@@ -160,6 +167,8 @@ Usage:
   chirindo issuer-proof-check <bundle.json> [--expect-thumbprint <tp>]
                        [--witness-key <hex|jwk-file>]... [--witness <base-url>]...
                        [--witness-name <name>]... [--require <k>] [--offline] [--json]
+  chirindo witness-serve [--port <n>] [--host <addr>] [--data <dir>]
+                       [--name <witness-name>] [--key-id <id>]
   chirindo payment verify <attestation.json> --rpc <url> [--rpc <url2>]
                        --pay-to <0x-address> [--receipt <file>]
                        [--keys <file|https-url>] [--json]
@@ -252,6 +261,18 @@ Issuer records proof (KYAPay Section 5; not issuer-pack):
   headlessoracle.com. Ends with VERDICT OK, FAIL or NOT-VERIFIED: exit 0 only
   for OK. --offline never reads the network and never gives OK. --json prints
   one JSON object (v issuer-proof-check-result/1).
+
+Reference witness (run your own):
+  witness-serve runs a checkpoint witness that speaks the same protocol as
+  Headless Oracle's (POST and GET /v1/witness/checkpoints, GET /v5/keys), so
+  an issuer can add it as a second witness and require both (require: 2,
+  --require 2). On first start it makes a signing key in --data (default
+  ./witness-data, port 8787, host 127.0.0.1) and fixes the witness name
+  (--name, default ${DEFAULT_REFERENCE_NAME}; use a name you control). It
+  prints one JSON line {"listening", "witness", "key_id", "public_key",
+  "public_key_jwk"}; give issuers and verifiers the public key file it names.
+  Clients accept http only on loopback: put it behind https to serve others.
+  It stops on SIGINT or SIGTERM.
 
 Purchase check:
   purchase-check serves POST /v1/check ({ "instruction": "<JSON text>",
@@ -1726,6 +1747,64 @@ async function cmdIssuerProofCheck(args: ParsedArgs): Promise<number> {
   return r.verdict === "OK" ? 0 : 1;
 }
 
+// `chirindo witness-serve`: the reference witness on node:http. Usage errors
+// exit 2 and a start failure exits 1, both before listening. It ends on
+// SIGINT or SIGTERM by closing the server, never by process.exit().
+async function cmdWitnessServe(args: ParsedArgs): Promise<number> {
+  const cmd = "witness-serve";
+  const usage = (why: string): number => {
+    process.stderr.write(
+      `chirindo ${cmd}: ${why}\nusage: chirindo ${cmd} [--port <n>] [--host <addr>] [--data <dir>] [--name <witness-name>] [--key-id <id>]\n`,
+    );
+    return 2;
+  };
+  for (const f of ["port", "host", "data", "name", "key-id"]) {
+    if (args.flags.get(f) === true) return usage(`--${f} takes a value`);
+  }
+  if (args.positional.length > 0) return usage(`unexpected argument ${args.positional[0]}`);
+  const portFlag = (args.flags.get("port") as string | undefined) ?? "8787";
+  if (!/^(0|[1-9][0-9]{0,4})$/.test(portFlag) || Number(portFlag) > 65_535) return usage("--port must be an integer from 0 to 65535");
+  const host = (args.flags.get("host") as string | undefined) ?? "127.0.0.1";
+  const dir = resolvePath((args.flags.get("data") as string | undefined) ?? "witness-data");
+  const name = args.flags.get("name") as string | undefined;
+  if (name !== undefined && !/^[\x21-\x7e]{1,253}$/.test(name)) return usage("--name must be 1 to 253 printable ASCII characters, no spaces");
+  const keyId = args.flags.get("key-id") as string | undefined;
+  if (keyId !== undefined && !/^[A-Za-z0-9._-]{1,64}$/.test(keyId)) return usage("--key-id must be 1 to 64 of A-Z a-z 0-9 . _ -");
+  let w;
+  try {
+    w = await startReferenceWitness({
+      dir,
+      port: Number(portFlag),
+      host,
+      ...(name !== undefined ? { name } : {}),
+      ...(keyId !== undefined ? { keyId } : {}),
+    });
+  } catch (e) {
+    process.stderr.write(`[chirindo] ${cmd}: cannot start: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}\n`);
+    return 1;
+  }
+  process.stdout.write(
+    JSON.stringify({ listening: w.url, witness: w.name, key_id: w.keyId, public_key: w.publicKeyHex, public_key_jwk: w.publicKeyPath }) + "\n",
+  );
+  process.stderr.write(
+    `[chirindo] ${cmd} up: witness=${w.name} key_id=${w.keyId} public_key=${w.publicKeyHex} data=${dir}\n` +
+      (host === "127.0.0.1" || host === "::1" || host === "localhost"
+        ? ""
+        : `[chirindo] ${cmd}: listening on ${host} over plain http; clients accept http only on loopback, so serve it to others behind https\n`),
+  );
+  const shutdown = async () => {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    await w.close();
+    process.stderr.write(`[chirindo] ${cmd} exiting\n`);
+    process.exitCode = 0;
+  };
+  const onSignal = () => void shutdown();
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  return 0;
+}
+
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   if (
@@ -1764,6 +1843,8 @@ async function main(argv: string[]): Promise<number> {
       return await cmdIssuerPackCheck(args);
     case "issuer-proof-check":
       return await cmdIssuerProofCheck(args);
+    case "witness-serve":
+      return await cmdWitnessServe(args);
     default:
       process.stderr.write(`unknown command: ${args.command}\n`);
       process.stderr.write(helpText());
