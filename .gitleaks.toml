@@ -266,10 +266,15 @@ regexes = ['''^pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c$''', '''^9ySYExccgJN9
 # no JSON fixture, carries a private JWK member, and no file holds an armored
 # private key.
 #
+# HISTORY-ONLY. From WAG-01e (d892bb0) on, the tests build their tokens in memory
+# (test/wag-vectors.ts) and test/fixtures/wag/ is gone from the tree, so no
+# new value can be added here. A full-history scan still walks f083e62 and
+# 505c88e, which hold these files, so the entry stays, like the history-only
+# candidate corpus entry above. This list is final.
+#
 # Same AND rule as every entry above: this rule (jwt), these paths, and these
-# exact token values only. A new or regenerated vector (generate.mjs makes
-# fresh keys, so new values) fails the scan until it is checked and listed
-# here, and any of these values at another path still fails.
+# exact token values only. Any of these values at another path, and any other
+# JWT at these paths, still fails the scan.
 description = "WAG test vectors: compact JWTs signed by made-up in-memory keys, published so the negative cases can be rerun"
 targetRules = ["jwt"]
 condition = "AND"
