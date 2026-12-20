@@ -1,15 +1,35 @@
 #!/usr/bin/env node
 // One run of a scheduled key-set history job (src/issuer-records/key-history-job.ts).
-// Run from a checkout of this repository after `npm run build`:
+// Run from a checkout of this repository after `npm run build`.
 //
-//   node scripts/key-history-job.mjs --dir <history-dir> --url <jwks-url> [--url ...]
+// A scheduled job that keeps its history in a git repository runs two phases,
+// with a commit and push of the history directory after each:
+//
+//   node scripts/key-history-job.mjs --phase observe --dir <history-dir>
+//        --url <jwks-url> [--url ...] --witness-key <hex|jwk-file>
+//        [--witness <base-url>] [--witness-name <name>] [--observer <iss>]
+//   (commit and push <history-dir>; stop the job if the push fails)
+//   node scripts/key-history-job.mjs --phase witness --dir <history-dir>
 //        --witness-key <hex|jwk-file> --account-key-file <file>
 //        [--witness <base-url>] [--witness-name <name>] [--observer <iss>]
+//        [--no-git-check]
+//   (commit and push <history-dir> again)
+//
+// observe sends no checkpoint and takes no account key. witness observes
+// nothing (no --url) and first checks that <history-dir> is committed and its
+// commit pushed (git status is clean for it, and a remote-tracking branch
+// contains HEAD); --no-git-check skips that, for a history kept outside git.
+// Why the push comes between: see the header of key-history-job.ts.
+//
+// Without --phase the run observes and checkpoints in one process, as before.
+// Do not use that form on a schedule that pushes its history.
 //
 // <history-dir> must already hold the observer identity (identity.json); a run
-// never makes a new key. Prints one JSON object. Exit 0 when every URL was
-// observed and every head is witnessed, 1 otherwise (what was observed is kept
-// either way), 2 on a usage or setup error.
+// never makes a new key. Prints one JSON object. Exit 0 when the phase did all
+// it should (observe: every URL observed; witness: every head witnessed; no
+// --phase: both), 1 otherwise (what was observed is kept either way), 2 on a
+// usage or setup error, including a store the run refuses to touch and, for
+// witness, a history that is not committed and pushed. Nothing is sent on 2.
 
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -23,12 +43,13 @@ const usage = (why) => {
   process.exit(2);
 };
 if (!existsSync(JOB)) usage("run `npm run build` first");
-const { runKeyHistoryJob } = await import(JOB);
+const { runKeyHistoryJob, checkHistoryPushed } = await import(JOB);
 
 let a;
 try {
   a = parseArgs({
     options: {
+      phase: { type: "string" },
       dir: { type: "string" },
       url: { type: "string", multiple: true },
       "witness-key": { type: "string" },
@@ -36,19 +57,34 @@ try {
       witness: { type: "string", default: "https://api.headlessoracle.com" },
       "witness-name": { type: "string", default: "headlessoracle.com" },
       observer: { type: "string" },
+      "no-git-check": { type: "boolean", default: false },
     },
     strict: true,
   }).values;
 } catch (e) {
   usage(e.message);
 }
-if (!a.dir || !a.url?.length || !a["witness-key"]) usage("--dir, --url and --witness-key are required");
+const phase = a.phase ?? "both";
+if (!["observe", "witness", "both"].includes(phase)) usage("--phase must be observe or witness");
+if (!a.dir || !a["witness-key"]) usage("--dir and --witness-key are required");
+if (phase === "witness" && a.url?.length) usage("--phase witness observes nothing: give no --url");
+if (phase !== "witness" && !a.url?.length) usage("--url is required");
+// observe never sends a checkpoint, so it never needs the account key.
+if (phase === "observe" && a["account-key-file"]) usage("--phase observe sends nothing: give no --account-key-file");
+if (phase !== "witness" && a["no-git-check"]) usage("--no-git-check applies to --phase witness only");
+
+const dir = resolve(a.dir);
+if (phase === "witness" && !a["no-git-check"]) {
+  const problems = checkHistoryPushed(dir);
+  if (problems.length > 0) usage(`not checkpointing ${dir}: ${problems.join("; ")}`);
+}
 
 let result;
 try {
   result = await runKeyHistoryJob({
-    dir: resolve(a.dir),
-    urls: a.url,
+    dir,
+    phase,
+    urls: a.url ?? [],
     observer: a.observer,
     witnesses: [
       {
@@ -60,8 +96,9 @@ try {
     ],
   });
 } catch (e) {
-  // Setup errors (no identity, bad witness key, bad account key file). The
-  // message never carries the account key: the adapter names only the file.
+  // Setup errors (no identity, bad witness key, bad account key file, a store
+  // the run refuses to touch). The message never carries the account key: the
+  // adapter names only the file.
   usage(`${e.code ?? "error"}: ${e.message}`);
 }
 process.stdout.write(JSON.stringify(result, null, 2) + "\n");

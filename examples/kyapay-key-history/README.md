@@ -134,6 +134,47 @@ JSON. It does not retry; a scheduled job decides that.
 The record types `keyset` and `keyset-unchanged` are this project's addition.
 They are not part of any draft.
 
+## Running it on a schedule
+
+`scripts/key-history-job.mjs` is one run of a scheduled job. When the job
+keeps its history in a git repository, it runs in two phases with a push
+between them:
+
+```sh
+# 1. Fetch and record. Sends nothing to the witness and needs no account key.
+node scripts/key-history-job.mjs --phase observe --dir history \
+  --url https://issuer.example/.well-known/jwks.json \
+  --witness-key <key_2026_v1 from GET /v5/keys>
+# 2. Commit and push history/. If this push fails, stop: nothing was signed.
+# 3. Send every head that has no receipt yet, including heads left by
+#    earlier runs. Refuses unless history/ is committed and pushed.
+node scripts/key-history-job.mjs --phase witness --dir history \
+  --witness-key <key_2026_v1 from GET /v5/keys> \
+  --account-key-file /etc/key-history/account-key
+# 4. Commit and push history/ again (the new receipts).
+```
+
+Why the push comes first. The witness keeps every head it signs. If the
+records reached the witness but never reached the repository, the next run
+would start from the last pushed state and write different records at the
+same places in the chain. The witness would then hold a receipt for a chain
+that no longer exists, and every later online check of that day's records
+would read as a fork. With the push first, a failed push loses only records
+nobody signed, and the next run records them again. If the second push
+fails, the records are already in the repository, so the next witness phase
+sends the same heads again and the witness returns the receipts it already
+stored (WITNESS_SPEC v0.5, section 2, response 200). Nothing is lost and
+nothing forks.
+
+Both phases first check the history on disk: every chain verifies under the
+observer key, every stored record matches its chain entry, every stored
+receipt matches the chain at its count, and each day links to the one before.
+A phase that finds a problem sends nothing, writes nothing, and exits 2.
+
+Without `--phase`, the script observes and sends checkpoints in one process,
+as before. That is fine for a history that is not pushed anywhere, and wrong
+for one that is.
+
 ## What this does not show
 
 - **That the issuer controlled the key.** A proof shows what the URL served
