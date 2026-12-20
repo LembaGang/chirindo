@@ -325,6 +325,82 @@ describe("B-459: Reap mandate and Skyfire PAY token", () => {
   });
 });
 
+// The decoded payload of the PAY token example, Section 3.5.3 (Figure 2), of
+// https://www.ietf.org/archive/id/draft-skyfire-oauth-kyapay-token-04.txt
+// (read 2026-12-20T06:47:38Z; the figure's // comments dropped, its sti card
+// values not copied, the mapper does not read them). Its exp is iat + 300, so
+// the approval is iat and the order falls inside those five minutes.
+const SKYFIRE_PAY_04 = {
+  iss: "https://pay-issuer.example.net",
+  iat: 1742245254,
+  exp: 1742245554,
+  jti: "b9821893-7699-4d24-af06-803a6a16476b",
+  sub: "8b810549-7443-494f-b4ad-5bc65871e32b",
+  aud: "37888095-2721-48d9-a2df-bfe4075f223a",
+  env: "sandbox",
+  tsi: "274efc47-024e-466f-b278-152d2ee73955",
+  itg: "16c135ce-a99a-453d-a7b5-4958fd91de5f",
+  tpr: "0.01",
+  tps: "pay_per_use",
+  amt: "15",
+  cur: "USD",
+  val: "15000000",
+  mnr: 1600,
+  stp: "card",
+};
+const AT_04 = "2025-03-17T21:00:54Z";
+
+describe("Skyfire PAY token: draft -04 claim names (tps, tsi)", () => {
+  it("the draft -04 example passes M6, and an order inside its window is allowed", () => {
+    const text = sign(mapSkyfirePayToken(SKYFIRE_PAY_04, opts({ approvedAt: AT_04 })));
+    const parsed = parseStrictJson(text) as { ok: true; value: unknown };
+    expect(m6Check(parsed.value)).toMatchObject({ ok: true, unsupported: [] });
+    expect(m6Instruction(Buffer.from(text, "utf8"), ANNEX_A3).problem).toBeUndefined();
+    const order = { merchant_id: SKYFIRE_PAY_04.aud, merchant_order_id: "A-1", currency: "USD", total_minor: "1000", items: [{ sku: "X", quantity: 1, unit_price_minor: "1000" }] };
+    const e = evaluatePurchase(text, order, { kid: GATE.kid, at: "2025-03-17T21:02:00.000Z", usesSoFar: 0 });
+    expectVocabulary(e.reasons);
+    expect(e.reasons).toEqual([]);
+  });
+
+  it("maps to the docs token's card, takes tsi as the text, and caps maxUses at mnr under tps", () => {
+    const s = mapSkyfirePayToken(SKYFIRE_PAY_04, opts({ approvedAt: AT_04 }));
+    const docs = mapSkyfirePayToken(SKYFIRE_PAY, opts({ approvedAt: AT_04 }));
+    expect(card(s)).toEqual({ currency: "USD", max_total_minor: "1500", merchants: [SKYFIRE_PAY_04.aud] });
+    expect(card(s)).toEqual(card(docs));
+    expect(constraints(s)).toMatchObject({ valid_from: AT_04, valid_until: "2025-03-17T21:05:54Z", max_uses: 2 });
+    expect(s["text"]).toBe(SKYFIRE_PAY_04.tsi);
+    expect(s["text"]).toBe(docs["text"]);
+    expect(code(() => mapSkyfirePayToken(SKYFIRE_PAY_04, opts({ approvedAt: AT_04, maxUses: 1601 })))).toBe("max-uses-over-max-requests");
+    expect(constraints(mapSkyfirePayToken(SKYFIRE_PAY_04, opts({ approvedAt: AT_04, maxUses: 1600 })))["max_uses"]).toBe(1600);
+  });
+
+  it("tps subscription: mnr does not cap maxUses, as with sps", () => {
+    const sub = { ...SKYFIRE_PAY_04, tps: "subscription" };
+    expect(constraints(mapSkyfirePayToken(sub, opts({ approvedAt: AT_04, maxUses: 5000 })))["max_uses"]).toBe(5000);
+  });
+
+  it("both names present: different values refuse with bad-field, equal values map", () => {
+    const o = opts({ approvedAt: AT_04 });
+    const schemes = { ...SKYFIRE_PAY_04, sps: "pay_per_use", tps: "subscription" };
+    expect(code(() => mapSkyfirePayToken(schemes, o))).toBe("bad-field");
+    expect(code(() => mapSkyfirePayToken({ ...SKYFIRE_PAY, tps: "subscription" }, o))).toBe("bad-field");
+    const ids = { ...SKYFIRE_PAY_04, ssi: "00000000-0000-4000-8000-000000000000" };
+    expect(code(() => mapSkyfirePayToken(ids, o))).toBe("bad-field");
+    expect(code(() => mapSkyfirePayToken({ ...SKYFIRE_PAY, tsi: "00000000-0000-4000-8000-000000000000" }, o))).toBe("bad-field");
+    let message = "";
+    try {
+      mapSkyfirePayToken(schemes, o);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/\bsps\b.*\btps\b/);
+    const both = { ...SKYFIRE_PAY_04, sps: "pay_per_use", ssi: SKYFIRE_PAY_04.tsi };
+    const m = mapSkyfirePayToken(both, o);
+    expect(m["text"]).toBe(SKYFIRE_PAY_04.tsi);
+    expect(code(() => mapSkyfirePayToken(both, opts({ approvedAt: AT_04, maxUses: 1601 })))).toBe("max-uses-over-max-requests");
+  });
+});
+
 // B-441 day 5 (2026-11-09). Stripe, the example object of "The Shared Payment
 // Issued Token object", docs.stripe.com/api/shared-payment/issued-token/object.md
 // (read 2026-11-09T08:47:23Z; usage_limits.max_amount is an integer in the

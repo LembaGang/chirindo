@@ -325,9 +325,29 @@ function numericDateToZ(v: unknown, what: string): string {
 // currency units with cur is the cap, a total for the token as Crossmint's
 // (limit 4); aud, the seller agent account, is the one merchant, so the
 // provider sets order.merchant_id to the seller's account id; exp is
-// valid_until. When sps is pay_per_use, maxUses may not exceed mnr. The
-// mapper does not verify the token's own signature: the provider maps a
-// token it issued or has verified.
+// valid_until. When the pricing scheme is pay_per_use, maxUses may not exceed
+// mnr. The service id becomes the instruction's text. The mapper does not
+// verify the token's own signature: the provider maps a token it issued or
+// has verified.
+//
+// Two names for the scheme and the service id. Skyfire's docs
+// (docs.skyfire.xyz) call them sps and ssi. draft-skyfire-oauth-kyapay-token-04
+// (https://www.ietf.org/archive/id/draft-skyfire-oauth-kyapay-token-04.txt,
+// read 2026-12-20T06:47:38Z) calls them tps (Section 3.5) and tsi
+// (Section 3.1), and defines neither docs name. A token written to either
+// must map the same, so the mapper reads the docs name, else the draft's. A
+// payload that carries both with different values is refused rather than
+// one picked. spr/tpr (price) and btg/itg (initiator tag) stay unread under
+// either name: the cap is amt with cur, and the tag binds nothing here.
+function skyfireClaim(p: Obj, docsName: string, draftName: string): unknown {
+  const docs = p[docsName];
+  const draft = p[draftName];
+  if (docs !== undefined && draft !== undefined && docs !== draft) {
+    refuse("bad-field", `${docsName} and ${draftName} name the same claim and differ`);
+  }
+  return docs !== undefined ? docs : draft;
+}
+
 export function mapSkyfirePayToken(payload: unknown, o: MapOptions): Obj {
   if (!isObj(payload)) refuse("bad-field", "the token payload is not an object");
   const p = payload as Obj;
@@ -336,14 +356,16 @@ export function mapSkyfirePayToken(payload: unknown, o: MapOptions): Obj {
   if (!isStr(aud) || aud === "") refuse("bad-field", "aud, the seller agent account, is not a non-empty string");
   card.merchants = [aud as string];
   const validUntil = numericDateToZ(p["exp"], "exp");
-  if (p["sps"] === "pay_per_use" && p["mnr"] !== undefined) {
+  const scheme = skyfireClaim(p, "sps", "tps");
+  const serviceId = skyfireClaim(p, "ssi", "tsi");
+  if (scheme === "pay_per_use" && p["mnr"] !== undefined) {
     const mnr = p["mnr"];
     if (!Number.isSafeInteger(mnr) || (mnr as number) < 1) refuse("bad-field", "mnr is not a positive integer");
     if (Number.isSafeInteger(o?.maxUses) && o.maxUses > (mnr as number)) {
       refuse("max-uses-over-max-requests", `maxUses ${o.maxUses} is more than mnr ${mnr as number}`);
     }
   }
-  return body(o, isStr(p["ssi"]) ? p["ssi"] : "", validUntil, card);
+  return body(o, isStr(serviceId) ? serviceId : "", validUntil, card);
 }
 
 // B-441 day 5. Read 2026-11-09 (cited in test/purchase-mappers.test.ts).
