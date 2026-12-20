@@ -296,7 +296,7 @@ export async function verifyKeyProof(bundleIn: unknown, opts: VerifyKeyProofOpti
     const s = b.segments[i]!;
     const p = b.segments[i - 1]!;
     const link = shown.get(`${s.session_id}#1`);
-    const ph = windows.get(p.session_id) ?? [];
+    const ph = windows.get(p) ?? [];
     if (s.start_count !== 1 || link === undefined || link.type !== "link") {
       contProblems.push(`session ${s.session_id} does not open with its link record`);
     } else if (link.prev_session_id !== p.session_id || link.prev_count !== p.end_count || link.prev_last_entry_hash !== ph[ph.length - 1]) {

@@ -40,7 +40,7 @@
 // "charge" is NOT a Section 5 record. It is chirindo's addition, so a dispute
 // about what was charged against a token can be answered from the same chain.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { base64UrlNoPad, jcsBytes, sha256Hex, strictJsonParse } from "../vendor/recorder/index.js";
 
 export const RECORD_TYPES = ["verification", "authorization", "issuance", "charge"] as const;
@@ -253,6 +253,27 @@ export function normalizeRecord(input: unknown, allowLink = false): StoredRecord
 
 export function newSalt(): string {
   return base64UrlNoPad(randomBytes(32));
+}
+
+// DEMO ONLY: values derived from a public label, so the demo's made-up
+// issuers have the same key and token salts on every run. Anyone who knows
+// the label can recompute them, so they give no privacy and no security: the
+// adapter takes them only with demoDeterministic: true, and nothing outside
+// examples/kyapay-issuer-records/demo.mjs may set that.
+function demoDerive(purpose: string, parts: string[]): Buffer {
+  return createHash("sha256")
+    .update(jcsBytes(["chirindo issuer-records demo-only derivation", purpose, ...parts]))
+    .digest();
+}
+
+// The 32-byte Ed25519 seed of a demo issuer's key.
+export function demoKeySeed(label: string): Buffer {
+  return demoDerive("issuer key seed", [label]);
+}
+
+// A demo issuer's token salt for one token.
+export function demoTokenSalt(label: string, iss: string, jti: string): string {
+  return base64UrlNoPad(demoDerive("token_salt", [label, iss, jti]));
 }
 
 // sha256 over the JCS bytes of {salt, record}. The salt is 32 random bytes,

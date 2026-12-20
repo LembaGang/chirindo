@@ -40,6 +40,7 @@ export type {
 } from "./records.js";
 export {
   PROOF_VERSION,
+  PROOF_VERSION_V1,
   RESULT_VERSION,
   formatIssuerProofResult,
   verifyIssuerProof,

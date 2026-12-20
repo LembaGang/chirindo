@@ -83,8 +83,16 @@ How it works, in brief:
   day. The first record of each day is a link record naming the previous
   day's session and last head, so continuity can still be checked
   (`checkContinuity()`). The trade-off: a proof for a token whose records span
-  several days carries one segment per day, and a reviewer of a single proof
-  cannot see that the days link up (the link records stay with the issuer).
+  several days carries at least one window per day, and a reviewer of a single
+  proof cannot see that the days link up (the link records stay with the
+  issuer).
+- **One window per record.** A proof carries, for each record of the token,
+  the stretch of chain from that record to the first head after it that the
+  witnesses signed; stretches that overlap or touch are merged. At the
+  defaults a window is at most about 1,000 entries (or 300 seconds of
+  records), however busy the issuer is, so a proof stays small and shows only
+  a little of the issuer's other activity. The cost is stated under "What
+  this does not show".
 
 ## Questions an issuer will ask
 
@@ -108,7 +116,8 @@ scan of it for every salt, jti and text field the demo's issuers hold found
 nothing. A proof for one token carries that token's records and, for the other
 records in the same stretch of the chain, only their type, time and salted
 fingerprints: a scan of proof-example.json for the 50 unrelated records found
-nothing (data-output.txt).
+nothing (data-output.txt). A proof made now carries only the windows around
+the token's own records (see "One window per record" above).
 
 **"What if you disappear?"** If you stop using Headless Oracle, past proofs
 keep checking in full, because reading receipts is public and free; Demo 1
@@ -149,7 +158,7 @@ reviewer) make it harder to hide one. `--json` prints the result as one JSON
 object.
 
 The checks, in order: `records` (each record recomputes to its commitment,
-and no entry of this token is left out), `chain` (the entries link and are
+and no entry of this token is left out within the windows shown), `chain` (the entries link and are
 signed by the issuer key), `issuer-key` (it is the pinned key), `coverage`
 (enough witnesses signed a head at or after the token's last record),
 `receipt-consistency` (every receipt in the proof matches the chain),
@@ -176,10 +185,25 @@ last covered head, stated as a fact). OK only if every check ran and passed.
   be cut off or rewritten without detection.
 - A proof covers the days it carries. If an issuer leaves out a whole day that
   holds a record of the token, the reviewer cannot tell from the proof.
-- A proof shows how many records the issuer wrote between the token's first
-  record and the covering head, and when. Its size grows with that stretch:
-  at 100 million records a year, a token whose records span a whole day gives
-  a proof of about 245 MB (cost-output.txt).
+- Between two windows of a proof the reviewer cannot see the chain. The
+  check that no entry of this token is left out holds within the windows
+  shown only: an issuer could leave a whole record of the token out of a
+  proof if no window covers it, and the reviewer could not tell from the
+  proof. Its PASS line says "within the windows shown" for that reason. What
+  would close this, as future work and not a promise: a Merkle inclusion
+  proof against each witnessed head, or a per-token index committed at each
+  head.
+- A proof shows, for each window, how many records the issuer wrote in it and
+  when. Its size grows with the token's own records, not with the stretch of
+  the day they span. Measured on a full day's chain generated locally with a
+  stub witness (not the live witness), for a token with 5 records spread
+  across the day, each placed so its window runs a whole checkpoint period
+  (the largest case): at 10 million records a year the proof is 0.43 MB, where
+  build 2 estimated about 25 MB; at 100 million a year, 4.28 MB, where build 2
+  estimated about 245 MB (compact JSON; windows-output.txt, which also
+  measures build 2's shape on the same chains: 19.85 MB and 197.41 MB for
+  records from 10% to 90% of the day). The committed proofs below were made
+  by build 2, as one stretch per day; the verifier reads both versions.
 - Demo 2 adds rows to the live witness on purpose: one honest head and one
   rewritten head. The rewriter adds one record before its fresh checkpoint, so
   that checkpoint lands on a count the witness has not seen; at a count it has
@@ -204,6 +228,24 @@ Free alternatives exist, and each does something well:
   entries. It is built for software supply-chain metadata, and its entries
   are public.
 
+## Regenerating the outputs
+
+`demo.mjs` talks to the live witness, so a rerun needs
+https://api.headlessoracle.com to be reachable and adds rows to it (Demo 2 on
+purpose). The two made-up issuers' keys and token salts come from fixed
+public labels in `demo.mjs`, through the adapter's `demoDeterministic` and
+`demoLabel` options, so every rerun prints the same thumbprints and token
+salts. The committed outputs were written before that option existed, so the
+first rerun changes those values once: the `.gitleaks.toml` entries for the
+two demo issuers' thumbprints and token salts must then be updated once to
+the new values, and stay valid on later reruns. Session ids and record salts
+are new on every run.
+
+`demoDeterministic` is for this demo only and must never be used anywhere
+else: anyone who knows the label can recompute the issuer's signing key. The
+adapter refuses `demoLabel` unless `demoDeterministic: true` is also set, and
+draws a fresh random key and token salts by default.
+
 ## Files
 
 - `demo.mjs` writes every file below; run it from the repository root after
@@ -216,7 +258,14 @@ Free alternatives exist, and each does something well:
   `cost-output.txt` (Demo 3), `data-output.txt` and `witness-wire.jsonl`
   (Demo 4), `exit-output.txt` (Demo 5).
 - `proof-example.json`: the proof for the example token's jti.
-  `proof-rewrite.json`: the rewritten issuer's proof from Demo 2.
+  `proof-rewrite.json`: the rewritten issuer's proof from Demo 2. Both were
+  made by build 2 (`kyapay-issuer-proof/1`, one stretch per day); `prove()`
+  now writes `kyapay-issuer-proof/2` (one window per record), and the
+  verifier checks both.
+- `windows-output.txt`: proof sizes with one window per record, measured by
+  `scripts/measure-issuer-proof-windows.ts` (`npx tsx
+  scripts/measure-issuer-proof-windows.ts`) on chains generated locally with a
+  stub witness, next to build 2's shape on the same chains.
 - `snippet.mjs`: the integration code shown above.
 
 The example token is Skyfire's documented Example PAY Token

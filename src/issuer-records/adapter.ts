@@ -37,6 +37,7 @@ import {
   contentOf,
   entryHashOfCanonical,
   jcsBytes,
+  ed25519PrivateKeyFromSeed,
   loadFullIdentity,
   publicKeyBase64Url,
   publicKeyFromPrivate,
@@ -44,6 +45,7 @@ import {
   rfc7638Thumbprint,
   runInit,
   strictJsonParse,
+  writeIdentity,
   type SignedRecord,
 } from "../vendor/recorder/index.js";
 import {
@@ -61,6 +63,8 @@ import {
   IssuerRecordError,
   TOOL_NAME_PREFIX,
   commitmentOf,
+  demoKeySeed,
+  demoTokenSalt,
   newSalt,
   normalizeRecord,
   tokenTagOf,
@@ -100,6 +104,15 @@ export interface IssuerRecordsOptions {
   sessionPeriod?: "utc-day";
   // Injected clock, for tests. Default: the system clock.
   now?: () => Date;
+  // DEMO ONLY. Never set these outside examples/kyapay-issuer-records/demo.mjs.
+  // With both set, the issuer key (when `dir` holds none yet) and every token
+  // salt are derived from demoLabel instead of drawn at random, so the demo's
+  // made-up issuers show the same thumbprints and token salts on every run.
+  // Anyone who knows the label can recompute the key and the salts: a real
+  // issuer using this would publish its signing key. Record salts and session
+  // ids stay random. demoLabel without demoDeterministic: true is refused.
+  demoDeterministic?: boolean;
+  demoLabel?: string;
   // The most checkpoint POSTs this handle sends over its life, across all
   // witnesses and rounds. Unset: no limit. When it is used up, heads stay
   // unwitnessed (status() shows them) and a later handle sends them. For a
@@ -236,6 +249,8 @@ export class IssuerRecords {
   private readonly witnessed = new Map<string, Map<string, { count: number; received_at: string }>>();
   private lastWitnessedAny = new Map<string, { session_id: string; count: number; received_at: string }>();
   private readonly tokenSalts = new Map<string, string>();
+  // Set only in the demo (demoDeterministic): the label keys and salts come from.
+  private readonly demoLabel: string | null;
   private sinceCheckpoint = 0;
   private inflight: Promise<void> | null = null;
   private again = false;
@@ -286,9 +301,26 @@ export class IssuerRecords {
     this.dir = opts.dir;
     this.issuer = opts.issuer;
 
-    // The issuer's own identity, as `chirindo init` writes it.
+    if (opts.demoDeterministic !== undefined && opts.demoDeterministic !== true && opts.demoDeterministic !== false) {
+      throw new IssuerRecordError("bad-option", "demoDeterministic must be true or false");
+    }
+    if (opts.demoLabel !== undefined && opts.demoDeterministic !== true) {
+      throw new IssuerRecordError("bad-option", "demoLabel is demo-only and is refused unless demoDeterministic is true");
+    }
+    if (opts.demoDeterministic === true && (typeof opts.demoLabel !== "string" || opts.demoLabel.length === 0)) {
+      throw new IssuerRecordError("bad-option", "demoDeterministic needs a non-empty demoLabel");
+    }
+    this.demoLabel = opts.demoDeterministic === true ? opts.demoLabel! : null;
+
+    // The issuer's own identity, as `chirindo init` writes it (in the demo,
+    // the same files from the label's derived key).
     if (!existsSync(join(opts.dir, IDENTITY_FILENAME)) && !existsSync(join(opts.dir, PRIVATE_KEY_FILENAME))) {
-      runInit({ dir: opts.dir });
+      if (this.demoLabel !== null) {
+        const priv = ed25519PrivateKeyFromSeed(demoKeySeed(this.demoLabel));
+        writeIdentity(opts.dir, priv, publicKeyFromPrivate(priv));
+      } else {
+        runInit({ dir: opts.dir });
+      }
     }
     const id = loadFullIdentity(join(opts.dir, IDENTITY_FILENAME));
     this.privateKey = id.privateKey;
@@ -297,6 +329,12 @@ export class IssuerRecords {
       throw new IssuerRecordError("bad-option", "the identity's kid is not the RFC 7638 thumbprint of its key (a legacy identity cannot be witnessed)");
     }
     this.kid = id.kid;
+    if (this.demoLabel !== null) {
+      const want = rfc7638Thumbprint(publicKeyFromPrivate(ed25519PrivateKeyFromSeed(demoKeySeed(this.demoLabel))));
+      if (want !== this.kid) {
+        throw new IssuerRecordError("bad-option", `${opts.dir} holds key ${this.kid}, not the key demoLabel derives (${want})`);
+      }
+    }
 
     this.paths = {
       records: join(opts.dir, "records.jsonl"),
@@ -441,7 +479,7 @@ export class IssuerRecords {
       const k = `${iss}\n${jti}`;
       let ts = this.tokenSalts.get(k);
       if (ts === undefined) {
-        ts = newSalt();
+        ts = this.demoLabel !== null ? demoTokenSalt(this.demoLabel, iss, jti) : newSalt();
         appendJsonl(this.paths.tokens, { iss, jti, token_salt: ts });
         this.tokenSalts.set(k, ts);
       }
@@ -613,11 +651,19 @@ export class IssuerRecords {
   }
 
   // Builds the proof bundle for one token: each of its records with its salt,
-  // the records its issuance relied on, and for each session holding any of
-  // them, the chain entries from the first such record to a head covered by
+  // the records its issuance relied on, and for each such record a window of
+  // its session's chain, from the record to the first head after it covered by
   // `require` witnesses (or to the session's current head when no such head
-  // exists yet), with every stored receipt in that range. Never includes
-  // another record's content or salt.
+  // exists yet), with every stored receipt in that window. Windows in one
+  // session that overlap or touch are merged. Never includes another record's
+  // content or salt.
+  //
+  // At the default checkpoint settings a window is at most about 1,000
+  // entries (or 300 s of records), whatever the issuer's volume, so a proof's
+  // size grows with the token's own records, not with the stretch of the day
+  // they span. The cost, stated in proof.ts: between windows the reviewer sees
+  // no chain, so "no entry of this token is left out" holds within the
+  // windows shown only.
   prove(q: { iss: string; jti: string }): IssuerProofBundle {
     if (q.iss !== this.issuer) throw new IssuerRecordError("unknown-token", `this adapter keeps records for iss ${this.issuer}, not ${q.iss}`);
     const lines = readJsonl<StoreLine>(this.paths.records);
@@ -641,34 +687,59 @@ export class IssuerRecords {
     const segments: ProofSegment[] = [];
     for (const [sid, ls] of bySession) {
       ls.sort((a, b) => a.count - b.count);
-      const start = ls[0]!.count;
-      const last = ls[ls.length - 1]!.count;
       const entriesAll = readChainFileOrEmpty(this.chainPath(sid)).records;
+      const head = entriesAll.length;
       const sessionReceipts = receipts.filter((r) => r.receipt["session_id"] === sid && r.receipt["kid"] === this.kid);
-      // For each witness, its first receipt at or after the last record; the
-      // window ends at the require-th smallest of those.
-      const firstCovering: number[] = [];
-      for (const t of this.targets) {
-        const counts = sessionReceipts
+      // Per witness, the counts it holds a receipt for, ascending.
+      const held = this.targets.map((t) =>
+        sessionReceipts
           .filter((r) => r.witness === t.config.name)
           .map((r) => Number(r.receipt["count"]))
-          .filter((c) => c >= last && c <= entriesAll.length);
-        if (counts.length > 0) firstCovering.push(Math.min(...counts));
+          .filter((c) => c >= 1 && c <= head)
+          .sort((a, b) => a - b),
+      );
+      // A record's window ends at the require-th smallest, over the witnesses,
+      // of each witness's first receipt at or after the record.
+      const endFor = (count: number): number => {
+        const firsts: number[] = [];
+        for (const counts of held) {
+          const c = counts.find((x) => x >= count);
+          if (c !== undefined) firsts.push(c);
+        }
+        firsts.sort((a, b) => a - b);
+        return firsts.length >= this.require ? firsts[this.require - 1]! : head;
+      };
+      // One window per record, merged where they overlap or touch.
+      const wins: { start: number; end: number; lines: StoreLine[] }[] = [];
+      for (const l of ls) {
+        const end = Math.max(endFor(l.count), l.count);
+        const last = wins[wins.length - 1];
+        if (last !== undefined && l.count <= last.end + 1) {
+          last.end = Math.max(last.end, end);
+          last.lines.push(l);
+        } else {
+          wins.push({ start: l.count, end, lines: [l] });
+        }
       }
-      firstCovering.sort((a, b) => a - b);
-      const end = firstCovering.length >= this.require ? firstCovering[this.require - 1]! : entriesAll.length;
-      segments.push({
-        session_id: sid,
-        start_count: start,
-        end_count: end,
-        records: ls.map((l) => ({ count: l.count, salt: l.salt, record: l.record })),
-        entries: entriesAll.slice(start - 1, end) as SignedRecord[],
-        receipts: sessionReceipts
-          .map((r) => r.receipt)
-          .filter((r) => Number(r["count"]) >= start && Number(r["count"]) <= end),
-      });
+      for (const w of wins) {
+        segments.push({
+          session_id: sid,
+          start_count: w.start,
+          end_count: w.end,
+          records: w.lines.map((l) => ({ count: l.count, salt: l.salt, record: l.record })),
+          entries: entriesAll.slice(w.start - 1, w.end) as SignedRecord[],
+          receipts: sessionReceipts
+            .map((r) => r.receipt)
+            .filter((r) => Number(r["count"]) >= w.start && Number(r["count"]) <= w.end),
+        });
+      }
     }
-    segments.sort((a, b) => (a.entries[0]?.ts ?? "").localeCompare(b.entries[0]?.ts ?? ""));
+    segments.sort(
+      (a, b) =>
+        (a.entries[0]?.ts ?? "").localeCompare(b.entries[0]?.ts ?? "") ||
+        a.session_id.localeCompare(b.session_id) ||
+        a.start_count - b.start_count,
+    );
     return {
       v: PROOF_VERSION,
       iss: q.iss,
@@ -765,14 +836,10 @@ export class IssuerRecords {
         continue;
       }
       if (entries.length > 0) {
-        const { problems: cp, windows } = checkChainSegments(
-          [{ session_id: sid, start_count: 1, end_count: entries.length, records: [], entries, receipts: [] }],
-          this.publicKey,
-          kid,
-          this.issuer,
-        );
+        const whole: ProofSegment = { session_id: sid, start_count: 1, end_count: entries.length, records: [], entries, receipts: [] };
+        const { problems: cp, windows } = checkChainSegments([whole], this.publicKey, kid, this.issuer);
         problems.push(...cp);
-        heads.set(sid, windows.get(sid) ?? []);
+        heads.set(sid, windows.get(whole) ?? []);
       } else {
         heads.set(sid, []);
       }

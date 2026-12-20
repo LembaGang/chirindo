@@ -1,0 +1,41 @@
+Proof size, one window per record (kyapay-issuer-proof/2)
+=========================================================
+Measured by scripts/measure-issuer-proof-windows.ts on chains generated locally (Node v22.24.0,
+linux) with the in-process stub witness, not the live witness. Each chain is one full UTC
+day at the stated volume, records evenly spaced on a simulated clock. One token's 5 records sit at
+10%, 30%, 50%, 70% and 90% of the day ("spread"), or near those points, each the first record after
+a 300 s tick, so each window runs a whole checkpoint period ("largest": the largest proof a 5-record
+token can have at that volume). Every other record is an issuance record for a made-up token.
+Checkpoints at the adapter's defaults (every 1,000 records, and at each 300 s tick when the
+head has moved), driven on the simulated clock. Bytes are UTF-8 bytes of the proof's JSON: compact
+(the basis of build 2's 25 MB and 245 MB, which multiplied chain-file bytes per entry by a day's
+records) and indented by 2 (as the demo writes proofs to disk). Each proof was checked online
+against the stub witness.
+
+10,000,000 records a year, spread (27,397 in the day, one every 3.154 s; 288 checkpoints):
+  the token's records at counts 2740, 8220, 13699, 19178, 24658
+  windows (counts, entries): 2740..2759 (20), 8220..8277 (58), 13699..13699 (1), 19178..19216 (39), 24658..24734 (77)
+  this proof (one window per record):  180,320 bytes compact (0.18 MB), 239,770 indented (0.24 MB); check: VERDICT OK
+  build 2's shape on the same chain:   21,995 entries, 19,871,294 bytes compact (19.87 MB)
+  build 2's published estimate:        about 25 MB (a token whose records span a whole day)
+
+10,000,000 records a year, largest (27,397 in the day, one every 3.154 s; 288 checkpoints):
+  the token's records at counts 2760, 8183, 13700, 19217, 24640
+  windows (counts, entries): 2760..2854 (95), 8183..8277 (95), 13700..13794 (95), 19217..19312 (96), 24640..24734 (95)
+  this proof (one window per record):  432,265 bytes compact (0.43 MB), 574,329 indented (0.57 MB); check: VERDICT OK
+  build 2's shape on the same chain:   21,975 entries, 19,852,740 bytes compact (19.85 MB)
+  build 2's published estimate:        about 25 MB (a token whose records span a whole day)
+
+100,000,000 records a year, spread (273,972 in the day, one every 0.315 s; 288 checkpoints):
+  the token's records at counts 27398, 82192, 136987, 191781, 246575
+  windows (counts, entries): 27398..27588 (191), 82192..82763 (572), 136987..137938 (952), 191781..192161 (381), 246575..247336 (762)
+  this proof (one window per record):  2,571,224 bytes compact (2.57 MB), 3,413,596 indented (3.41 MB); check: VERDICT OK
+  build 2's shape on the same chain:   219,939 entries, 197,581,898 bytes compact (197.58 MB)
+  build 2's published estimate:        about 245 MB (a token whose records span a whole day)
+
+100,000,000 records a year, largest (273,972 in the day, one every 0.315 s; 288 checkpoints):
+  the token's records at counts 27589, 81813, 136987, 192162, 246386
+  windows (counts, entries): 27589..28539 (951), 81813..82763 (951), 136987..137938 (952), 192162..193113 (952), 246386..247336 (951)
+  this proof (one window per record):  4,275,387 bytes compact (4.28 MB), 5,676,065 indented (5.68 MB); check: VERDICT OK
+  build 2's shape on the same chain:   219,748 entries, 197,409,936 bytes compact (197.41 MB)
+  build 2's published estimate:        about 245 MB (a token whose records span a whole day)
