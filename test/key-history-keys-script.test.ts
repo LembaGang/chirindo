@@ -6,6 +6,8 @@
 // Needs `npm run build` first, as CI does.
 
 import { execFileSync } from "node:child_process";
+import { createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -88,6 +90,35 @@ describe("key-history-keys check-key", () => {
     expect(r.code).toBe(1);
     expect(r.out!["ok"]).toBe(false);
     expect(String((r.out!["problems"] as string[])[0])).toContain(other.kid);
+  });
+
+  // A kid begins with "-" about one time in 64. The script read
+  // "--pledged-kid -abc..." as an ambiguous option and exited 2, which made the
+  // tests here that pass a fresh kid fail at random (CI run 50665454777).
+  it("a pledged kid that begins with '-' is read as the kid, not as an option", () => {
+    const k = newKey();
+    const r = run(["check-key", "--key-dir", k.dir, "--pledged-kid", "-not-this-key"]);
+    expect([r.code, r.err]).toEqual([1, ""]);
+    expect(r.out!["pledged_kid"]).toBe("-not-this-key");
+    expect(String((r.out!["problems"] as string[])[0])).toContain("the pledge names -not-this-key");
+  });
+
+  it("a key whose own kid begins with '-' checks OK against it", async () => {
+    const { rfc7638Thumbprint } = (await import(pathToFileURL(join(ROOT, "dist", "vendor", "recorder", "index.js")).href)) as { rfc7638Thumbprint: (k: KeyObject) => string };
+    let key: KeyObject | undefined;
+    let kid = "";
+    for (let i = 0; i < 4000 && !kid.startsWith("-"); i++) {
+      key = generateKeyPairSync("ed25519").privateKey;
+      kid = rfc7638Thumbprint(createPublicKey(key));
+    }
+    expect(kid.startsWith("-")).toBe(true);
+    const base = mkdtempSync(join(tmpdir(), "chirindo-check-key-"));
+    dirs.push(base);
+    const file = join(base, "private-key.pem");
+    writeFileSync(file, key!.export({ format: "pem", type: "pkcs8" }));
+    const r = run(["check-key", "--key-file", file, "--pledged-kid", kid]);
+    expect([r.code, r.err]).toEqual([0, ""]);
+    expect(r.out).toMatchObject({ ok: true, key_kid: kid, pledged_kid: kid });
   });
 
   it("an identity.json that does not match its private key: exit 1", () => {

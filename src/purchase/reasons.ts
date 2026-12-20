@@ -5,6 +5,7 @@
 
 import { CARD_LIMITS, UNSUPPORTED_LIMITS } from "./m6.js";
 import { PURCHASE_CHECK_VERSION } from "./member.js";
+import { WAG_PROBLEMS } from "../wag/verify.js";
 
 export type ReasonSuffix = "none" | "word" | "card-limit" | "json-pointer";
 
@@ -67,7 +68,38 @@ export const PURCHASE_REASON_PATTERNS: readonly ReasonPattern[] = [
   p("record-failed", "none", 5),
 ];
 
+// WAG-01: the vocabulary of check.grant_reasons, a list of its own beside
+// check.reasons, written only by purchase-check/0.2 (grant checking on). The
+// fifteen patterns above are unchanged and still the whole vocabulary of
+// check.reasons. Every grant reason matches exactly one of these patterns.
+// The grant's time gets its own reasons (grant-expired, grant-not-yet-valid),
+// so they are never read as the instruction's expired or not-yet-valid.
+export const GRANT_INVALID_PROBLEMS = WAG_PROBLEMS.filter((p) => p !== "expired" && p !== "not-yet-valid");
+
+export interface GrantReasonPattern {
+  prefix: string;
+  suffix: "none" | "word";
+  words: readonly string[];
+}
+
+export const GRANT_REASON_PATTERNS: readonly GrantReasonPattern[] = [
+  { prefix: "grant-missing", suffix: "none", words: [] },
+  { prefix: "grant-invalid:", suffix: "word", words: GRANT_INVALID_PROBLEMS },
+  { prefix: "grant-expired", suffix: "none", words: [] },
+  { prefix: "grant-not-yet-valid", suffix: "none", words: [] },
+];
+
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+
+const GRANT_COMPILED = GRANT_REASON_PATTERNS.map((pt) => ({
+  pt,
+  re: new RegExp(`^${escape(pt.prefix)}${pt.suffix === "none" ? "" : `(?:${pt.words.map(escape).join("|")})`}$`),
+}));
+
+// The grant patterns a reason matches: exactly one for every grant reason.
+export function grantReasonPatterns(reason: string): GrantReasonPattern[] {
+  return GRANT_COMPILED.filter((c) => c.re.test(reason)).map((c) => c.pt);
+}
 
 export function patternRegExp(pt: ReasonPattern): RegExp {
   const tail =

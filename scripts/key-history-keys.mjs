@@ -60,10 +60,21 @@ const { generateObserverKey, observerKidOf, openKeyHistory, takeOverKeyHistory }
 const { rfc7638Thumbprint } = await import(pathToFileURL(join(ROOT, "dist", "vendor", "recorder", "index.js")).href);
 
 const cmd = process.argv[2];
+// A kid is a base64url RFC 7638 thumbprint, so about one in 64 begins with
+// "-". parseArgs (strict) refuses "--pledged-kid -abc..." as ambiguous, which
+// made check-key exit 2 for such a key, and made its test flaky. The value of
+// a kid option is always the next argument: join the two as --name=value.
+const KID_OPTIONS = new Set(["--pledged-kid", "--next-kid", "--following-kid"]);
+const argv = [];
+for (let i = 3; i < process.argv.length; i++) {
+  const x = process.argv[i];
+  if (KID_OPTIONS.has(x) && i + 1 < process.argv.length) argv.push(`${x}=${process.argv[++i]}`);
+  else argv.push(x);
+}
 let a;
 try {
   a = parseArgs({
-    args: process.argv.slice(3),
+    args: argv,
     options: {
       out: { type: "string" },
       dir: { type: "string" },
