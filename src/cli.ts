@@ -96,6 +96,7 @@ import { runOtelReceiverCli } from "./otel/command.js";
 import { DEFAULT_PAYMENT_KEYS_URL, verifyPaymentAttestation, type PaymentKey } from "./payment.js";
 import { buildIssuerPack, checkIssuerPack, type Selection, type WitnessMode } from "./issuer/pack.js";
 import { formatIssuerProofResult, verifyIssuerProof, type ProofWitnessKey } from "./issuer-records/proof.js";
+import { formatKeyProofResult, verifyKeyProof } from "./issuer-records/key-proof.js";
 
 // The Evidence plan key for the witness (v0.5) may come from this variable;
 // --witness-account-key-file takes precedence over it.
@@ -158,6 +159,9 @@ Usage:
                        [--now <Z-instant>] [--allow-failed] [--same-party]
   chirindo issuer-pack-check <pack.zip> [--expect-thumbprint <thumbprint>]... [--json]
   chirindo issuer-proof-check <bundle.json> [--expect-thumbprint <tp>]
+                       [--witness-key <hex|jwk-file>]... [--witness <base-url>]...
+                       [--witness-name <name>]... [--require <k>] [--offline] [--json]
+  chirindo key-history-check <proof.json> [--expect-thumbprint <observer-tp>]
                        [--witness-key <hex|jwk-file>]... [--witness <base-url>]...
                        [--witness-name <name>]... [--require <k>] [--offline] [--json]
   chirindo payment verify <attestation.json> --rpc <url> [--rpc <url2>]
@@ -252,6 +256,19 @@ Issuer records proof (KYAPay Section 5; not issuer-pack):
   headlessoracle.com. Ends with VERDICT OK, FAIL or NOT-VERIFIED: exit 0 only
   for OK. --offline never reads the network and never gives OK. --json prints
   one JSON object (v issuer-proof-check-result/1).
+
+Key-set history proof (chirindo's addition, not part of any draft):
+  key-history-check checks a proof made by KeyHistory.proveKey()
+  (@headlessoracle/chirindo/issuer-records) that a key was, or was not, in
+  the set a JWKS URL served at a time: the observation at or before it and
+  the next one after it recompute to their commitments and key-set hashes,
+  no observation of that URL between them is left out, each later session
+  links to the one before, the chain is signed by the observer key, and the
+  witness checks are those of issuer-proof-check. It proves what the URL
+  served when observed, not that the issuer controlled the key, and nothing
+  between two observations. --expect-thumbprint pins the OBSERVER's key.
+  Same flags, verdicts and exit codes as issuer-proof-check; --json prints
+  one JSON object (v key-history-check-result/1).
 
 Purchase check:
   purchase-check serves POST /v1/check ({ "instruction": "<JSON text>",
@@ -1657,13 +1674,20 @@ async function cmdIssuerPackCheck(args: ParsedArgs): Promise<number> {
   return c.ok ? 0 : 1;
 }
 
-// `chirindo issuer-proof-check`: the CLI over src/issuer-records/proof.ts.
-async function cmdIssuerProofCheck(args: ParsedArgs): Promise<number> {
-  const USAGE =
-    "usage: chirindo issuer-proof-check <bundle.json> [--expect-thumbprint <tp>] [--witness-key <hex|jwk-file>]... [--witness <base-url>]... [--witness-name <name>]... [--require <k>] [--offline] [--json]\n";
+// The arguments `chirindo issuer-proof-check` and `chirindo key-history-check`
+// share. Returns the exit code (2) on a usage error, after printing it.
+interface ProofCheckArgs {
+  path: string;
+  json: boolean;
+  offline: boolean;
+  require: number;
+  witnessKeys: ProofWitnessKey[];
+  expectThumbprint?: string;
+}
+function parseProofCheckArgs(args: ParsedArgs, cmd: string, usageLine: string, tpWhat: string): ProofCheckArgs | number {
   const usage = (why?: string): number => {
-    if (why !== undefined) process.stderr.write(`chirindo issuer-proof-check: ${why}\n`);
-    process.stderr.write(USAGE);
+    if (why !== undefined) process.stderr.write(`chirindo ${cmd}: ${why}\n`);
+    process.stderr.write(usageLine);
     return 2;
   };
   const p = args.positional[0];
@@ -1675,7 +1699,7 @@ async function cmdIssuerProofCheck(args: ParsedArgs): Promise<number> {
   const offline = args.flags.get("offline");
   if ((json !== undefined && json !== true) || (offline !== undefined && offline !== true)) return usage();
   const tps = args.multi.get("expect-thumbprint") ?? [];
-  if (tps.length > 1) return usage("--expect-thumbprint names the one issuer key; give it once");
+  if (tps.length > 1) return usage(`--expect-thumbprint names the one ${tpWhat} key; give it once`);
   const keys = args.multi.get("witness-key") ?? [];
   const urls = args.multi.get("witness") ?? [];
   const names = args.multi.get("witness-name") ?? [];
@@ -1691,7 +1715,7 @@ async function cmdIssuerProofCheck(args: ParsedArgs): Promise<number> {
   }
   const witnessKeys: ProofWitnessKey[] = [];
   for (const [i, k] of keys.entries()) {
-    const pinned = loadPinnedWitnessKey(k, undefined, "issuer-proof-check");
+    const pinned = loadPinnedWitnessKey(k, undefined, cmd);
     if (pinned === null) return 2;
     let baseUrl: string;
     try {
@@ -1703,26 +1727,65 @@ async function cmdIssuerProofCheck(args: ParsedArgs): Promise<number> {
     if (witnessKeys.some((w) => w.name === name)) return usage(`two witness keys are named ${name}`);
     witnessKeys.push({ name, publicKeyHex: pinned.hex, keyId: pinned.id, baseUrl });
   }
-  let bundle: unknown;
+  return { path: p, json: json === true, offline: offline === true, require, witnessKeys, ...(tps[0] !== undefined ? { expectThumbprint: tps[0] } : {}) };
+}
+
+// Reads a proof file. A file that is not JSON gives null, which the verifier
+// reports as a malformed bundle (FAIL); a file that cannot be read is exit 2.
+function readProofFile(p: string, cmd: string): { ok: true; bundle: unknown } | { ok: false } {
   try {
-    bundle = strictJsonParse(readFileSync(resolvePath(p), "utf8"));
+    return { ok: true, bundle: strictJsonParse(readFileSync(resolvePath(p), "utf8")) };
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code !== undefined) {
-      process.stderr.write(`chirindo issuer-proof-check: cannot read ${p} (${code})\n`);
-      return 2;
+      process.stderr.write(`chirindo ${cmd}: cannot read ${p} (${code})\n`);
+      return { ok: false };
     }
-    // Not JSON: the verifier reports it as a malformed bundle (FAIL).
-    bundle = null;
+    return { ok: true, bundle: null };
   }
-  const r = await verifyIssuerProof(bundle, {
-    witnessKeys,
-    require,
-    online: offline !== true,
-    ...(tps[0] !== undefined ? { issuerKeyThumbprint: tps[0] } : {}),
+}
+
+// `chirindo issuer-proof-check`: the CLI over src/issuer-records/proof.ts.
+async function cmdIssuerProofCheck(args: ParsedArgs): Promise<number> {
+  const a = parseProofCheckArgs(
+    args,
+    "issuer-proof-check",
+    "usage: chirindo issuer-proof-check <bundle.json> [--expect-thumbprint <tp>] [--witness-key <hex|jwk-file>]... [--witness <base-url>]... [--witness-name <name>]... [--require <k>] [--offline] [--json]\n",
+    "issuer",
+  );
+  if (typeof a === "number") return a;
+  const f = readProofFile(a.path, "issuer-proof-check");
+  if (!f.ok) return 2;
+  const r = await verifyIssuerProof(f.bundle, {
+    witnessKeys: a.witnessKeys,
+    require: a.require,
+    online: !a.offline,
+    ...(a.expectThumbprint !== undefined ? { issuerKeyThumbprint: a.expectThumbprint } : {}),
   });
-  if (json === true) process.stdout.write(JSON.stringify(r) + "\n");
+  if (a.json) process.stdout.write(JSON.stringify(r) + "\n");
   else process.stdout.write(formatIssuerProofResult(r).join("\n") + "\n");
+  return r.verdict === "OK" ? 0 : 1;
+}
+
+// `chirindo key-history-check`: the CLI over src/issuer-records/key-proof.ts.
+async function cmdKeyHistoryCheck(args: ParsedArgs): Promise<number> {
+  const a = parseProofCheckArgs(
+    args,
+    "key-history-check",
+    "usage: chirindo key-history-check <proof.json> [--expect-thumbprint <observer-tp>] [--witness-key <hex|jwk-file>]... [--witness <base-url>]... [--witness-name <name>]... [--require <k>] [--offline] [--json]\n",
+    "observer",
+  );
+  if (typeof a === "number") return a;
+  const f = readProofFile(a.path, "key-history-check");
+  if (!f.ok) return 2;
+  const r = await verifyKeyProof(f.bundle, {
+    witnessKeys: a.witnessKeys,
+    require: a.require,
+    online: !a.offline,
+    ...(a.expectThumbprint !== undefined ? { observerKeyThumbprint: a.expectThumbprint } : {}),
+  });
+  if (a.json) process.stdout.write(JSON.stringify(r) + "\n");
+  else process.stdout.write(formatKeyProofResult(r).join("\n") + "\n");
   return r.verdict === "OK" ? 0 : 1;
 }
 
@@ -1764,6 +1827,8 @@ async function main(argv: string[]): Promise<number> {
       return await cmdIssuerPackCheck(args);
     case "issuer-proof-check":
       return await cmdIssuerProofCheck(args);
+    case "key-history-check":
+      return await cmdKeyHistoryCheck(args);
     default:
       process.stderr.write(`unknown command: ${args.command}\n`);
       process.stderr.write(helpText());

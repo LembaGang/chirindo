@@ -1341,6 +1341,25 @@ output and its limits, is in
 [`examples/kyapay-issuer-records/`](examples/kyapay-issuer-records/README.md).
 Skyfire has not reviewed or endorsed it.
 
+## Issuer key-set history
+
+A token kept for a dispute is verified months later against the issuer's
+key. draft-skyfire-oauth-using-kyapay-tokens-03 Section 8.10 says only that
+issuers "SHOULD retain superseded verification keys in their JWK Set for at
+least the maximum token lifetime after rotation", and Verifiable Intent
+v0.1-draft calls the issuer's JWKS endpoint "the root of trust for all L1
+verification". Nothing outside the issuer shows which keys it published
+when. The same export's `snapshotKeySet()` and `openKeyHistory()` record a
+JWKS URL's public key set into the same witnessed chain when it changes (and
+once a day when it does not), and `proveKey({ url, thumbprint, at })` builds
+a proof that `chirindo key-history-check` checks: the key was, or was not, in
+the set the URL served at the last observation at or before `at`, with the
+next observation after it. It proves what the URL served when observed, not
+that the issuer controlled the key, and nothing between two observations.
+The record types are this project's addition, not part of any draft. A
+demo with a made-up issuer against the live witness is in
+[`examples/kyapay-key-history/`](examples/kyapay-key-history/README.md).
+
 ## Honesty about what `isError: true` does and doesn't do
 
 MCP's spec describes tool execution errors this way:

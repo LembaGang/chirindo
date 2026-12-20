@@ -100,6 +100,11 @@ export interface IssuerRecordsOptions {
   sessionPeriod?: "utc-day";
   // Injected clock, for tests. Default: the system clock.
   now?: () => Date;
+  // The most checkpoint POSTs this handle sends over its life, across all
+  // witnesses and rounds. Unset: no limit. When it is used up, heads stay
+  // unwitnessed (status() shows them) and a later handle sends them. For a
+  // short-lived job that must stay inside a witness quota.
+  checkpointBudget?: number;
 }
 
 export interface AppendResult {
@@ -143,22 +148,25 @@ export interface IssuerRecordsStatus {
   witnesses: WitnessStatus[];
 }
 
-interface StoreLine {
+export interface StoreLine {
   session_id: string;
   count: number;
   entry_hash: string;
   commitment: string;
   salt: string;
   token_tag?: string;
+  // The tag of a record with no jti, when its writer gave one (key-history.ts
+  // tags each observation with its URL). Goes in the entry's result_hash.
+  tag?: string;
   record: StoredRecord;
 }
 
-interface ReceiptLine {
+export interface ReceiptLine {
   witness: string;
   receipt: WitnessReceipt;
 }
 
-interface SessionLine {
+export interface SessionLine {
   event: "open" | "close";
   session_id: string;
   period?: string;
@@ -167,14 +175,14 @@ interface SessionLine {
   last_entry_hash?: string;
 }
 
-interface Target {
+export interface Target {
   config: WitnessConfig;
   target: WitnessTarget;
   failures: WitnessFailure[];
   failuresTotal: number;
 }
 
-function readJsonl<T>(path: string): T[] {
+export function readJsonl<T>(path: string): T[] {
   if (!existsSync(path)) return [];
   const out: T[] = [];
   const lines = readFileSync(path, "utf8").split("\n");
@@ -213,12 +221,13 @@ export class IssuerRecords {
   readonly kid: string;
   readonly publicKey: KeyObject;
   private readonly privateKey: KeyObject;
-  private readonly require: number;
+  protected readonly require: number;
   private readonly everyRecords: number;
   private readonly everySeconds: number;
-  private readonly clock: () => Date;
-  private readonly targets: Target[];
-  private readonly paths: { records: string; receipts: string; tokens: string; sessions: string; chains: string; errors: string };
+  protected readonly clock: () => Date;
+  protected readonly targets: Target[];
+  protected readonly paths: { records: string; receipts: string; tokens: string; sessions: string; chains: string; errors: string };
+  private budget: number;
 
   private session: { id: string; period: string; chain: Chain } | null = null;
   // Closed sessions some witness has not yet covered to their last head.
@@ -268,6 +277,11 @@ export class IssuerRecords {
       throw new IssuerRecordError("bad-option", "checkpointEvery.records must be an integer >= 1");
     }
     if (!(this.everySeconds > 0)) throw new IssuerRecordError("bad-option", "checkpointEvery.seconds must be > 0");
+    const budget = opts.checkpointBudget ?? Number.POSITIVE_INFINITY;
+    if (budget !== Number.POSITIVE_INFINITY && (!Number.isSafeInteger(budget) || budget < 0)) {
+      throw new IssuerRecordError("bad-option", "checkpointBudget must be an integer >= 0");
+    }
+    this.budget = budget;
     this.clock = opts.now ?? (() => new Date());
     this.dir = opts.dir;
     this.issuer = opts.issuer;
@@ -301,7 +315,7 @@ export class IssuerRecords {
     this.timer.unref();
   }
 
-  private chainPath(sessionId: string): string {
+  protected chainPath(sessionId: string): string {
     return join(this.paths.chains, `${sessionId}.jsonl`);
   }
 
@@ -416,11 +430,11 @@ export class IssuerRecords {
     }
   }
 
-  private write(record: StoredRecord, now: Date): AppendResult {
+  private write(record: StoredRecord, now: Date, tag?: string): AppendResult {
     const s = this.session!;
     const salt = newSalt();
     const commitment = commitmentOf(salt, record);
-    let tokenTag: string | undefined;
+    let tokenTag: string | undefined = tag;
     const jti = (record as { jti?: unknown }).jti;
     if (typeof jti === "string") {
       const iss = this.issuer;
@@ -450,7 +464,7 @@ export class IssuerRecords {
       entry_hash: entryHash,
       commitment,
       salt,
-      ...(tokenTag !== undefined ? { token_tag: tokenTag } : {}),
+      ...(tokenTag === undefined ? {} : typeof jti === "string" ? { token_tag: tokenTag } : { tag: tokenTag }),
       record,
     };
     // Store first, then chain: a crash between the two never loses a record
@@ -464,15 +478,22 @@ export class IssuerRecords {
   // checkpoints run in the background, and a witness failure never loses a
   // record (it is retried on the next checkpoint).
   append(input: IssuerRecord): AppendResult {
-    if (this.closedHandle) throw new IssuerRecordError("bad-option", "this handle is closed");
     const record = normalizeRecord(input);
     const iss = (record as { iss?: unknown }).iss;
     if (iss !== undefined && iss !== this.issuer) {
       throw new IssuerRecordError("wrong-issuer", `record iss ${String(iss)} is not this adapter's issuer ${this.issuer}`);
     }
+    return this.appendStored(record);
+  }
+
+  // For a subclass that writes its own record types (key-history.ts). The
+  // record must already be canonical; `tag` goes in result_hash when the
+  // record has no jti.
+  protected appendStored(record: StoredRecord, tag?: string): AppendResult {
+    if (this.closedHandle) throw new IssuerRecordError("bad-option", "this handle is closed");
     const now = this.clock();
     if (this.session === null || this.session.period !== utcDay(now)) this.openSession(now);
-    const r = this.write(record, now);
+    const r = this.write(record, now, tag);
     if (++this.sinceCheckpoint >= this.everyRecords) void this.checkpointNow();
     return r;
   }
@@ -509,9 +530,13 @@ export class IssuerRecords {
       // Sign once per session per round over the head as it is now: the same
       // checkpoint goes to every witness that lags on it.
       const cp = chain.checkpoint(this.clock().toISOString());
+      const lagging = this.targets.filter((t) => this.witnessedCount(t.config.name, sid) < cp.count);
+      // The budget is spent before the POST, so a POST that fails still counts:
+      // the witness may have stored the row.
+      const sending = lagging.slice(0, Math.max(0, Math.min(lagging.length, this.budget)));
+      this.budget -= sending.length;
       await Promise.all(
-        this.targets
-          .filter((t) => this.witnessedCount(t.config.name, sid) < cp.count)
+        sending
           .map(async (t) => {
             const fail = (error: string) => {
               const f: WitnessFailure = { at: this.clock().toISOString(), session_id: sid, count: cp.count, error };

@@ -1,0 +1,17 @@
+$ chirindo key-history-check examples/kyapay-key-history/proof-before.json --expect-thumbprint pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c --witness-key <key_2026_v1> --offline
+PASS         bundle: 1 segment(s) for key 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk at http://127.0.0.1:55813/.well-known/jwks.json, at 2026-12-20T10:03:44.833Z
+PASS         records: 2 record(s) recompute to their commitments; no observation of this URL between them is left out
+PASS         chain: session 8e6ba4ec-5843-4a73-8d43-c8ce23349237 counts 1..2: linked and signed under key pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c
+PASS         continuity: one session
+PASS         observations: at 2026-12-20T10:03:44.069Z the URL served a set that INCLUDED key 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk; at 2026-12-20T10:03:45.597Z the URL served a set that did NOT include key 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk
+PASS         observer-key: observer key pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c is the pinned key
+PASS         coverage: session 8e6ba4ec-5843-4a73-8d43-c8ce23349237: head at count 2 covered by headlessoracle.com
+PASS         receipt-consistency: every receipt in the bundle matches the chain at its count
+SKIPPED      receipt-completeness: offline: only the receipts the bundle carries were checked; whether the witness holds a receipt that contradicts this chain needs the witness online
+INFO         timing: before: fetchedAt 2026-12-20T10:03:44.069Z is the observer's clock; a witness received a head covering it at 2026-12-20T10:03:47.560Z; after: fetchedAt 2026-12-20T10:03:45.597Z is the observer's clock; a witness received a head covering it at 2026-12-20T10:03:47.560Z
+INFO         unwitnessed: every record in the proof is at or before a covered head
+BEFORE       2026-12-20T10:03:44.069Z: key 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk IN SET
+AFTER        2026-12-20T10:03:45.597Z: key 9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk NOT IN SET
+SCOPE        This proves what the URL served when it was observed, not that the issuer controlled the key, and nothing about the set between two observations.
+VERDICT NOT-VERIFIED
+exit 1

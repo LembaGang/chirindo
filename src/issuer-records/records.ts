@@ -46,8 +46,12 @@ import { base64UrlNoPad, jcsBytes, sha256Hex, strictJsonParse } from "../vendor/
 export const RECORD_TYPES = ["verification", "authorization", "issuance", "charge"] as const;
 export type IssuerRecordType = (typeof RECORD_TYPES)[number];
 // "link" is written by the adapter itself, never by a caller: the first record
-// of each session names the previous session's last head.
-export type StoredRecordType = IssuerRecordType | "link";
+// of each session names the previous session's last head. "keyset" and
+// "keyset-unchanged" are written only by the key-set history (key-history.ts)
+// and are chirindo's addition, not part of any draft.
+export const KEY_HISTORY_RECORD_TYPES = ["keyset", "keyset-unchanged"] as const;
+export type KeyHistoryRecordType = (typeof KEY_HISTORY_RECORD_TYPES)[number];
+export type StoredRecordType = IssuerRecordType | "link" | KeyHistoryRecordType;
 
 // The chain entry's tool_name is this prefix plus the record type, so the type
 // is visible in the chain (it is not secret) while the content is not.
@@ -111,8 +115,32 @@ export interface LinkRecord {
   [k: string]: Json;
 }
 
+// chirindo's addition, not in any draft: the key set a JWKS URL served, written
+// only when it differs from the last one observed for that URL. added and
+// removed are RFC 7638 thumbprints.
+export interface KeysetRecord {
+  type: "keyset";
+  url: string;
+  fetchedAt: string;
+  setHash: string;
+  added: string[];
+  removed: string[];
+  [k: string]: Json;
+}
+
+// chirindo's addition, not in any draft: at most one per URL per UTC day, when
+// the set is unchanged, so a reviewer can see the URL was observed that day.
+export interface KeysetUnchangedRecord {
+  type: "keyset-unchanged";
+  url: string;
+  fetchedAt: string;
+  setHash: string;
+  [k: string]: Json;
+}
+
 export type IssuerRecord = VerificationRecord | AuthorizationRecord | IssuanceRecord | ChargeRecord;
-export type StoredRecord = IssuerRecord | LinkRecord;
+export type KeyHistoryRecord = KeysetRecord | KeysetUnchangedRecord;
+export type StoredRecord = IssuerRecord | LinkRecord | KeyHistoryRecord;
 
 export class IssuerRecordError extends Error {
   constructor(

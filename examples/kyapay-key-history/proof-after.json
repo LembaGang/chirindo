@@ -1,0 +1,108 @@
+{
+  "v": "key-history-proof/1",
+  "url": "http://127.0.0.1:55813/.well-known/jwks.json",
+  "thumbprint": "9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk",
+  "at": "2026-12-20T10:03:46.597Z",
+  "observer": "urn:example:made-up-observer",
+  "kid": "pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c",
+  "observer_key": {
+    "kty": "OKP",
+    "crv": "Ed25519",
+    "x": "IS3hZoq6OwVJ6-sxKeoQiXuIqweJQS2pZ7I-YtwCKEo"
+  },
+  "made_at": "2026-12-20T10:03:48.424Z",
+  "before": {
+    "session_id": "8e6ba4ec-5843-4a73-8d43-c8ce23349237",
+    "count": 2
+  },
+  "after": null,
+  "keysets": {
+    "sha256:bbac5147b9f30f254e77bf0ac262fb241d90d49410f940893707681a491be9c8": [
+      {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "fRVt1y0LwZdXi9pYlvYYR5s_o_e-orQAEdwCyCfS3MQ",
+        "y": "o5oq7bfKZT59BDLZ1tSrldzjPCcnJuewwL2-BtOnE24",
+        "kid": "made-up-issuer-2026-b",
+        "alg": "ES256",
+        "use": "sig"
+      },
+      {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "jfh9Psvfc1VJQd0Gi14JwTX4e7GBzDvzaHty9s5HiZs",
+        "y": "ANKSau87Q1Ds9_5JIassvMXMrmxLRU321IxA03KfA5w",
+        "kid": "made-up-issuer-2027-c",
+        "alg": "ES256",
+        "use": "sig"
+      }
+    ]
+  },
+  "segments": [
+    {
+      "session_id": "8e6ba4ec-5843-4a73-8d43-c8ce23349237",
+      "start_count": 2,
+      "end_count": 2,
+      "records": [
+        {
+          "count": 2,
+          "salt": "pNKkVfW8-Rs7XexoenrW_up6qRH-XG81nZ4hZ1-9GD8",
+          "record": {
+            "added": [
+              "WyHSMszxSX9BRVsnwu3z7-yL16LeEI91vTVl_GXG0RA"
+            ],
+            "fetchedAt": "2026-12-20T10:03:45.597Z",
+            "removed": [
+              "9ySYExccgJN9cEHUkywRLFnxEgtaFon6pSQiBifi_qk"
+            ],
+            "setHash": "sha256:bbac5147b9f30f254e77bf0ac262fb241d90d49410f940893707681a491be9c8",
+            "type": "keyset",
+            "url": "http://127.0.0.1:55813/.well-known/jwks.json"
+          }
+        }
+      ],
+      "entries": [
+        {
+          "v": "evidence.action/1",
+          "seq": 1,
+          "session_id": "8e6ba4ec-5843-4a73-8d43-c8ce23349237",
+          "ts": "2026-12-20T10:03:45.613Z",
+          "agent": {
+            "vendor": "chirindo/issuer-records",
+            "version": "1"
+          },
+          "event": {
+            "type": "tool_call",
+            "outcome": "executed",
+            "tool_name": "kyapay.issuer_record.keyset",
+            "args_hash": "sha256:e2c6484610742312147ddc749108f04c8b6ada9512388de43ad3eecaf5957de3",
+            "result_hash": "sha256:b706feef185ef202021d758e126971e89426541f2b06633bf15c917d65248494"
+          },
+          "request_commitment": "sha256:ca555a60e6b18228d262f9a4bf2baf55159e7e22e7fa350cd9a6c0b25fa55064",
+          "gate": null,
+          "key_thumbprint": "pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c",
+          "iss": "urn:example:made-up-observer",
+          "prev_hash": "sha256:b3ced1da564030e9b8d78c7cf0fea9dd091e7d8b24ad22541a638f8e82da5693",
+          "kid": "pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c",
+          "sig": "595E4_fTA1LS9M3bv1ii4hRoLuJnfhdrIh7J2PKSmGDbJRc00xUlwOmbs84JUHY3_VFyWWh-nJlmmIBJ2h-MBg"
+        }
+      ],
+      "receipts": [
+        {
+          "type": "witness.checkpoint/1",
+          "witness": "headlessoracle.com",
+          "received_at": "2026-12-20T10:03:47.560Z",
+          "kid": "pcewhcdJhlBU3gt4BhWmnfLqoUQQeraYalhs9xPJL8c",
+          "session_id": "8e6ba4ec-5843-4a73-8d43-c8ce23349237",
+          "count": "2",
+          "last_entry_hash": "sha256:779ae86333a20d51476108734bc48db2b3fc7fbf214393ef0ff31d64289416f6",
+          "checkpoint_ts": "2026-12-20T10:03:45.620Z",
+          "checkpoint_sha256": "sha256:7b0c7fea816c46a8e2b9b339bccdc0b43ba97c159805bcdde3e51b823eabe40a",
+          "fork": "false",
+          "public_key_id": "key_2026_v1",
+          "signature": "f035a2e386c861c5bdab4e25916a1a6b58a6b64e109274bfb84afbcaf4e6574dc0e59d555a07094307b672fab86a0d482b55c1b2605a1da9cd0f8316df8c9808"
+        }
+      ]
+    }
+  ]
+}
