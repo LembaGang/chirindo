@@ -4,6 +4,7 @@ export {
   MAX_WAG_BYTES,
   WAG_PROBLEMS,
   WAG_TYP,
+  typOk,
   agentKey,
   issuerIdentifierOk,
   jwkThumbprint,

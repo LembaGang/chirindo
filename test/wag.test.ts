@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { WAG_PROBLEMS, agentKey, readIssuers, verifyWag, type WagIssuer } from "../src/wag/index.js";
+import { WAG_PROBLEMS, agentKey, readIssuers, typOk, verifyWag, type WagIssuer } from "../src/wag/index.js";
 import { ROOT } from "./trial-helpers.js";
 
 const FIX = join(ROOT, "test", "fixtures", "wag");
@@ -52,6 +52,16 @@ describe("WAG vectors", () => {
     const p = JSON.parse(Buffer.from(pos[1]!, "base64url").toString()) as Record<string, unknown>;
     p["exp"] = "soon";
     expect(verifyWag([pos[0], Buffer.from(JSON.stringify(p)).toString("base64url"), pos[2]].join("."), opts(at))).toEqual({ ok: false, problem: "bad-signature" });
+  });
+
+  it("typ is a media type: ASCII case folded, application/ implied, nothing else", () => {
+    expect(typOk("oauth-wag+jwt")).toBe(true);
+    expect(typOk("application/oauth-wag+jwt")).toBe(true);
+    expect(typOk("Application/OAuth-WAG+JWT")).toBe(true);
+    expect(typOk("OAUTH-WAG+JWT")).toBe(true);
+    for (const bad of ["application/jwt", "oauth-wag+jwt; extra", "oauth-wag+jwt;extra", " oauth-wag+jwt", "oauth-wag+jwt ", "text/oauth-wag+jwt", "application/application/oauth-wag+jwt", "", "JWT", 1, null, undefined]) {
+      expect(typOk(bad), String(bad)).toBe(false);
+    }
   });
 
   it("a grant outside its time still names its agent, so a deny can record which agent it was", () => {

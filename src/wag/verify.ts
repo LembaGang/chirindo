@@ -20,6 +20,18 @@
 // Provider and sub value, never on its sub value alone." So the agent is the
 // pair (iss, sub), never sub alone: agentKey().
 //
+// How typ is compared, Section 6.1: "The Authorization Server MUST reject an
+// assertion whose typ header is not oauth-wag+jwt (Section 5.1), comparing as
+// described in [RFC7515], Section 4.1.9". RFC 7515 Section 4.1.9: "Per RFC
+// 2045 [RFC2045], all media type values, subtype values, and parameter names
+// are case insensitive." and "A recipient using the media type value MUST
+// treat it as if "application/" were prepended to any "typ" value not
+// containing a '/'." So typOk() accepts oauth-wag+jwt and
+// application/oauth-wag+jwt in any ASCII case, and nothing else: no
+// parameters, no whitespace. Case is folded for A-Z only, as media types are
+// ASCII; no Unicode code point lower-cases into this value in any case, so
+// the narrower fold changes no result today and keeps the rule plain.
+//
 // Whose keys, Section 6.1: the Authorization Server "MUST verify the
 // signature only under a key configured or retrieved for the matched
 // registration's issuer identifier - never under key material or key
@@ -49,6 +61,14 @@ import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } f
 import { isPlainObject, jcs, parseStrictJson } from "../purchase/m6.js";
 
 export const WAG_TYP = "oauth-wag+jwt";
+const WAG_MEDIA_TYPE = `application/${WAG_TYP}`;
+
+/** typ compared as a media type (RFC 7515 Section 4.1.9): ASCII case folded, "application/" implied. */
+export function typOk(typ: unknown): boolean {
+  if (typeof typ !== "string") return false;
+  const folded = typ.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  return (folded.includes("/") ? folded : `application/${folded}`) === WAG_MEDIA_TYPE;
+}
 export const ALLOWED_ALGS = ["ES256", "EdDSA"] as const;
 export type WagAlg = (typeof ALLOWED_ALGS)[number];
 // Far above any grant the draft's example suggests; a larger input is refused
@@ -280,7 +300,7 @@ export function verifyWag(jwtText: unknown, options: VerifyWagOptions): VerifyWa
   };
   const header = decode(hBytes);
   if (header === null) return no("header-not-strict-json");
-  if (header["typ"] !== WAG_TYP) return no("wrong-typ");
+  if (!typOk(header["typ"])) return no("wrong-typ");
   const alg = header["alg"];
   if (typeof alg !== "string" || !(ALLOWED_ALGS as readonly string[]).includes(alg)) return no("alg-not-allowed");
   if (HEADER_KEY_MEMBERS.some((m) => m in header)) return no("key-in-header");

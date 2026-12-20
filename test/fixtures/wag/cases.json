@@ -30,6 +30,24 @@
       "expect": "wrong-typ"
     },
     {
+      "name": "positive-typ-application",
+      "file": "vectors/positive-typ-application.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "ok"
+    },
+    {
+      "name": "typ-application-jwt",
+      "file": "vectors/typ-application-jwt.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "wrong-typ"
+    },
+    {
+      "name": "typ-with-parameter",
+      "file": "vectors/typ-with-parameter.jwt",
+      "at": "2026-07-28T20:49:00.000Z",
+      "expect": "wrong-typ"
+    },
+    {
       "name": "alg-none",
       "file": "vectors/alg-none.jwt",
       "at": "2026-07-28T20:49:00.000Z",

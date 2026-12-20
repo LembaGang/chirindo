@@ -177,7 +177,14 @@ describe("WAG-01: issuer-pack/2 scenarios", () => {
     expect(c.lines.some((l) => l.startsWith("FAIL") && l.includes("is not the check.grant.sha256"))).toBe(true);
   });
 
-  it("grants/issuers.json replaced by an attacker's key: FAIL when pinned, NOT-VERIFIED when not", async () => {
+  // Corrected expectations (WAG-01b). The WAG-01 prompt expected "issuers.json
+  // replaced and the grant re-signed" to be FAIL when pinned and NOT-VERIFIED
+  // when not. That split belongs to replacing ONLY grants/issuers.json, the
+  // grant unchanged: the grant then fails to verify under the attacker's key
+  // (NOT-VERIFIED unpinned), and the pins refuse the attacker's key (FAIL).
+  // A re-signed grant has other bytes than the check.grant.sha256 the gate
+  // signed into each receipt, so it is FAIL grant-binding whether pinned or not.
+  it("ONLY grants/issuers.json replaced by an attacker's key, grant unchanged: FAIL when pinned, NOT-VERIFIED when not", async () => {
     const { zip, provider, wipTp } = await fx();
     const attacker = newIssuer();
     const replaced = resign(zip, provider.priv, (z) => z.set("grants/issuers.json", Buffer.from(JSON.stringify([attacker.entry], null, 2) + "\n")));
@@ -190,7 +197,7 @@ describe("WAG-01: issuer-pack/2 scenarios", () => {
     expect(ids(unpinned, "NOT-VERIFIED")).toEqual(["grant"]);
   });
 
-  it("issuers.json replaced by an attacker's key and the grant re-signed by it: FAIL grant-binding, pinned or not", async () => {
+  it("issuers.json replaced by an attacker's key AND the grant re-signed by it: FAIL grant-binding whether pinned or not, never NOT-VERIFIED", async () => {
     const { zip, provider, wipTp } = await fx();
     const attacker = newIssuer();
     const forged = Buffer.from(grantOf(attacker, { iat: IAT, exp: EXP, scope: "purchase" }));
@@ -203,11 +210,13 @@ describe("WAG-01: issuer-pack/2 scenarios", () => {
       z.set("grants/issuers.json", Buffer.from(JSON.stringify([attacker.entry], null, 2) + "\n"));
     });
     save("attacker-resigned.zip", resigned);
-    for (const pins of [[wipTp], []]) {
-      const c = await checkIssuerPack(resigned, { expectGrantIssuerThumbprints: pins });
-      expect(c.verdict).toBe("FAIL");
-      expect(ids(c, "FAIL")).toContain("grant-binding");
-    }
+    const pinned = await checkIssuerPack(resigned, { expectGrantIssuerThumbprints: [wipTp] });
+    expect(pinned.verdict).toBe("FAIL");
+    expect(ids(pinned, "FAIL")).toEqual(["grant-binding", "grant-issuers"]);
+    const unpinned = await checkIssuerPack(resigned);
+    expect(unpinned.verdict).toBe("FAIL");
+    expect(ids(unpinned, "FAIL")).toEqual(["grant-binding"]);
+    expect(ids(unpinned, "NOT-VERIFIED")).toEqual([]);
   });
 
   it("an extra unknown member: FAIL", async () => {

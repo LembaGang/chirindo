@@ -97,6 +97,12 @@ const cases = [
   ["positive-eddsa", posEd, AT, "ok"],
   ["typ-jwt", jwt({ ...HEADER, typ: "JWT" }, EXAMPLE), AT, "wrong-typ"],
   ["typ-at-jwt", jwt({ ...HEADER, typ: "at+jwt" }, EXAMPLE), AT, "wrong-typ"],
+  // typ is compared as a media type (Section 6.1, RFC 7515 Section 4.1.9):
+  // the "application/" prefix may be present, case is not significant, and a
+  // parameter or a different subtype is not the same type.
+  ["positive-typ-application", jwt({ ...HEADER, typ: "application/oauth-wag+jwt" }, EXAMPLE), AT, "ok"],
+  ["typ-application-jwt", jwt({ ...HEADER, typ: "application/jwt" }, EXAMPLE), AT, "wrong-typ"],
+  ["typ-with-parameter", jwt({ ...HEADER, typ: "oauth-wag+jwt; extra" }, EXAMPLE), AT, "wrong-typ"],
   ["alg-none", `${b64({ typ: "oauth-wag+jwt", alg: "none" })}.${b64(EXAMPLE)}.`, AT, "alg-not-allowed"],
   ["alg-hs256-public-key-secret", hs, AT, "alg-not-allowed"],
   ["header-jwk-attacker-key", jwt({ ...HEADER, kid: undefined, jwk: pubJwk(attacker, "attacker") }, EXAMPLE, attacker.privateKey), AT, "key-in-header"],

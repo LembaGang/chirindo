@@ -5,15 +5,15 @@
       "keys": [
         {
           "kty": "EC",
-          "x": "7MQuOdRwhwU6x8aZFnG9hv8fhfsz3-WNTx4Tc5KF0VQ",
-          "y": "97uMSgr6pCDBWTj1l6vaLQrUU3jnkMdOUK-mo3RC8pM",
+          "x": "nzb-eIgdoCJ7iMDhanG5JluwdzaTTaEVkvNed6uGwmA",
+          "y": "caYHiAAAESh_VRsZCXF4sbB2BV8ruxRwizzwdriKEz0",
           "crv": "P-256",
           "kid": "key-2026-10",
           "use": "sig"
         },
         {
           "crv": "Ed25519",
-          "x": "I9-VyVF4P5lOJXNcqqNbCXkCnhHZQlJ4b4p9K703edA",
+          "x": "fpAJfhaOukwdCOeeqwl-Czh7i79TV_SXPppw8eBzo68",
           "kty": "OKP",
           "kid": "key-2026-10-ed",
           "use": "sig"
@@ -27,8 +27,8 @@
       "keys": [
         {
           "kty": "EC",
-          "x": "5RxdwgvPxbfkHO7hWb5aF0i0yHdqjmGlJBClLOuMjMg",
-          "y": "QMwTaC3dszUN0tLjGQb92mBXQTIAhEz2VF8iLdVXj3I",
+          "x": "XwH4x9KVjMkP5OzCr-H-G19ps9IyB9vnRlu6MuMWWDM",
+          "y": "2aMPGxndd14YzD03g7dyDhdDAfpb1EPeD0kwiJ9U-_k",
           "crv": "P-256",
           "kid": "key-2026-10",
           "use": "sig"

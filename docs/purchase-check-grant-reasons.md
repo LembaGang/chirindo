@@ -29,7 +29,7 @@ The grant itself is a bearer credential. It is stored under `purchase-grants/<se
 | `too-large` | The grant is over 16384 bytes. |
 | `not-three-parts` | The grant is not three base64url parts. |
 | `header-not-strict-json` | The header is not a strict JSON object. |
-| `wrong-typ` | The header's `typ` is not exactly `oauth-wag+jwt`. |
+| `wrong-typ` | The header's `typ` is not `oauth-wag+jwt` compared as a media type (RFC 7515 Section 4.1.9): `oauth-wag+jwt` and `application/oauth-wag+jwt`, in any ASCII case, pass; anything else, a parameter or added space included, is refused. |
 | `alg-not-allowed` | The header's `alg` is neither `ES256` nor `EdDSA` (so `none` and every `HS*` are refused). |
 | `key-in-header` | The header carries `jwk`, `jku`, `x5u` or `x5c`. Keys and key locations are never taken from a grant. |
 | `crit-present` | The header carries `crit`. |
