@@ -14,7 +14,7 @@ import { appendReceipt } from "../src/receipt.js";
 import { buildCheckpointFromHead } from "../src/checkpoint.js";
 import { readSidecar } from "../src/witness.js";
 import { readChainFile } from "../src/vendor/recorder/index.js";
-import { cleanupTmpDir, runCli } from "./helpers.js";
+import { cleanupTmpDir, runCliAsync } from "./helpers.js";
 import { startStubWitness, STUB_WITNESS_NAME, type StubWitness } from "./witness-stub.js";
 import {
   closedPortUrl,
@@ -85,7 +85,9 @@ describe("F1: a part-written append", () => {
     expect(r3).toMatchObject({ ok: true, count: 2 });
     const chain = chainOf(dir, rec.session_id);
     expect(readChainFile(chain).records).toHaveLength(2);
-    const v = runCli(["verify", chain, "--key", join(dir, "identity.json")]);
+    // Asynchronous (L-16): a synchronous spawn here is the one wait in this
+    // file that would block the worker beyond vitest's timeouts.
+    const v = await runCliAsync(["verify", chain, "--key", join(dir, "identity.json")]);
     expect(v.stdout).toContain("VALID");
     expect(v.status).toBe(0);
     expect(readNdjson(join(dir, "gaps.ndjson")).map((g) => g["reason"])).toEqual(["write-failed"]);

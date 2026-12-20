@@ -17,6 +17,7 @@
 
 import { readFileSync } from "node:fs";
 import { CONTROL_OR_FORMAT, EDGE_WHITE_SPACE, caseKeys } from "./member-names.js";
+import { jcsBytes, sha256Hex } from "./vendor/recorder/index.js";
 
 export interface DenyRule {
   tool: string;
@@ -26,6 +27,23 @@ export interface DenyRule {
 
 export interface Policy {
   deny: DenyRule[];
+  // The policy's digest (L-08): "sha256:" + hex(SHA-256(JCS(the policy file
+  // as parsed))), the whole document, extra members included. loadPolicy
+  // sets it; every receipt of a decision this policy made signs it as
+  // gate.policy_digest (src/receipt.ts), so the record alone names the policy
+  // text that decided. JCS makes it independent of the file's white space and
+  // member order; any change to a value or a member changes it. Absent on a
+  // policy built in code rather than read from a file: its receipts then carry
+  // no policy_digest.
+  digest?: string;
+}
+
+export const POLICY_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+
+// The digest of a parsed policy document, as loadPolicy computes it. A verifier
+// given the policy file recomputes the same value from the same bytes.
+export function policyDigestOf(parsed: unknown): string {
+  return "sha256:" + sha256Hex(jcsBytes(parsed));
 }
 
 export type PolicyDecision =
@@ -80,7 +98,18 @@ export function loadPolicy(path: string): Policy {
     }
     return r as DenyRule;
   });
-  return { deny };
+  // Fail-closed: a policy whose digest cannot be computed (JCS has no form for
+  // a number such as 1e999, which JSON.parse reads as Infinity) is not loaded,
+  // so no decision is ever made under a policy its receipts cannot name.
+  let digest: string;
+  try {
+    digest = policyDigestOf(parsed);
+  } catch (e) {
+    throw new PolicyLoadError(
+      `policy file ${path}: cannot compute its digest: ${(e as Error).message}`,
+    );
+  }
+  return { deny, digest };
 }
 
 export function evaluate(

@@ -248,6 +248,17 @@ Field notes:
   [Showing a gate ran before an action](#showing-a-gate-ran-before-an-action)).
 - **`jwks_uri`** (optional) names where this receipt's signing key is
   published; it is inside the signed bytes, so the operator commits to it.
+- **`gate.policy_digest`** (added after 0.7.0; not in the example above) is
+  `"sha256:" + hex(SHA-256(JCS(policy)))` over the `--policy` file as parsed,
+  for every decision that policy made: the receipt names the policy text
+  that decided. JCS makes it independent of the file's white space and
+  member order; any other change to the policy changes it. `chirindo verify
+  --policy <file>` recomputes it and fails on a mismatch; without `--policy`
+  it is reported present and unchecked. A receipt with no `policy_digest`
+  (written by 0.7.0 or earlier, or a fail-closed deny or refusal that no
+  policy decided) verifies as before and is reported `POLICY DIGEST ABSENT`.
+  The digest shows which policy decided, not what it says: keep the policy
+  file.
 
 The chain verifies via the recorder's verify engine — same hash chain,
 same signature scheme, same canonical bytes — which is exactly what
@@ -826,6 +837,17 @@ any process on this host can call it**; with one, each POST needs
 `Authorization: Bearer <token>`. `GET /health` needs no token and shows the
 session id.
 
+A web page in a browser on the same machine cannot use it. A request that
+carries an `Origin` header, or a `Sec-Fetch-Site` header other than `none`,
+is refused `403` `{"error":"cross-origin"}` on every route, before any token
+is read, and the connection is closed. `OPTIONS` is answered `405`, and no
+answer ever carries an `Access-Control-*` header, so a browser preflight never
+succeeds; a body sent as `text/plain`, a form or multipart is refused `415`.
+Your service, `curl` and other non-browser callers send neither header and
+are not affected. Every local server chirindo ships follows this rule, and
+one test starts each of them and checks it
+(`test/loopback-conformance.test.ts`).
+
 ### In your service
 
 The trial recorder ships from 0.6.0:
@@ -964,7 +986,8 @@ It prints `{"listening":"http://127.0.0.1:<port>"}` once bound, and serves `POST
 - The token is required: each request needs `Authorization: Bearer <token>`.
 - Call `http://127.0.0.1:<port>`, not `localhost`: the `Host` header must name the bound address and port.
 - The body needs `Content-Type: application/json`. It is capped at 256 KB, read as UTF-8 that must be valid, and parsed strictly.
-- No CORS header is sent.
+- A web page cannot call it. A request that carries an `Origin` header, or a `Sec-Fetch-Site` header other than `none`, is refused `403` `{"error":"cross-origin"}` before the token is read, and the connection is closed. A provider's backend sends neither header.
+- No CORS (`Access-Control-*`) header is ever sent, and `OPTIONS` is answered `405`, so a browser preflight never succeeds.
 
 **Status codes:**
 
@@ -975,9 +998,9 @@ It prints `{"listening":"http://127.0.0.1:<port>"}` once bound, and serves `POST
 | 503 | `record-failed`. |
 | 400 | Invalid UTF-8 or JSON. |
 | 401 | No token, or a wrong one. |
-| 403 | The Host header is wrong. |
+| 403 | The Host header is wrong (`host-not-allowed`), or a web page made the request (`cross-origin`). |
 | 404 | Any path other than `/v1/check`. |
-| 405 | Any method other than POST. |
+| 405 | Any method other than POST, `OPTIONS` included. |
 | 413 | The body is over 256 KB. |
 | 415 | The body is not `application/json`. |
 

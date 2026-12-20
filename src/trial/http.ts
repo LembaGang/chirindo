@@ -2,20 +2,30 @@
 // POST /record, POST /await, POST /gap, GET /health.
 //
 // Bound to 127.0.0.1 or ::1 only, and the Host header must name that address
-// and port, so a web page cannot reach it through DNS rebinding. Each POST
-// needs Content-Type: application/json and, with a token, a matching Bearer
-// token (compared in constant time). Bodies are capped at 256 KB while they
-// stream and parsed strictly (a duplicate member or an unsafe integer is
-// refused). No CORS header is ever sent, and no error body echoes the request.
+// and port, so a web page cannot reach it through DNS rebinding. A request a
+// web page made (it carries Origin, or a Sec-Fetch-Site other than "none") is
+// refused 403 cross-origin with Connection: close on every route, before any
+// token is read: the web-page test every loopback server chirindo ships
+// shares (src/loopback.ts, L-05, R373). Each POST needs Content-Type:
+// application/json and, with a token, a matching Bearer token (compared in
+// constant time). Bodies are capped at 256 KB while they stream and parsed
+// strictly (a duplicate member or an unsafe integer is refused). OPTIONS is
+// answered 405 like every other method a route does not take, and no CORS
+// (Access-Control-*) header is ever sent, so a browser preflight never
+// succeeds; no error body echoes the request.
 //
 // Status codes: 200 only when the result's `ok` is true. A refusal of the
 // caller's input is 422, an awaitWitness timeout 504, and a failure on the
 // recorder's side (write-failed, internal, no-witness, stopped, closed) 503;
-// each carries the result object. Request errors carry { "error": <code> }.
+// each carries the result object. Request errors carry { "error": <code> }:
+// 403 host-not-allowed or cross-origin, 404 not-found, 405
+// method-not-allowed, 401 unauthorized, 415 content-type-not-json, 413
+// body-too-large, 400 invalid-json or invalid-await-request.
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { CROSS_ORIGIN, fromWebPage } from "../loopback.js";
 import { strictJsonParse } from "../vendor/recorder/index.js";
 import { MAX_INPUT_BYTES } from "./rules.js";
 import type { AwaitResult, GapResult, RecordResult, TrialRecorder } from "./types.js";
@@ -87,6 +97,7 @@ export function createTrialServer(o: TrialServerOptions): TrialServer {
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     if (req.headers.host !== expectedHost()) return refuse(res, 403, "host-not-allowed");
+    if (fromWebPage(req.headers) !== undefined) return refuse(res, 403, CROSS_ORIGIN);
     const path = (req.url ?? "/").split("?")[0];
     if (path === "/health") {
       if (req.method !== "GET") return refuse(res, 405, "method-not-allowed", { allow: "GET" });

@@ -10,6 +10,9 @@
 //   gate.gate_receipt       == hash taken while it held "self"; NOT the entry_hash
 //   gate.gate_family        == "permit"                     (policy permit family)
 //   gate.result             == "act" | "halt"               (allow / deny)
+//   gate.policy_digest      == the digest of the policy that decided (L-08),
+//                              when a policy loaded from a file decided; absent
+//                              otherwise (src/policy.ts Policy.digest)
 //
 // The chain file is JSONL with the same shape `recorder verify` consumes,
 // so produced receipts cross-verify without any modification to the
@@ -30,6 +33,7 @@ import {
   resultHash,
   rfc7638Thumbprint,
   signEd25519,
+  type GateBlock,
   type LoadedFullIdentity,
   type McpCallEvent,
   type Outcome,
@@ -37,7 +41,18 @@ import {
   type SignedRecord,
 } from "./vendor/recorder/index.js";
 import type { PurchaseCheckMember } from "./purchase/member.js";
+import { POLICY_DIGEST_RE } from "./policy.js";
 import { GATE_VERSION } from "./version.js";
+
+// The gate block this gate writes: the recorder's GateBlock (closed in
+// src/vendor/, as RecordContent is) and, when a policy decided, the policy's
+// digest. Same conditional-spread contract as jwks_uri: absent => not a
+// member under JCS => the bytes of a receipt written before L-08.
+export type GateBlockWithPolicy = GateBlock & { policy_digest?: string };
+export type GateRecordContent = Omit<RecordContent, "gate"> & {
+  gate: GateBlockWithPolicy | null;
+  check?: PurchaseCheckMember;
+};
 
 export interface GateDecisionAllow {
   kind: "allow";
@@ -104,6 +119,17 @@ export interface ReceiptInputs {
   // key is not a member and the bytes are those of a receipt written before
   // it existed (test/purchase-receipts.test.ts holds this to an 84b52d7 vector).
   check?: PurchaseCheckMember;
+  // OPTIONAL — the digest of the policy that made this decision (L-08),
+  // "sha256:" + 64 lowercase hex chars, from Policy.digest (src/policy.ts).
+  // Written as gate.policy_digest inside the signed bytes, so the receipt
+  // names the policy text in force when the gate decided. Omitted => the key
+  // is not a member and the bytes are those of a receipt written before it
+  // existed. The proxy sets it for every decision a policy file made; the
+  // refusals the proxy makes before any policy is read, the fail-closed deny
+  // when the policy cannot be loaded, the trial recorder and the purchase
+  // check (whose decision cites its instruction in check.instruction_sha256)
+  // write none.
+  policyDigest?: string;
 }
 
 // `agent` in every receipt this gate writes: the vendor and the version of
@@ -151,6 +177,14 @@ export function appendReceipt(inputs: ReceiptInputs): SignedRecord {
   ) {
     throw new Error(
       `x402_payment_ref must be "sha256:" + 64 lowercase hex chars, got: ${inputs.x402PaymentRef}`,
+    );
+  }
+  if (
+    inputs.policyDigest !== undefined &&
+    !POLICY_DIGEST_RE.test(inputs.policyDigest)
+  ) {
+    throw new Error(
+      `policy_digest must be "sha256:" + 64 lowercase hex chars, got: ${inputs.policyDigest}`,
     );
   }
   let seq: number;
@@ -204,7 +238,7 @@ export function appendReceipt(inputs: ReceiptInputs): SignedRecord {
   // canonical bytes, so signatures keep verifying.
   // `check` is typed outside src/vendor/ (RecordContent is closed there), so
   // the content here is RecordContent and, when set, `check`.
-  const partial: RecordContent & { check?: PurchaseCheckMember } = {
+  const partial: GateRecordContent = {
     v: RECORD_VERSION,
     seq,
     session_id: inputs.sessionId,
@@ -217,6 +251,11 @@ export function appendReceipt(inputs: ReceiptInputs): SignedRecord {
       gate_receipt: "self", // placeholder; rewritten below (not to the entry_hash)
       gate_family: "permit",
       result: inputs.decision.kind === "allow" ? "act" : "halt",
+      // Same conditional-spread contract as jwks_uri below: absent => not a
+      // member => the pre-L-08 bytes.
+      ...(inputs.policyDigest !== undefined
+        ? { policy_digest: inputs.policyDigest }
+        : {}),
     },
     ...(inputs.jwksUri !== undefined ? { jwks_uri: inputs.jwksUri } : {}),
     key_thumbprint: keyThumbprint,
@@ -236,13 +275,15 @@ export function appendReceipt(inputs: ReceiptInputs): SignedRecord {
   // gate_receipt, then re-canonicalize + sign. That rewrite changes the bytes,
   // so the entry_hash is entryHashOfCanonical(jcsBytes(content)), not this.
   const provisionalEntryHash = entryHashOfCanonical(jcsBytes(partial));
-  const content: RecordContent & { check?: PurchaseCheckMember } = {
+  const content: GateRecordContent = {
     ...partial,
     gate: { ...partial.gate!, gate_receipt: provisionalEntryHash },
   };
   const canon = jcsBytes(content);
   const sig = signEd25519(inputs.identity.privateKey, canon);
-  const record: SignedRecord = { ...content, sig };
+  // GateRecordContent is RecordContent plus optional members, so the cast
+  // only widens the gate block's type; the bytes signed are `canon`.
+  const record = { ...content, sig } as SignedRecord;
   appendRecordLine(inputs.chainPath, record);
   return record;
 }
