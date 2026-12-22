@@ -3,7 +3,7 @@
 // key made for the run; the leaf is checked against the example in their docs.
 
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -124,14 +124,52 @@ describe("two keepers for one log", () => {
     const c = await checkKeepers({ paths: [log], witness: opts, proofs: file, keys });
     expect(c).toMatchObject({ exit: 10, both: [], trustNotchOnly: [1], neither: [2] });
   });
-  it("a log of TrustNotch's own answers needs no other file", async () => {
-    const got = await record([{ did: { tool: "refund", id: "R-1" }, trustnotch: trustNotch(sha('{"id":"R-1","tool":"refund"}')).answer }, { trustnotch: trustNotch(sha("salted")).answer }]);
-    expect(got).toHaveLength(2);
+  it("a log that keeps the payload beside TrustNotch's answer needs no other file", async () => {
+    const payload = { tool: "refund", id: "R-1" };
+    await record([{ payload, trustnotch: trustNotch(sha('{"id":"R-1","tool":"refund"}')).answer }]);
     const r = await checkKeepers({ paths: [log], witness: opts, account, keys });
-    expect(r).toMatchObject({ exit: 0, both: [1, 2] });
-    expect(r.text).toContain("In 1 of them");
+    expect(r).toMatchObject({ exit: 0, both: [1] });
+    expect(r.text).toContain(`TrustNotch account: ${account}`);
     const none = await checkKeepers({ paths: [log], witness: opts, keys });
     expect(none).toMatchObject({ exit: 5, both: [] });
     expect(none.text).toContain("--trustnotch-account");
+  });
+  it("never counts a receipt for less than the entry, twice, for another account or for unread content", async () => {
+    const file = log + ".proofs";
+    const ok = trustNotch(sha('"ok"')).proof;
+    const hello = trustNotch(sha("hello")).answer;
+    const got = await record([{ refund: "R-1", amount: "999999", status: "ok" }, { a: 1, t: hello }, { b: 1, t: hello }, "same"]);
+    writeFileSync(file, JSON.stringify([ok]));
+    const r = await checkKeepers({ paths: [log], witness: opts, proofs: file, account, keys });
+    expect(r).toMatchObject({ exit: 5, both: [], witnessOnly: [1, 3, 4], unmatched: [2] });
+    expect(r.strays).toEqual([ok.entry.id]);
+    // One receipt, two equal lines.
+    writeFileSync(log + "2", "x\nx\n");
+    const l = await openWitnessedLog(log + "2", { witness: opts });
+    await l.record("more");
+    await l.close();
+    writeFileSync(file, JSON.stringify([trustNotch(sha("x")).proof]));
+    expect(await checkKeepers({ paths: [log + "2"], witness: opts, proofs: file, keys })).toMatchObject({ both: [1], witnessOnly: [2, 3] });
+    writeFileSync(file, JSON.stringify([trustNotch(sha(got[3]!.line)).proof]));
+    const other = await checkKeepers({ paths: [log], witness: opts, proofs: file, account: account.replace("01a0", "01a1"), keys });
+    expect(other.both).toEqual([]);
+    expect(other.text).toContain("for another TrustNotch account");
+  });
+  it("goes on past anything crafted in the log or the proofs", async () => {
+    const file = log + ".proofs";
+    const deep = "[".repeat(20_000) + "]".repeat(20_000);
+    writeFileSync(log, [`{"payload":${deep}}`, `{"a":"${"x".repeat(3_000_000)}"}`, '{"version":{"proof_format":2,"leaf_format":1},"entry":{"content_hash":"x"},"receipt":{}}', '{"amount":"1","amount":"2"}', "fine"].join("\n") + "\n");
+    const l = await openWitnessedLog(log, { witness: opts });
+    await l.record("end");
+    await l.close();
+    const broken = trustNotch(sha("fine")).proof as Record<string, any>;
+    broken["anchor"].ots_proof = "00ff";
+    writeFileSync(file, JSON.stringify([broken, trustNotch(sha("fine")).proof, trustNotch(sha('{"amount":"2"}')).proof]));
+    const r = await checkKeepers({ paths: [log], witness: opts, proofs: file, keys });
+    expect(r.both).toEqual([5]);
+    expect(r.text).toContain("NOT USED");
+    writeFileSync(log, readFileSync(log, "utf8") + "unfinished");
+    writeFileSync(file, "[]");
+    expect((await checkKeepers({ paths: [log], witness: opts, proofs: file, keys })).text).toContain("more text after the last entry");
   });
 });

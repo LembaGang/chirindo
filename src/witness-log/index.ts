@@ -1,7 +1,7 @@
 // Public surface of `@headlessoracle/chirindo/witness-log`: an outside receipt for
 // every entry of any log (docs/spec/witness-log-1.md).
 
-export { openWitnessedLog, BURST, REFILL_SECONDS } from "./log.js";
+export { NoReceiptError, openWitnessedLog, BURST, REFILL_SECONDS } from "./log.js";
 export type { OpenOptions, RecordOptions, Recorded, WitnessedLog } from "./log.js";
 export { ACTION_RECEIPT_TYPE, checkActionReceipt, checkAnchor } from "./receipt.js";
 export type { ActionCheck, ActionReceipt, AnchorCheck } from "./receipt.js";

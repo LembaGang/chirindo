@@ -14,7 +14,7 @@ import {
   parseReceipts,
   readLeaves,
   readReceipts,
-  readSegmentStart,
+  readSegment,
   stateDirFor,
   type LogId,
   type WitnessChoice,
@@ -48,6 +48,9 @@ export interface CheckResult {
   receipts: number;
   firstSeen?: string;
   lastSeen?: string;
+  // When the witness first signed for all the covered entries: the receipt that
+  // `anchor` is for.
+  allSeen?: string;
   // The Bitcoin proof of the earliest receipt that covers every covered entry.
   anchor?: AnchorAnswer;
 }
@@ -99,12 +102,12 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   let last = 0;
   for (const r of all) {
     const n = countOf(r);
-    const matched = last > 0 ? ` Entries 1 to ${last} match an earlier receipt.` : "";
+    const matched = last > 0 ? ` ${last === 1 ? "Entry 1 matches" : `Entries 1 to ${last} match`} an earlier receipt.` : "";
     if (n > tree.size) {
       const missed = top - tree.size;
       return {
         ...base, ...facts, exit: EXIT.shorter, verdict: "SHORTER", coveredThrough: last, notCovered: tree.size - last,
-        text: `SHORTER: the witness saw ${top} entries by ${facts.lastSeen}; ${tree.size} are here, so ${missed} ${missed === 1 ? "is" : "are"} missing.${first === undefined || first > tree.size ? "" : ` The first difference is at entry ${first}.`}${matched} Entries were removed or cut off, or this is an older copy or only some of the log's files.`,
+        text: `SHORTER: the witness saw ${top} entries by ${facts.lastSeen}; ${tree.size} are here, so ${missed} ${missed === 1 ? "is" : "are"} missing.${first === undefined || first > tree.size ? "" : ` The first difference is at entry ${first}.`}${matched} Either this copy is older than the last receipt, or only some of the log's files were given, or entries were removed.`,
       };
     }
     if (tagged(tree.root(n)) !== r["last_entry_hash"]) {
@@ -112,7 +115,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
         ? `CHANGED or forked: the witness holds two different records for entries 1 to ${n}, both signed with this log's key.`
         : first !== undefined && first <= n
           ? `CHANGED: from entry ${first} on, the log is not what the witness saw on ${r["received_at"]}.`
-          : `CHANGED: at least one of entries ${last + 1} to ${n} was changed, removed, added or moved after the witness saw them on ${r["received_at"]}.${matched}${last === 0 ? " (The same shows when an older file of the log is missing or the files are out of order.)" : ""}`;
+          : `CHANGED: ${last + 1 === n ? `entry ${n}` : `at least one of entries ${last + 1} to ${n}`} was changed, removed, added or moved after the witness saw ${last + 1 === n ? "it" : "them"} on ${r["received_at"]}.${matched}${top > tree.size ? ` The witness saw ${top} entries in all; ${tree.size} are here.` : ""}${last === 0 ? " (The same shows when an older file of the log is missing or the files are out of order.)" : ""}`;
       return { ...base, ...facts, exit: EXIT.changed, verdict: "CHANGED", text, coveredThrough: last, notCovered: tree.size - last };
     }
     last = n;
@@ -121,20 +124,21 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
     return { ...not(EXIT.unreadable, `the log matches, but the witness's own list leaves out ${missing.length} receipt(s) that the owner holds. Ask the witness why.`), ...facts };
   }
   const later = tree.size - last + (openTail ? 1 : 0);
-  const whole = all.filter((r) => countOf(r) === last).map((r) => r["received_at"]!).sort()[0]!;
+  const wholeBy = all.find((r) => countOf(r) === last)!; // sorted by time within a count
+  const whole = wholeBy["received_at"]!;
   const start = countOf(all[0]!);
   const from = o.notInFiles ?? 0;
   const lines = [
     from >= last
       ? `NOT CHECKED: no entry in the file given has a receipt yet; entries 1 to ${from} are in older files that were not given.`
-      : `UNCHANGED: entries ${from + 1} to ${last} are what the witness saw. All of them were on record by ${whole}${start < last ? `; the first receipt, for ${start === 1 ? "entry 1" : `entries 1 to ${start}`}, is from ${facts.firstSeen}` : ""}. ${all.length} receipt(s).`,
+      : `UNCHANGED: ${from + 1 === last ? `entry ${last} is` : `entries ${from + 1} to ${last} are`} what the witness saw. ${last === 1 ? "It was" : "All of them were"} on record by ${whole}${start < last ? `; the first receipt, for ${start === 1 ? "entry 1" : `entries 1 to ${start}`}, is from ${facts.firstSeen}` : ""}. ${all.length} receipt(s).`,
   ];
-  if (from > 0 && from < last) lines.push(`Entries 1 to ${from} are in older files that were not given: NOT CHECKED. Give those files first to check them too.`);
+  if (from > 0 && from < last) lines.push(`${from === 1 ? "Entry 1 is" : `Entries 1 to ${from} are`} in older files that were not given: NOT CHECKED. Give those files first to check them too.`);
   if (later > 0) lines.push(`${later} later ${later === 1 ? "entry has" : "entries have"} no receipt: nobody outside vouches for ${later === 1 ? "it" : "them"}.`);
   const ok = from < last;
-  const result: CheckResult = { ...base, ...facts, exit: ok ? EXIT.ok : EXIT.waiting, verdict: ok ? "UNCHANGED" : "NOT CHECKED", text: "", coveredThrough: last, notCovered: later };
+  const result: CheckResult = { ...base, ...facts, exit: ok ? EXIT.ok : EXIT.waiting, verdict: ok ? "UNCHANGED" : "NOT CHECKED", text: "", coveredThrough: last, notCovered: later, allSeen: whole };
   if (o.noAnchor !== true) {
-    result.anchor = await fetchAnchor(o.witness, all.find((r) => countOf(r) === last)!);
+    result.anchor = await fetchAnchor(o.witness, wholeBy);
     lines.push(anchorLine(result.anchor));
   }
   result.text = lines.join("\n");
@@ -178,15 +182,15 @@ export async function checkFiles(q: CheckRequest): Promise<CheckResult & { id: L
     witness = choice ?? own.witness;
     kept ??= readReceipts(dir);
     knownLeaves = readLeaves(dir);
-    const start = readSegmentStart(dir);
+    const { start } = readSegment(dir);
     if (start > 0 && start <= knownLeaves.length && q.paths.length === 1) {
       notInFiles = start;
       leaves = [...knownLeaves.slice(0, start), ...leaves];
     }
   }
   const r = await checkLog({ id, witness, leaves, unfinished, notInFiles, ...(kept === undefined ? {} : { kept }), ...(knownLeaves === undefined ? {} : { knownLeaves }) });
-  if (witness.keyHex !== HO_WITNESS.keyHex) {
-    r.text += `\nWitness: ${witness.name} at ${witness.url}, key ${witness.keyHex}${choice === undefined ? ". This is what the log's own folder names. Rely on it only if you know that key from elsewhere" : ""}.`;
+  if (witness.keyHex !== HO_WITNESS.keyHex || witness.url !== HO_WITNESS.url) {
+    r.text += `\nWitness: ${witness.name} at ${witness.url}, key ${witness.keyHex}${choice === undefined ? ". This is what the log's own folder names. Rely on it only if you know that address and key from elsewhere" : ""}.`;
   }
   return { ...r, id, witness, keptList: kept !== undefined };
 }

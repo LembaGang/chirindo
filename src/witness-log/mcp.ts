@@ -115,13 +115,13 @@ async function call(name: string, args: Record<string, unknown>, log: WitnessedL
     if (rounded(action)) throw new Error("action holds a number too large for JSON to keep exactly. Give it as a string.");
     const r = await log.record(action);
     const text = r.receipt === null
-      ? `${r.entry === null ? "The entry" : `Entry ${r.entry}`} is in the log and has NO outside receipt yet: ${r.why}. The next receipt covers it. If this step must not happen unrecorded, wait and ask for get_receipt first.`
+      ? `${r.entry === null ? "The entry" : `Entry ${r.entry}`} is in the log and has NO outside receipt yet: ${r.why}. The next receipt covers it. If this step must not happen unrecorded, ask get_receipt for it in a moment. Do not record it again.`
       : `Entry ${r.entry} is in the log, and the witness signed for it on ${r.receipt.witness_receipt["received_at"]}.`;
     return { text, data: { ...r }, bad: r.receipt === null };
   }
   if (name === "get_log_id") return { text: log.logId, data: { log_id: log.logId } };
   if (name === "get_receipt") {
-    const r = log.receipt(args["entry"] as number);
+    const r = await log.waitFor(args["entry"] as number, 5_000);
     if (r === null) return { text: `Entry ${String(args["entry"])} has no receipt yet.`, data: { receipt: null }, bad: true };
     return { text: JSON.stringify(r), data: { receipt: r } };
   }

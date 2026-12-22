@@ -8,11 +8,13 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
+import { gzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
 import { jcsBytes } from "../src/vendor/recorder/index.js";
 import { runWitnessCli, type WitnessCliIo } from "../src/witness-log/command.js";
 import { EntrySplitter, LogWriter, openWitnessedLog, type Recorded } from "../src/witness-log/log.js";
+import { NoReceiptError } from "../src/witness-log/index.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { readOts } from "../src/witness-log/ots.js";
 import { checkActionReceipt, checkAnchor, type ActionReceipt } from "../src/witness-log/receipt.js";
@@ -49,7 +51,7 @@ afterEach(() => {
 });
 
 interface Ran { code: number; out: string; err: string }
-async function run(positional: string[], flags: Record<string, string | true> = {}, more: { stdin?: string; stopped?: Promise<void>; onOut?: (t: string) => void; witness?: typeof opts } = {}): Promise<Ran> {
+async function run(positional: string[], flags: Record<string, string | true> = {}, more: { multi?: Record<string, string[]>;  stdin?: string; stopped?: Promise<void>; onOut?: (t: string) => void; witness?: typeof opts } = {}): Promise<Ran> {
   let out = "";
   let err = "";
   const io: WitnessCliIo = {
@@ -60,7 +62,7 @@ async function run(positional: string[], flags: Record<string, string | true> = 
   };
   const w = more.witness ?? opts;
   const f = new Map<string, string | true>([["witness", w.url], ["witness-key", w.key], ["witness-name", w.name], ...Object.entries(flags)]);
-  const code = await runWitnessCli({ positional, flags: f }, io);
+  const code = await runWitnessCli({ positional, flags: f, ...(more.multi === undefined ? {} : { multi: new Map(Object.entries(more.multi)) }) }, io);
   return { code, out, err };
 }
 const lines = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `{"n":${from + i},"amount":"${from + i}.00"}\n`).join("");
@@ -211,6 +213,7 @@ describe("a log kept in several files", () => {
     expect((await run([log])).out).toContain("WITNESSED: 7 entries");
     // Again, and once more: nothing is counted twice.
     expect((await run([log], { rotated: log + ".1" })).out).toContain("ALREADY WITNESSED: all 7 entries");
+    expect((await run([log])).out).toContain("ALREADY WITNESSED: all 7 entries");
     expect((await run(["check", log + ".1", log], { id })).code).toBe(0);
     expect((await run(["check", log], { id })).code).toBe(11);
     const own = await run(["check", log]);
@@ -228,7 +231,7 @@ describe("a log kept in several files", () => {
     writeFileSync(log, lines(3, 5));
     const r = await run([log]);
     expect(r.code).toBe(10);
-    expect(r.err).toContain("--rotated <the older file>");
+    expect(r.err).toContain("--rotated <the older file");
     expect((await run([log], { rotated: old })).out).toContain("WITNESSED: 7 entries");
     expect((await run(["check", old, log], { id })).code).toBe(0);
   });
@@ -242,6 +245,59 @@ describe("a log kept in several files", () => {
     expect(r.err).toContain("CHANGED: from entry 3 on");
     writeFileSync(log, lines(6).replace(/^.*"5.00".*\n/m, ""));
     expect((await run([log])).code).toBe(10);
+  });
+  it("takes in every file that came in between, or says which one is missing", async () => {
+    writeFileSync(log, "service started\n");
+    await run([log]);
+    const id = await idOf();
+    const step = (n: number) => new Promise((r) => setTimeout(r, n));
+    // The new file begins with the same line, and two rotations go by unwatched.
+    renameSync(log, log + ".2");
+    await step(5);
+    writeFileSync(log, "service started\nmonday\n");
+    renameSync(log, log + ".1");
+    await step(5);
+    writeFileSync(log, "service started\ntuesday\n");
+    const left = await run([log], { rotated: log + ".2" }, { multi: { rotated: [log + ".2"] } });
+    expect(left.code).toBe(2);
+    expect(left.err).toContain("agent.log.1 came in between");
+    expect((await run([log])).out).toContain("WITNESSED: 5 entries");
+    expect((await run(["check", log + ".2", log + ".1", log], { id })).code).toBe(0);
+    // Seen while still empty, filled and rotated before the next look.
+    renameSync(log, log + ".3x");
+    renameSync(log + ".3x", log + ".0");
+    await step(5);
+    writeFileSync(log, "");
+    expect((await run([log])).out).toContain("ALREADY WITNESSED: all 5");
+    appendFileSync(log, "wednesday\n");
+    renameSync(log, log + ".00");
+    await step(5);
+    writeFileSync(log, "thursday\n");
+    expect((await run([log])).out).toContain("WITNESSED: 7 entries");
+    // A gzipped older file is read too.
+    writeFileSync(log + ".00.gz", gzipSync(readFileSync(log + ".00")));
+    utimesSync(log + ".00.gz", new Date(), statSync(log + ".00").mtime);
+    rmSync(log + ".00");
+    expect((await run(["check", log + ".2", log + ".1", log + ".0", log + ".00.gz", log], { id })).code).toBe(0);
+  });
+  it("rebuilds lost or damaged hashes from the log's own files, never from a changed log", async () => {
+    writeFileSync(log, lines(4));
+    await run([log]);
+    const leaves = join(stateDirFor(log), "leaves");
+    writeFileSync(leaves, Buffer.concat([readFileSync(leaves).subarray(0, 96), Buffer.alloc(32)]));
+    appendFileSync(log, lines(1, 5));
+    expect((await run([log])).out).toContain("WITNESSED: 5 entries");
+    renameSync(log, log + ".1");
+    writeFileSync(log, lines(1, 6));
+    expect((await run([log])).out).toContain("WITNESSED: 6 entries");
+    rmSync(leaves);
+    const r = await run([log]);
+    expect(r.code).toBe(4);
+    expect(r.err).toContain("leaves is damaged");
+    expect((await run([log], { rotated: log + ".1" })).out).toContain("ALREADY WITNESSED: all 6");
+    rmSync(leaves);
+    writeFileSync(log + ".1", lines(5).replace('"1.00"', '"9.00"'));
+    expect((await run([log], { rotated: log + ".1" })).code).toBe(4);
   });
   it("a half-written last line of an older file is an entry, not something to hide in", async () => {
     writeFileSync(log, "a\nb");
@@ -323,6 +379,9 @@ describe("the receipt for one entry", () => {
     expect(wrong.err).toContain("NOT VALID");
     expect((await run(["verify", f], { bitcoin: true })).code).toBe(3);
     expect((await run(["verify", f], { entry: log })).out).toContain("VALID: this entry was number 2");
+    expect((await run(["verify", f], { entry: lines(1, 2).trim() })).out).toContain("VALID: this entry was number 2");
+    writeFileSync(e, lines(3, 7));
+    expect((await run(["verify", f], { entry: e })).err).toContain("NOT FOUND");
     expect((await run(["receipt", log, "4"])).code).toBe(2);
   });
 });
@@ -355,7 +414,7 @@ describe("recording from code", () => {
     const r = await l.record("x", { timeoutMs: 200 });
     expect(r).toMatchObject({ entry: 1, receipt: null });
     expect(r.why).toContain("at http://127.0.0.1:9 could not be reached");
-    await expect(l.record("y", { require: true, timeoutMs: 200 })).rejects.toThrow(/\(number 2\) and has no outside receipt/);
+    await expect(l.record("y", { require: true, timeoutMs: 200 })).rejects.toMatchObject({ name: "NoReceiptError", recorded: { entry: 2, receipt: null } });
     await l.close();
     expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(2);
   });
@@ -425,7 +484,11 @@ describe("recording from code", () => {
     expect(Date.now() - t0).toBeLessThan(3000); // told soon, not after the full wait
     up = true;
     await new Promise((r) => setTimeout(r, 3100));
+    // The entry already recorded gets its receipt without being recorded again.
+    expect((await l.waitFor(1, 1000))!.entry).toBe(1);
     expect((await l.record("y", { require: true, timeoutMs: 1000 })).entry).toBe(2);
+    // The outage used up nothing of the pace.
+    expect(JSON.parse(readFileSync(join(stateDirFor(log), "pace.json"), "utf8")).turns).toBe(38);
     await l.close();
   }, 15_000);
   it("stops for good when the log is changed under it or its ID is used elsewhere", async () => {
@@ -434,6 +497,10 @@ describe("recording from code", () => {
     writeFileSync(log, readFileSync(log, "utf8").replace('"b"', '"B"'));
     await expect(l.record("d")).rejects.toThrow(/CHANGED: from entry 2/);
     await expect(l.record("e")).rejects.toThrow(/CHANGED/);
+    // Another process is told the same at once, and the entries are in the log anyway.
+    const f = await run(["record", log, "f"]);
+    expect(f.code).toBe(10);
+    expect(readFileSync(log, "utf8").match(/"action":"[def]"/g)).toHaveLength(3);
     await l.close();
 
     const secret = createHash("sha256").update("fork").digest("hex");
@@ -442,16 +509,64 @@ describe("recording from code", () => {
     const one = await openWitnessedLog(join(dir, "1", "log"), { witness: opts, secret });
     const two = await openWitnessedLog(join(dir, "2", "log"), { witness: opts, secret });
     await one.record("one");
-    await expect(two.record("two")).rejects.toThrow(/FORKED/);
+    // A second process on the second copy gets no receipt for it either.
+    const beside = await openWitnessedLog(join(dir, "2", "log"), { witness: opts, secret });
+    await Promise.all([expect(two.record("two")).rejects.toThrow(/FORKED|SHORTER|CHANGED/), expect(beside.record("beside", { require: true })).rejects.toThrow(/FORKED|SHORTER|CHANGED/)]);
+    await beside.close();
     await one.close();
     await two.close();
-    const kept = readFileSync(join(stateDirFor(join(dir, "2", "log")), "receipts.ndjson"), "utf8");
-    expect(JSON.parse(kept)).toMatchObject({ fork: "true" });
-    // Neither a check nor a receipt built on the second version passes.
-    expect((await run(["check", join(dir, "2", "log")], { id: two.logId })).out).toContain("forked");
-    const r = await run(["receipt", join(dir, "2", "log"), "1"]);
-    expect(r.code).toBe(4);
-    expect(r.err).toContain("second, different record");
+  });
+  it("a copy that got ahead stops the other one too, and a receipt marked as a fork is never handed out", async () => {
+    const secret = createHash("sha256").update("fork 2").digest("hex");
+    mkdirSync(join(dir, "1"));
+    mkdirSync(join(dir, "2"));
+    const at = (n: string) => join(dir, n, "log");
+    let hide = true;
+    // Until told otherwise the witness's list is empty, so each copy thinks it is alone.
+    const w = await front((p, _s, b) => (hide && p.startsWith("/v1/witness/checkpoints?") ? { status: 200, body: { ...b, receipts: [], next_after: undefined } } : undefined));
+    const one = await openWitnessedLog(at("1"), { witness: w, secret });
+    const two = await openWitnessedLog(at("2"), { witness: w, secret });
+    await one.record("one");
+    await expect(two.record("two", { require: true })).rejects.toThrow(/FORKED/);
+    await two.close();
+    expect(readFileSync(join(stateDirFor(at("2")), "receipts.ndjson"), "utf8")).toContain('"fork":"true"');
+    expect((await run(["check", at("2")], { id: two.logId })).out).toContain("forked");
+    const r = await run(["receipt", at("2"), "1"]);
+    expect(r).toMatchObject({ code: 10, out: "" });
+    await one.close();
+    hide = false;
+    const again = await openWitnessedLog(at("1"), { witness: w, secret });
+    await expect(again.record("one more")).rejects.toThrow(/FORKED/);
+    await again.close();
+  });
+  it("writes the entry also when the file was rotated away and nobody made a new one", async () => {
+    const l = await openWitnessedLog(log, { witness: opts, onNotice: () => {} });
+    await l.record("a");
+    renameSync(log, log + ".1");
+    expect((await l.record("b")).entry).toBe(2);
+    await l.close();
+    renameSync(log, log + ".2");
+    utimesSync(log + ".2", new Date(), new Date());
+    expect((await run(["record", log, "c"])).code).toBe(0);
+    expect(statSync(log).mode & 0o077).toBe(0);
+    expect((await run(["check", log + ".1", log + ".2", log], { id: l.logId })).code).toBe(0);
+  });
+  it("shows which agent's record is missing from several", async () => {
+    // Each agent has its own log and ID. Whoever holds the IDs sees from the witness
+    // alone how far each record went and when, so a withheld one doesn't go unnoticed.
+    const ids: string[] = [];
+    for (const who of ["planner", "refunds"]) {
+      const l = await openWitnessedLog(join(dir, who), { witness: opts });
+      for (const x of ["one", "two", "three"]) await l.record({ who, x });
+      await l.close();
+      ids.push(l.logId);
+    }
+    writeFileSync(join(dir, "refunds"), readFileSync(join(dir, "refunds"), "utf8").replace(/^.*"two".*\n/m, ""));
+    expect((await run(["check", join(dir, "planner")], { id: ids[0]! })).code).toBe(0);
+    const cut = await run(["check", join(dir, "refunds")], { id: ids[1]! });
+    expect(cut.out).toContain("The witness saw 3 entries in all; 2 are here");
+    writeFileSync(join(dir, "none"), "");
+    expect((await run(["check", join(dir, "none")], { id: ids[1]! })).out).toContain("the witness saw 3 entries");
   });
   it("keeps JSON as it was given", async () => {
     const r = JSON.parse((await run(["record", log, '{"order":12345678901234567890,\n "amount":49.00}'])).out) as Recorded;
@@ -459,6 +574,12 @@ describe("recording from code", () => {
     expect((await run(["record", log, '{"a":1,"a":2}'])).code).toBe(2);
     expect((await run(["record", log, "{refund: 1}"])).code).toBe(2);
     expect(JSON.parse((await run(["record", log, "plain words"])).out).line).toContain('"action":"plain words"');
+    // What is printed holds no control or direction marks and still says the same.
+    const rtl = await run(["record", log, '{"customer":"\u200fשלום"}']);
+    expect(rtl.out).not.toContain("\u200f");
+    const f = join(dir, "rtl.json");
+    writeFileSync(f, rtl.out);
+    expect((await run(["verify", f])).out).toContain("VALID: this entry was number");
   });
   it("record on the command line exits 0 only with a receipt", async () => {
     const ok = await run(["record", log, '{"refund":"R-1"}']);
@@ -481,13 +602,15 @@ describe("a log whose folder is lost", () => {
     rmSync(stateDirFor(log), { recursive: true });
     const m = await openWitnessedLog(log, { witness: opts, secret });
     expect(m.logId).toBe(l.logId);
+    expect((await m.record("b")).entry).toBe(2); // asks the witness first
     expect(m.receipt(1)!.witness_receipt).toEqual(first.receipt!.witness_receipt);
-    expect((await m.record("b")).entry).toBe(2);
     await m.close();
     // A changed log is still caught, though nothing was kept here.
     rmSync(stateDirFor(log), { recursive: true });
     writeFileSync(log, readFileSync(log, "utf8").replace('"a"', '"A"'));
-    await expect(openWitnessedLog(log, { witness: opts, secret })).rejects.toThrow(/CHANGED/);
+    const n = await openWitnessedLog(log, { witness: opts, secret, onNotice: () => {} });
+    await expect(n.record("c")).rejects.toThrow(/CHANGED/);
+    await n.close();
   });
   it("asks the witness before its first receipt whether the log exists, and never swaps a key", async () => {
     const secret = createHash("sha256").update("another log").digest("hex");
@@ -537,8 +660,9 @@ describe("following a log", () => {
     await new Promise((r) => setTimeout(r, 1000));
     appendFileSync(log + ".1", "late\n"); // the program hadn't reopened its log yet
     await until(/goes on from entry 4[\s\S]*(entry 4|to 4): receipt/, 8000);
+    copyFileSync(log, log + ".0"); // copytruncate
     writeFileSync(log, "");
-    await until(/emptied. The same record goes on from entry 5/);
+    await until(/goes on from entry 5/);
     appendFileSync(log, "d\n");
     stop();
     expect((await f).code).toBe(0);
@@ -551,6 +675,8 @@ describe("following a log", () => {
       [() => { writeFileSync(log + "~", "1\nX\n3\n4\n"); renameSync(log + "~", log); }, 10, /from entry 2/],
       [() => { writeFileSync(log + "~", "1\n2\n"); renameSync(log + "~", log); }, 11, /2 are left/],
       [() => writeFileSync(log, "1\nX\n3\n"), 10, /from entry 2/],
+      [() => writeFileSync(log, "9\nX\nY\nZ\n"), 10, /from entry 1/], // mostly rewritten, no older file anywhere
+      [() => writeFileSync(log, ""), 11, /0 are left/],
     ] as [() => void, number, RegExp][]) {
       rmSync(stateDirFor(log), { recursive: true, force: true });
       writeFileSync(log, "1\n2\n3\n");
@@ -567,6 +693,7 @@ describe("following a log", () => {
     expect(w).toBeNull(); // no such file
     writeFileSync(log + "2", "aaaa\nbbbb\n");
     const g = await LogWriter.open({ path: log + "2", witness: opts });
+    copyFileSync(log + "2", log + "2.1");
     writeFileSync(log + "2", "cccc\ndddd\neeee\n"); // emptied and past its old length at once
     g.readNew();
     expect(g.tree.size).toBe(5);

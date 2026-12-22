@@ -3,7 +3,8 @@
 //   key.json         the log's own signing key and its witness. Private (0600).
 //   leaves           32 bytes per entry: its leaf hash. No log content.
 //   receipts.ndjson  every signed witness receipt, one per line.
-//   state.json       at which entry the current log file starts (rotation).
+//   state.json       at which entry the current log file starts, and which file it is.
+//   stopped.json     why this log gets no more receipts, while that is so.
 //   pace.json        how many receipts this log may still ask for right now.
 //   lock             held by the one process that asks for receipts.
 //
@@ -188,9 +189,8 @@ export function findIdentity(dir: string, choice?: WitnessChoice): Identity | un
 }
 
 // The log's key, made on first use. A folder that holds receipts or leaves but no
-// key is refused: a new key would quietly start a new record. `ask` says that the
-// witness may hold receipts for this log that aren't kept here.
-export function loadOrCreateIdentity(dir: string, choice: WitnessChoice | undefined, secret: string | undefined): { identity: Identity; created: boolean; ask: boolean } {
+// key is refused: a new key would quietly start a new record.
+export function loadOrCreateIdentity(dir: string, choice: WitnessChoice | undefined, secret: string | undefined): { identity: Identity; created: boolean } {
   const derived = secret === undefined ? undefined : fromSecret(secret, basename(dir));
   if (!hasState(dir)) {
     if (derived === undefined && (existsSync(file(dir, "receipts.ndjson")) || existsSync(file(dir, "leaves")))) {
@@ -201,7 +201,7 @@ export function loadOrCreateIdentity(dir: string, choice: WitnessChoice | undefi
     // Keeps the key out of a commit made with `git add .`.
     const ignore = join(dirname(dir), ".gitignore");
     if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
-    return { identity: loadIdentity(dir), created: true, ask: derived !== undefined };
+    return { identity: loadIdentity(dir), created: true };
   }
   const identity = loadIdentity(dir);
   if (derived !== undefined && derived.sessionId !== identity.sessionId) {
@@ -211,9 +211,9 @@ export function loadOrCreateIdentity(dir: string, choice: WitnessChoice | undefi
   if (choice !== undefined && (choice.url !== identity.witness.url || choice.keyHex !== identity.witness.keyHex || choice.name !== identity.witness.name)) {
     if (!none) throw new WitnessLogError(EXIT.usage, `This log already has receipts from the witness ${identity.witness.name} at ${identity.witness.url}. A log keeps its witness.`);
     writeIdentity(dir, identity.privateKey, identity.sessionId, choice);
-    return { identity: loadIdentity(dir), created: true, ask: true };
+    return { identity: loadIdentity(dir), created: true };
   }
-  return { identity, created: false, ask: none };
+  return { identity, created: false };
 }
 
 function writeIdentity(dir: string, privateKey: KeyObject, sessionId: string, w: WitnessChoice): void {
@@ -229,7 +229,7 @@ function writeIdentity(dir: string, privateKey: KeyObject, sessionId: string, w:
 
 // Written beside and renamed, so a stopped process never leaves half a file. The
 // name is new each time and the file must not exist, so a planted link isn't followed.
-function replaceFile(dir: string, name: string, text: string): void {
+function replaceFile(dir: string, name: string, text: string | Buffer): void {
   const tmp = file(dir, `${name}.${randomUUID()}`);
   writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
   renameSync(tmp, file(dir, name));
@@ -244,6 +244,10 @@ export function readLeaves(dir: string): Buffer[] {
   const out: Buffer[] = [];
   for (let at = 0; at + 32 <= b.length; at += 32) out.push(b.subarray(at, at + 32));
   return out;
+}
+
+export function rewriteLeaves(dir: string, leaves: readonly Buffer[]): void {
+  replaceFile(dir, "leaves", Buffer.concat(leaves));
 }
 
 export function appendLeaves(dir: string, known: number, leaves: readonly Buffer[]): void {
@@ -300,16 +304,39 @@ export function appendReceipt(dir: string, r: WitnessReceipt): void {
   appendFileSync(path, lead + JSON.stringify(r) + "\n", { mode: 0o600 });
 }
 
-export function readSegmentStart(dir: string): number {
-  const path = file(dir, "state.json");
-  if (!existsSync(path)) return 0;
-  const n = readJson(path)["segment_start"];
-  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new WitnessLogError(EXIT.unreadable, `${path} is damaged.`);
-  return n;
+// Where the current file starts in the record and which file it is (its inode, as
+// text), so that a rotation is told apart from a rewritten log.
+export interface Segment {
+  start: number;
+  ino: string | null;
 }
 
-export function writeSegmentStart(dir: string, n: number): void {
-  replaceFile(dir, "state.json", JSON.stringify({ segment_start: n }) + "\n");
+export function readSegment(dir: string): Segment {
+  const path = file(dir, "state.json");
+  if (!existsSync(path)) return { start: 0, ino: null };
+  const o = readJson(path);
+  const n = o["segment_start"];
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new WitnessLogError(EXIT.unreadable, `${path} is damaged.`);
+  return { start: n, ino: typeof o["ino"] === "string" ? o["ino"] : null };
+}
+
+export function writeSegment(dir: string, s: Segment): void {
+  replaceFile(dir, "state.json", JSON.stringify({ segment_start: s.start, ino: s.ino }) + "\n");
+}
+
+// Tells other processes using the log why the one that asks for receipts stopped.
+export function writeStopped(dir: string, e: WitnessLogError | null): void {
+  if (e === null) rmSync(file(dir, "stopped.json"), { force: true });
+  else replaceFile(dir, "stopped.json", JSON.stringify({ exit: e.exit, message: e.message }) + "\n");
+}
+
+export function readStopped(dir: string): WitnessLogError | null {
+  try {
+    const o = JSON.parse(readFileSync(file(dir, "stopped.json"), "utf8")) as { exit: number; message: string };
+    return new WitnessLogError(o.exit, o.message);
+  } catch {
+    return null;
+  }
 }
 
 // How often a log may ask, kept on disk so that every process using the log shares
@@ -332,12 +359,24 @@ export function takeTurn(dir: string, burst: number, refillMs: number, now = Dat
   return 0;
 }
 
+// Gives a turn back: the request it was for stored nothing.
+export function returnTurn(dir: string, burst: number): void {
+  try {
+    const o = JSON.parse(readFileSync(file(dir, "pace.json"), "utf8")) as { turns: number; at: number };
+    replaceFile(dir, "pace.json", JSON.stringify({ turns: Math.min(burst, o.turns + 1), at: o.at }) + "\n");
+  } catch {
+    /* none kept */
+  }
+}
+
 // One process at a time asks for receipts. The lock names its process. A process on
 // the same machine is looked up; one elsewhere (another container on the same
 // volume) is taken for gone when it hasn't touched the lock for STALE_MS.
 const TOUCH_MS = 2_000;
 const STALE_MS = 10_000;
-const mineNow = new Set<string>();
+// Shared by every copy of this module in the process.
+const HELD = Symbol.for("chirindo.witness-log.held");
+const mineNow: Set<string> = ((globalThis as Record<symbol, unknown>)[HELD] ??= new Set<string>()) as Set<string>;
 
 function here(): string {
   let ns = "";
@@ -362,18 +401,23 @@ function abandoned(held: string, touchedAt: number): boolean {
   const [pidText, token, host, start] = held.split(" ");
   const pid = Number(pidText);
   if (host !== here() || !Number.isInteger(pid) || pid < 1) return Date.now() - touchedAt > STALE_MS;
-  if (pid === process.pid) return !mineNow.has(token!);
+  if (pid === process.pid && mineNow.has(token!)) return false;
   try {
     process.kill(pid, 0);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EPERM") return true;
   }
   const now = startOf(pid);
-  return now !== "" && start !== undefined && start !== "" && now !== start; // the number was used again
+  if (now !== "" && start) return now !== start; // the number was used again
+  // This process's own number, not taken by this thread, on a system that doesn't
+  // tell start times: another thread, or an earlier process.
+  return pid === process.pid && Date.now() - touchedAt > STALE_MS;
 }
 
 export interface Lock {
   touch(): void;
+  // False once another process has taken over, after this one stood still too long.
+  mine(): boolean;
   release(): void;
 }
 
@@ -422,6 +466,13 @@ export function tryLock(dir: string): Lock | null {
     timer.unref();
     return {
       touch,
+      mine: () => {
+        try {
+          return readFileSync(path, "utf8") === mine;
+        } catch {
+          return false;
+        }
+      },
       release: () => {
         clearInterval(timer);
         mineNow.delete(token);

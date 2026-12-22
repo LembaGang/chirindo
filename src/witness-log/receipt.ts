@@ -50,7 +50,7 @@ export function receiptFault(r: unknown, id: LogId, w: WitnessChoice): string | 
 // The earliest witness receipt that covers `entry` (from 1), or undefined.
 export function coveringReceipt(receipts: readonly WitnessReceipt[], entry: number): WitnessReceipt | undefined {
   let best: WitnessReceipt | undefined;
-  for (const r of receipts) if (countOf(r) >= entry && (best === undefined || countOf(r) < countOf(best))) best = r;
+  for (const r of receipts) if (r["fork"] === "false" && countOf(r) >= entry && (best === undefined || countOf(r) < countOf(best))) best = r;
   return best;
 }
 
