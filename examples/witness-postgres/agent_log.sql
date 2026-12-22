@@ -1,6 +1,8 @@
 -- An append-only table for what an agent does. Rows are numbered in the order they
 -- are committed, which an outside record needs: with a plain serial or identity
 -- column, row 6 can become visible before row 5, and the record would read as changed.
+-- Insert under READ COMMITTED (the default); under REPEATABLE READ two inserts at once
+-- end in a duplicate-key error, and the second has to be tried again.
 
 create table agent_log (
   seq    bigint primary key,

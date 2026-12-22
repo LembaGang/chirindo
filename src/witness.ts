@@ -403,7 +403,8 @@ export async function collectReceiptsFromWitness(
     }
     const b = body as Record<string, unknown>;
     if (!Array.isArray(b["receipts"])) return { ok: false, reason: `GET ${url} has no receipts[] array` };
-    receipts.push(...(b["receipts"] as unknown[]));
+    // Not spread: a very long list would overflow the stack.
+    for (const r of b["receipts"] as unknown[]) receipts.push(r);
     const next = b["next_after"];
     if (next === undefined) return { ok: true, receipts };
     if (typeof next !== "string" || !/^\d+:sha256:[0-9a-f]{64}$/.test(next) || next === after) {

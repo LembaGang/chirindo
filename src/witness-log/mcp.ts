@@ -4,12 +4,11 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { GATE_VERSION } from "../version.js";
-import { checkLog } from "./check.js";
-import { openWitnessedLog, readFrom, EntrySplitter, type WitnessedLog } from "./log.js";
-import { chooseWitness, loadIdentity, stateDirFor, type WitnessOptions } from "./state.js";
-import { leafHash } from "./tree.js";
-import { closeSync, openSync } from "node:fs";
+import { checkFiles } from "./check.js";
+import { openWitnessedLog, type WitnessedLog } from "./log.js";
+import type { WitnessOptions } from "./state.js";
 
+const MAX_ACTION = 65_536;
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const TOOLS = [
@@ -28,7 +27,7 @@ const TOOLS = [
   },
   {
     name: "check_log",
-    description: "Compare the whole log with what the outside witness saw. Answers UNCHANGED, CHANGED (and where) or SHORTER.",
+    description: "Compare the whole log with what the outside witness saw. Answers UNCHANGED, CHANGED (and from where), SHORTER or NOT CHECKED.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -112,9 +111,11 @@ async function call(name: string, args: Record<string, unknown>, log: WitnessedL
   if (name === "record_action") {
     const action = args["action"];
     if (typeof action !== "string" && (typeof action !== "object" || action === null)) throw new Error("action must be an object or a string");
+    if (JSON.stringify(action).length > MAX_ACTION) throw new Error(`action can hold at most ${MAX_ACTION} characters. Record a reference or a hash of anything larger.`);
+    if (rounded(action)) throw new Error("action holds a number too large for JSON to keep exactly. Give it as a string.");
     const r = await log.record(action);
     const text = r.receipt === null
-      ? `Entry ${r.entry} is in the log and has NO outside receipt yet: ${r.why}. The next receipt covers it. If this step must not happen unrecorded, wait and ask for get_receipt first.`
+      ? `${r.entry === null ? "The entry" : `Entry ${r.entry}`} is in the log and has NO outside receipt yet: ${r.why}. The next receipt covers it. If this step must not happen unrecorded, wait and ask for get_receipt first.`
       : `Entry ${r.entry} is in the log, and the witness signed for it on ${r.receipt.witness_receipt["received_at"]}.`;
     return { text, data: { ...r }, bad: r.receipt === null };
   }
@@ -124,16 +125,14 @@ async function call(name: string, args: Record<string, unknown>, log: WitnessedL
     if (r === null) return { text: `Entry ${String(args["entry"])} has no receipt yet.`, data: { receipt: null }, bad: true };
     return { text: JSON.stringify(r), data: { receipt: r } };
   }
-  const id = loadIdentity(stateDirFor(path));
-  const leaves: Buffer[] = [];
-  const s = new EntrySplitter();
-  const fd = openSync(path, "r");
-  try {
-    readFrom(fd, 0, (c) => s.push(c).forEach((e) => leaves.push(leafHash(e))));
-  } finally {
-    closeSync(fd);
-  }
-  const r = await checkLog({ id, witness: chooseWitness(witness) ?? id.witness, leaves, unfinished: s.unfinished });
-  const { anchor: _a, ...data } = r;
+  const r = await checkFiles({ paths: [path], witness });
+  const { anchor: _a, id: _i, witness: _w, ...data } = r;
   return { text: r.text, data, bad: r.exit !== 0 };
+}
+
+// JSON.parse has already rounded a whole number this large, so what the log would say
+// is not what the agent said.
+function rounded(v: unknown): boolean {
+  if (typeof v === "number") return !Number.isFinite(v) || (Number.isInteger(v) && !Number.isSafeInteger(v));
+  return typeof v === "object" && v !== null && Object.values(v).some(rounded);
 }

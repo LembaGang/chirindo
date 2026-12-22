@@ -3,7 +3,23 @@
 
 import { collectReceiptsFromWitness, type WitnessReceipt } from "../witness.js";
 import { countOf, fetchAnchor, receiptFault, type AnchorAnswer } from "./receipt.js";
-import { EXIT, WitnessLogError, type LogId, type WitnessChoice } from "./state.js";
+import { leavesOf } from "./log.js";
+import {
+  EXIT,
+  HO_WITNESS,
+  WitnessLogError,
+  chooseWitness,
+  findIdentity,
+  parseLogId,
+  parseReceipts,
+  readLeaves,
+  readReceipts,
+  readSegmentStart,
+  stateDirFor,
+  type LogId,
+  type WitnessChoice,
+  type WitnessOptions,
+} from "./state.js";
 import { LogTree, leafHash, tagged } from "./tree.js";
 
 export interface CheckInput {
@@ -75,20 +91,28 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
     }
   }
 
+  const fork = all.find((r) => r["fork"] === "true");
+  if (fork !== undefined) {
+    return { ...base, ...facts, exit: EXIT.changed, verdict: "CHANGED", text: `CHANGED or forked: the witness holds two different records for entries 1 to ${countOf(fork)}, both signed with this log's key.` };
+  }
+  const first = o.knownLeaves === undefined ? undefined : firstDifference(o.knownLeaves, tree, all.at(-1)!);
   let last = 0;
   for (const r of all) {
     const n = countOf(r);
+    const matched = last > 0 ? ` Entries 1 to ${last} match an earlier receipt.` : "";
     if (n > tree.size) {
       const missed = top - tree.size;
       return {
         ...base, ...facts, exit: EXIT.shorter, verdict: "SHORTER", coveredThrough: last, notCovered: tree.size - last,
-        text: `SHORTER: the witness saw ${top} entries by ${facts.lastSeen}; ${tree.size} are here, so ${missed} ${missed === 1 ? "is" : "are"} missing. ${last > 0 ? `Entries 1 to ${last} match.` : "Nothing in the part given could be checked."} It is an older copy, one file of several, or it was cut.`,
+        text: `SHORTER: the witness saw ${top} entries by ${facts.lastSeen}; ${tree.size} are here, so ${missed} ${missed === 1 ? "is" : "are"} missing.${first === undefined || first > tree.size ? "" : ` The first difference is at entry ${first}.`}${matched} Entries were removed or cut off, or this is an older copy or only some of the log's files.`,
       };
     }
     if (tagged(tree.root(n)) !== r["last_entry_hash"]) {
       const text = n === last
         ? `CHANGED or forked: the witness holds two different records for entries 1 to ${n}, both signed with this log's key.`
-        : `CHANGED: ${where(o.knownLeaves, tree, r, last)} what the witness saw on ${r["received_at"]}.${last > 0 ? ` Entries 1 to ${last} match an earlier receipt.` : ""}`;
+        : first !== undefined && first <= n
+          ? `CHANGED: from entry ${first} on, the log is not what the witness saw on ${r["received_at"]}.`
+          : `CHANGED: at least one of entries ${last + 1} to ${n} was changed, removed, added or moved after the witness saw them on ${r["received_at"]}.${matched}${last === 0 ? " (The same shows when an older file of the log is missing or the files are out of order.)" : ""}`;
       return { ...base, ...facts, exit: EXIT.changed, verdict: "CHANGED", text, coveredThrough: last, notCovered: tree.size - last };
     }
     last = n;
@@ -96,19 +120,75 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   if (missing.length > 0) {
     return { ...not(EXIT.unreadable, `the log matches, but the witness's own list leaves out ${missing.length} receipt(s) that the owner holds. Ask the witness why.`), ...facts };
   }
-  const later = tree.size - last;
+  const later = tree.size - last + (openTail ? 1 : 0);
+  const whole = all.filter((r) => countOf(r) === last).map((r) => r["received_at"]!).sort()[0]!;
+  const start = countOf(all[0]!);
+  const from = o.notInFiles ?? 0;
   const lines = [
-    `UNCHANGED: entries 1 to ${last} are what the witness saw. First seen ${facts.firstSeen}, last seen ${facts.lastSeen}, ${all.length} receipt(s).`,
+    from >= last
+      ? `NOT CHECKED: no entry in the file given has a receipt yet; entries 1 to ${from} are in older files that were not given.`
+      : `UNCHANGED: entries ${from + 1} to ${last} are what the witness saw. All of them were on record by ${whole}${start < last ? `; the first receipt, for ${start === 1 ? "entry 1" : `entries 1 to ${start}`}, is from ${facts.firstSeen}` : ""}. ${all.length} receipt(s).`,
   ];
-  if ((o.notInFiles ?? 0) > 0) lines.push(`Entries 1 to ${o.notInFiles} are in an older file and only their kept hashes were compared. Give the older files first to check them too.`);
-  if (later > 0 || openTail) lines.push(`${later + (openTail ? 1 : 0)} later ${later + (openTail ? 1 : 0) === 1 ? "entry has" : "entries have"} no receipt yet.`);
-  const result: CheckResult = { ...base, ...facts, exit: EXIT.ok, verdict: "UNCHANGED", text: "", coveredThrough: last, notCovered: later + (openTail ? 1 : 0) };
+  if (from > 0 && from < last) lines.push(`Entries 1 to ${from} are in older files that were not given: NOT CHECKED. Give those files first to check them too.`);
+  if (later > 0) lines.push(`${later} later ${later === 1 ? "entry has" : "entries have"} no receipt: nobody outside vouches for ${later === 1 ? "it" : "them"}.`);
+  const ok = from < last;
+  const result: CheckResult = { ...base, ...facts, exit: ok ? EXIT.ok : EXIT.waiting, verdict: ok ? "UNCHANGED" : "NOT CHECKED", text: "", coveredThrough: last, notCovered: later };
   if (o.noAnchor !== true) {
     result.anchor = await fetchAnchor(o.witness, all.find((r) => countOf(r) === last)!);
     lines.push(anchorLine(result.anchor));
   }
   result.text = lines.join("\n");
   return result;
+}
+
+export interface CheckRequest {
+  // The log's files, oldest first.
+  paths: readonly string[];
+  // The ID someone was handed. Without it, the one kept beside the last file.
+  id?: string | undefined;
+  // A file of receipts the owner kept.
+  receipts?: string | undefined;
+  witness?: WitnessOptions | undefined;
+}
+
+// Checks a log's files with what was handed over, or with what is kept beside them.
+export async function checkFiles(q: CheckRequest): Promise<CheckResult & { id: LogId; witness: WitnessChoice; keptList: boolean }> {
+  const choice = chooseWitness(q.witness);
+  let leaves: Buffer[] = [];
+  let unfinished: Buffer = Buffer.alloc(0);
+  q.paths.forEach((p, i) => {
+    const f = leavesOf(p, i < q.paths.length - 1);
+    for (const l of f.leaves) leaves.push(l);
+    unfinished = f.unfinished;
+  });
+  let kept = q.receipts === undefined ? undefined : parseReceipts(q.receipts);
+  if (kept !== undefined && kept.length === 0) throw new WitnessLogError(EXIT.usage, `${q.receipts} holds no receipts.`);
+  let knownLeaves: Buffer[] | undefined;
+  let notInFiles = 0;
+  let id: LogId;
+  let witness = choice ?? HO_WITNESS;
+  if (q.id !== undefined) id = parseLogId(q.id);
+  else {
+    const dir = stateDirFor(q.paths.at(-1)!);
+    const own = findIdentity(dir, choice);
+    if (own === undefined) {
+      throw new WitnessLogError(EXIT.usage, "NOT CHECKED: no log ID is known for this file. Give the ID you were handed: --id <log ID>. Don't witness this file to get past this: that would start a new record of whatever it says now.");
+    }
+    id = { kid: own.kid, sessionId: own.sessionId };
+    witness = choice ?? own.witness;
+    kept ??= readReceipts(dir);
+    knownLeaves = readLeaves(dir);
+    const start = readSegmentStart(dir);
+    if (start > 0 && start <= knownLeaves.length && q.paths.length === 1) {
+      notInFiles = start;
+      leaves = [...knownLeaves.slice(0, start), ...leaves];
+    }
+  }
+  const r = await checkLog({ id, witness, leaves, unfinished, notInFiles, ...(kept === undefined ? {} : { kept }), ...(knownLeaves === undefined ? {} : { knownLeaves }) });
+  if (witness.keyHex !== HO_WITNESS.keyHex) {
+    r.text += `\nWitness: ${witness.name} at ${witness.url}, key ${witness.keyHex}${choice === undefined ? ". This is what the log's own folder names. Rely on it only if you know that key from elsewhere" : ""}.`;
+  }
+  return { ...r, id, witness, keptList: kept !== undefined };
 }
 
 export function anchorLine(a: AnchorAnswer): string {
@@ -119,20 +199,16 @@ export function anchorLine(a: AnchorAnswer): string {
   return `Bitcoin: the receipt is in batch ${batch}, whose proof ends in block ${claims[0]!.height}. That is a claim until it is compared with the block: add --bitcoin.`;
 }
 
-// "entry 12 is not" when the owner's hashes show which, else the span.
-function where(known: readonly Buffer[] | undefined, tree: LogTree, r: WitnessReceipt, last: number): string {
+// The first entry that differs from the owner's own hashes. Only when those lead to
+// what the witness signed; otherwise they prove nothing.
+function firstDifference(known: readonly Buffer[], now: LogTree, r: WitnessReceipt): number | undefined {
   const n = countOf(r);
-  if (known !== undefined && known.length >= n) {
-    const t = new LogTree();
-    for (const l of known.slice(0, n)) t.add(l);
-    if (tagged(t.root()) === r["last_entry_hash"]) {
-      const bad: number[] = [];
-      for (let i = 0; i < n; i++) if (!t.leaf(i).equals(tree.leaf(i))) bad.push(i + 1);
-      if (bad.length === 1) return `entry ${bad[0]} is not`;
-      if (bad.length > 1) return `${bad.length} entries, the first of them entry ${bad[0]}, are not`;
-    }
-  }
-  return last + 1 === n ? `entry ${n} is not` : `entries ${last + 1} to ${n} are not`;
+  if (known.length < n) return undefined;
+  const t = new LogTree();
+  for (const l of known.slice(0, n)) t.add(l);
+  if (tagged(t.root()) !== r["last_entry_hash"]) return undefined;
+  for (let i = 0; i < n; i++) if (i >= now.size || !t.leaf(i).equals(now.leaf(i))) return i + 1;
+  return undefined;
 }
 
 export function unusable(e: unknown): never {

@@ -4,7 +4,8 @@
 //   leaves           32 bytes per entry: its leaf hash. No log content.
 //   receipts.ndjson  every signed witness receipt, one per line.
 //   state.json       at which entry the current log file starts (rotation).
-//   lock             held by the one process that writes.
+//   pace.json        how many receipts this log may still ask for right now.
+//   lock             held by the one process that asks for receipts.
 //
 // Losing `leaves` costs the receipts of single entries that are no longer in the
 // log file. Losing key.json ends the log ID: receipts already given still verify.
@@ -16,15 +17,20 @@ import {
   existsSync,
   fstatSync,
   ftruncateSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
+  readlinkSync,
   renameSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   rfc7638Thumbprint,
@@ -182,48 +188,51 @@ export function findIdentity(dir: string, choice?: WitnessChoice): Identity | un
 }
 
 // The log's key, made on first use. A folder that holds receipts or leaves but no
-// key is refused: a new key would quietly start a new record.
-// key.json is written last, after `restore` put back the receipts of a log that this
-// secret already has, so a process stopped in between starts over.
-export async function loadOrCreateIdentity(
-  dir: string,
-  choice: WitnessChoice | undefined,
-  secret: string | undefined,
-  restore: (identity: Identity) => Promise<number>,
-): Promise<{ identity: Identity; created: boolean }> {
+// key is refused: a new key would quietly start a new record. `ask` says that the
+// witness may hold receipts for this log that aren't kept here.
+export function loadOrCreateIdentity(dir: string, choice: WitnessChoice | undefined, secret: string | undefined): { identity: Identity; created: boolean; ask: boolean } {
   const derived = secret === undefined ? undefined : fromSecret(secret, basename(dir));
   if (!hasState(dir)) {
     if (derived === undefined && (existsSync(file(dir, "receipts.ndjson")) || existsSync(file(dir, "leaves")))) {
       throw new WitnessLogError(EXIT.unreadable, `${dir} has receipts but no key.json. Restore key.json; a new key would start a new record.`);
     }
-    const w = choice ?? HO_WITNESS;
     const { privateKey, sessionId } = derived ?? { privateKey: generateKeyPairSync("ed25519").privateKey, sessionId: SESSION_PREFIX + randomUUID() };
-    const doc = {
-      note: "Private. Whoever holds this file can put a false state of this log on record. Keep it out of git and out of anything you hand over.",
-      session_id: sessionId,
-      jwk: privateKey.export({ format: "jwk" }),
-      witness: { url: w.url, key: w.keyHex, key_id: w.keyId, name: w.name },
-      created_at: new Date().toISOString(),
-    };
-    let held = 0;
-    if (derived !== undefined) {
-      rmSync(file(dir, "receipts.ndjson"), { force: true });
-      held = await restore({ kid: rfc7638Thumbprint(publicKeyFromPrivate(privateKey)), sessionId, privateKey, witness: w });
-    }
-    writeFileSync(file(dir, "key.json"), JSON.stringify(doc, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    writeIdentity(dir, privateKey, sessionId, choice ?? HO_WITNESS);
     // Keeps the key out of a commit made with `git add .`.
     const ignore = join(dirname(dir), ".gitignore");
     if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
-    return { identity: loadIdentity(dir), created: held === 0 };
+    return { identity: loadIdentity(dir), created: true, ask: derived !== undefined };
   }
   const identity = loadIdentity(dir);
   if (derived !== undefined && derived.sessionId !== identity.sessionId) {
     throw new WitnessLogError(EXIT.usage, `${file(dir, "key.json")} was not made from ${SECRET_ENV}. Unset it for this log, or go back to the secret this log began with.`);
   }
+  const none = readReceipts(dir).length === 0;
   if (choice !== undefined && (choice.url !== identity.witness.url || choice.keyHex !== identity.witness.keyHex || choice.name !== identity.witness.name)) {
-    throw new WitnessLogError(EXIT.usage, `This log already uses the witness ${identity.witness.name} at ${identity.witness.url}. A log keeps its witness.`);
+    if (!none) throw new WitnessLogError(EXIT.usage, `This log already has receipts from the witness ${identity.witness.name} at ${identity.witness.url}. A log keeps its witness.`);
+    writeIdentity(dir, identity.privateKey, identity.sessionId, choice);
+    return { identity: loadIdentity(dir), created: true, ask: true };
   }
-  return { identity, created: false };
+  return { identity, created: false, ask: none };
+}
+
+function writeIdentity(dir: string, privateKey: KeyObject, sessionId: string, w: WitnessChoice): void {
+  const doc = {
+    note: "Private. Whoever holds this file can put a false state of this log on record. Keep it out of git and out of anything you hand over.",
+    session_id: sessionId,
+    jwk: privateKey.export({ format: "jwk" }),
+    witness: { url: w.url, key: w.keyHex, key_id: w.keyId, name: w.name },
+    created_at: new Date().toISOString(),
+  };
+  replaceFile(dir, "key.json", JSON.stringify(doc, null, 2) + "\n");
+}
+
+// Written beside and renamed, so a stopped process never leaves half a file. The
+// name is new each time and the file must not exist, so a planted link isn't followed.
+function replaceFile(dir: string, name: string, text: string): void {
+  const tmp = file(dir, `${name}.${randomUUID()}`);
+  writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+  renameSync(tmp, file(dir, name));
 }
 
 export function readLeaves(dir: string): Buffer[] {
@@ -300,64 +309,139 @@ export function readSegmentStart(dir: string): number {
 }
 
 export function writeSegmentStart(dir: string, n: number): void {
-  const tmp = file(dir, "state.json.tmp");
-  writeFileSync(tmp, JSON.stringify({ segment_start: n }) + "\n", { mode: 0o600 });
-  renameSync(tmp, file(dir, "state.json"));
+  replaceFile(dir, "state.json", JSON.stringify({ segment_start: n }) + "\n");
 }
 
-// One writer per log. The lock names its process, so one left behind by a
-// process that has ended is taken over.
-export async function takeLock(dir: string, waitMs: number): Promise<() => void> {
+// How often a log may ask, kept on disk so that every process using the log shares
+// it. Returns 0 and takes a turn when a request may go now, else the wait in ms.
+export function takeTurn(dir: string, burst: number, refillMs: number, now = Date.now()): number {
+  let turns = burst;
+  let at = now;
+  try {
+    const o = JSON.parse(readFileSync(file(dir, "pace.json"), "utf8")) as Record<string, unknown>;
+    if (typeof o["turns"] === "number" && typeof o["at"] === "number" && o["at"] <= now) {
+      const gained = Math.floor((now - o["at"]) / refillMs);
+      turns = Math.min(burst, o["turns"] + gained);
+      at = turns === burst ? now : o["at"] + gained * refillMs;
+    }
+  } catch {
+    /* none yet, or damaged: start full */
+  }
+  if (turns < 1) return at + refillMs - now;
+  replaceFile(dir, "pace.json", JSON.stringify({ turns: turns - 1, at }) + "\n");
+  return 0;
+}
+
+// One process at a time asks for receipts. The lock names its process. A process on
+// the same machine is looked up; one elsewhere (another container on the same
+// volume) is taken for gone when it hasn't touched the lock for STALE_MS.
+const TOUCH_MS = 2_000;
+const STALE_MS = 10_000;
+const mineNow = new Set<string>();
+
+function here(): string {
+  let ns = "";
+  try {
+    ns = readlinkSync("/proc/self/ns/pid"); // containers of one pod share a host name, not this
+  } catch {
+    /* not Linux */
+  }
+  return `${hostname()}/${ns}`.replace(/\s/g, "_");
+}
+
+function startOf(pid: number): string {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function abandoned(held: string, touchedAt: number): boolean {
+  const [pidText, token, host, start] = held.split(" ");
+  const pid = Number(pidText);
+  if (host !== here() || !Number.isInteger(pid) || pid < 1) return Date.now() - touchedAt > STALE_MS;
+  if (pid === process.pid) return !mineNow.has(token!);
+  try {
+    process.kill(pid, 0);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EPERM") return true;
+  }
+  const now = startOf(pid);
+  return now !== "" && start !== undefined && start !== "" && now !== start; // the number was used again
+}
+
+export interface Lock {
+  touch(): void;
+  release(): void;
+}
+
+// The lock, or null while another process holds it.
+export function tryLock(dir: string): Lock | null {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = file(dir, "lock");
-  const mine = `${process.pid} ${randomUUID()}`;
-  const deadline = Date.now() + waitMs;
-  for (;;) {
+  const token = randomUUID();
+  const mine = `${process.pid} ${token} ${here()} ${startOf(process.pid)}`;
+  for (let i = 0; i < 20; i++) {
     try {
       writeFileSync(path, mine, { flag: "wx", mode: 0o600 });
-      return () => {
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      let held: string;
+      let touchedAt: number;
+      try {
+        held = readFileSync(path, "utf8");
+        touchedAt = statSync(path).mtimeMs;
+      } catch {
+        continue; // released in between
+      }
+      if (!abandoned(held, touchedAt)) return null;
+      // Moved aside first, so that only one process removes it. If it turns out to be
+      // someone's new lock, it goes back unless a third one was faster.
+      const aside = `${path}.${randomUUID()}`;
+      try {
+        renameSync(path, aside);
+        if (readFileSync(aside, "utf8") !== held) linkSync(aside, path);
+      } catch {
+        /* another process was first */
+      }
+      rmSync(aside, { force: true });
+      continue;
+    }
+    mineNow.add(token);
+    const touch = (): void => {
+      try {
+        const t = new Date();
+        utimesSync(path, t, t);
+      } catch {
+        /* gone */
+      }
+    };
+    const timer = setInterval(touch, TOUCH_MS);
+    timer.unref();
+    return {
+      touch,
+      release: () => {
+        clearInterval(timer);
+        mineNow.delete(token);
         try {
           if (readFileSync(path, "utf8") === mine) rmSync(path);
         } catch {
           /* already gone */
         }
-      };
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-    }
-    let held = "";
-    try {
-      held = readFileSync(path, "utf8");
-    } catch {
-      continue; // released in between
-    }
-    const pid = Number(held.split(" ")[0]);
-    if (Number.isInteger(pid) && pid > 0 && !alive(pid)) {
-      // Moved aside first, so two processes can't both remove a lock and one of
-      // them remove the other's new one.
-      const aside = `${path}.${randomUUID()}`;
-      try {
-        renameSync(path, aside);
-        if (readFileSync(aside, "utf8") !== held) renameSync(aside, path);
-        else rmSync(aside);
-      } catch {
-        /* another process was first */
-      }
-      continue;
-    }
-    if (Date.now() >= deadline) {
-      throw new WitnessLogError(EXIT.unreadable, `Another process (${held.split(" ")[0] || "unknown"}) is writing receipts for this log. If none is running, delete ${path}.`);
-    }
-    await new Promise((r) => setTimeout(r, 50));
+      },
+    };
   }
+  return null;
 }
 
-function alive(pid: number): boolean {
-  if (pid === process.pid) return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
+export async function takeLock(dir: string, waitMs: number): Promise<Lock> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const l = tryLock(dir);
+    if (l !== null) return l;
+    if (Date.now() >= deadline) throw new WitnessLogError(EXIT.waiting, "Another process is already getting receipts for this log (for example `witness --follow`, or your service). It covers new entries by itself, so there is nothing to do here.");
+    await new Promise((r) => setTimeout(r, 50));
   }
 }

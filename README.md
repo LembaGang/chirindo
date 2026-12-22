@@ -343,11 +343,12 @@ chirindo witness agent.log --follow
 or from code, before a step that must not happen unrecorded:
 
 ```ts
-import { openWitnessedLog } from "@headlessoracle/chirindo/witness-log";
+import { openWitnessedLog } from "@headlessoracle/chirindo/witness-log"; // ES module
 
 const log = await openWitnessedLog("agent.log");
-await log.record({ refund: "R-1042", amount: "49.00" }, { require: true }); // rejects if there is no receipt
-await stripe.refunds.create(/* ... */);
+await log.record({ step: "refund requested", id: "R-1042", amount: "49.00" }, { require: true });
+const refund = await stripe.refunds.create(/* ... */); // not reached without a receipt
+await log.record({ step: "refund sent", id: "R-1042", stripe: refund.id });
 ```
 
 | You have | Do this |
@@ -355,9 +356,11 @@ await stripe.refunds.create(/* ... */);
 | a log file (one entry per line) | `chirindo witness agent.log --follow` |
 | a table in Postgres | [`examples/witness-postgres`](examples/witness-postgres/): the table, the export, one command |
 | Node | `openWitnessedLog(path).record(action)` |
-| another language | `chirindo witness record agent.log '{"refund":"R-1042"}'`: exit 0 means it has its receipt |
+| another language | `chirindo witness record agent.log '{"refund":"R-1042"}'`: exit 0 means it has its receipt. On Windows give the entry on standard input: `record agent.log -` |
 | an agent that calls tools | `chirindo witness mcp agent.log`: `record_action`, `check_log`, `get_receipt`, `get_log_id` |
-| no lasting disk (containers, serverless) | set `CHIRINDO_LOG_SECRET` (`openssl rand -hex 32`); the log keeps its ID on any machine |
+
+They can be used on the same log at the same time: one process asks for the receipts, the others
+write and wait for theirs.
 
 **On the first day**, give the log ID it prints to whoever may need to check the log one day: a
 customer, an insurer, an auditor. They then check a copy themselves, straight with the witness:
@@ -367,26 +370,45 @@ chirindo witness check agent.log --id <log ID>
 ```
 
 `UNCHANGED` (exit 0) means that entries 1 to N are what the witness saw. `CHANGED` (10) and
-`SHORTER` (11) mean that they aren't: an entry was edited, removed, added in the middle or cut
-off. `NOT CHECKED` is never a verdict on the log. For one entry, `chirindo witness receipt
-agent.log 12 --out r12.json` makes a file that `chirindo witness verify r12.json --entry line.txt`
+`SHORTER` (11) mean that they aren't: an entry was edited, removed, moved, added in the middle or
+cut off. `NOT CHECKED` is never a verdict on the log. For one entry, `chirindo witness receipt
+agent.log 12 --out r12.json` makes a file that `chirindo witness verify r12.json --entry agent.log`
 checks offline. It holds the entry's number, so a missing entry leaves a visible hole.
 
-**What is sent:** a count, one hash (the root of an RFC 6962 tree over the entries), an id, a time,
-a public key and a signature; plus, as with any request, your network address.
+**What is sent to the witness:** a count, one hash (the root of an RFC 6962 tree over the entries),
+an id, a time, a public key and a signature; plus, as with any request, your network address. With
+`--bitcoin`, two block explorers (blockstream.info and mempool.space) are asked about a block.
 
 **Bitcoin.** A witness that supports it ties its own receipts to Bitcoin in batches through
-OpenTimestamps. `check` and `verify` then name the block and, with `--bitcoin`, compare it. After
-that a receipt's age no longer rests on the witness's word or key.
+OpenTimestamps. `check` and `verify` then name the block and, with `--bitcoin`, compare it and its
+time. That shows the receipt existed by then, whoever holds the witness's key now or later.
+
+**How many receipts.** The witness is free from a pool shared by everyone (its size is under
+[Witness accounts](#witness-accounts-v05-optional)). So one log asks for at most 40 receipts in a
+burst and then one every three minutes, 480 a day; each covers everything written until then. A log
+that is busier than that still gets every entry covered, but an entry can wait up to three minutes, and
+`require` refuses in the meantime. If your agent must not stop when the shared pool is used up or
+the witness can't be reached, don't use `require`: the entry is written either way and the next receipt
+covers it. An [Evidence plan key](#witness-accounts-v05-optional) in `CHIRINDO_WITNESS_ACCOUNT_KEY`
+has a quota of its own.
+
+**Rotation.** Rotating by rename (logrotate's default) loses nothing: `--follow` reads the old file to
+its end, and a rotation that nothing watched is found by itself or with `--rotated <older file>`.
+Rotating by copying and emptying (`copytruncate`) can lose lines whatever reads them; don't use
+it. Whoever checks the log needs all its files.
+
+**Containers.** Keep the log, with the `.witness/` folder beside it, on a disk that lasts. If only that
+folder can be lost, because the log is written out whole each time (a database export), set
+`CHIRINDO_LOG_SECRET` (`openssl rand -hex 32`): the same secret and file name give the same log ID on
+any machine. One log, one place: two copies written under one ID are a fork, and both stop.
 
 **What it doesn't show.** That an entry is true. What was never written to the log. Changes made
-before an entry had its receipt: `--follow` and `check` say which entries still wait. A log its owner
-started again under a new ID, which is why the ID is handed over on day one. One log may ask for 40
-receipts in a burst, then one every three minutes; each covers everything written until then, so in a
-long rush an entry can wait up to three minutes, and `require` refuses in the meantime.
+before an entry had its receipt: `--follow` and `check` say which entries have none. A log its owner
+started again under a new ID, which is why the ID is handed over on day one. And one entry's receipt
+can't show that the witness never signed another version of the log; checking the whole log does.
 
-Beside the log a folder `.witness/` holds the log's private key, the entries' hashes and the receipts.
-Back it up; keep it out of git (it ignores itself). The format is
+The folder `.witness/` holds the log's private key, the entries' hashes and the receipts. Back it up;
+keep it out of git (it ignores itself). The format is
 [`docs/spec/witness-log-1.md`](docs/spec/witness-log-1.md). Another witness, for example
 [your own](#run-your-own-witness): `--witness <url> --witness-key <key>`.
 

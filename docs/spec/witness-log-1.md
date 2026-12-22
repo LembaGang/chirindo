@@ -14,7 +14,9 @@ It says three things, so that every tool that witnesses a plain log does it the 
 A log is a sequence of bytes. An **entry** is the bytes between newlines (0x0A). One carriage
 return (0x0D) directly before the newline is not part of the entry. Empty lines are not entries.
 Bytes after the last newline are an unfinished entry and are not counted. Entries are numbered
-from 1. A log kept in several files (rotation) is the entries of those files, oldest file first.
+from 1. A log kept in several files (rotation) is the entries of those files, oldest file first; the
+end of a file that another one follows also ends its last entry. A checker may count an unfinished
+last entry when a receipt covers exactly it, since copying can drop a final newline.
 
 ## 2. The hash
 
@@ -53,20 +55,24 @@ The outer object is not signed; everything in it is checked against the signed `
 A verifier must:
 
 1. verify `witness_receipt` under the witness's pinned key, and require its `kid`, `session_id`
-   and `type` to match `log_id` and `witness.checkpoint/1`;
+   and `type` to match `log_id` and `witness.checkpoint/1`, and its `fork` to be `"false"`: `"true"` is
+   the witness saying that it already held a different record of the same entries;
 2. require `session_id` to start with `wl1-` and `1 <= entry <= count`;
 3. recompute the root from `leaf_hash`, `entry - 1`, `count` and `path` as RFC 6962 (RFC 9162
    section 2.1.3.2) sets out, and require it to equal `last_entry_hash`;
 4. if it has the entry's bytes, require `leaf(bytes) = leaf_hash`. Without them, say so: the
    receipt then shows only that some entry with that hash was number `entry`.
 
-It shows: this exact entry was number `entry` in this log, and the witness had been shown the log's
-state containing it by `received_at`. It does not show that the entry is true, or that the log is
-the only one its owner keeps.
+It shows: the witness was shown, by `received_at`, a state of this log in which this exact entry was
+number `entry`. It does not show that the entry is true, that the log is the only one its owner keeps,
+or that no other state of this log was signed: whoever holds the log's key can have two versions
+signed at different counts. Checking the whole log against every receipt for its ID rules that out,
+because only one version can fit them all.
 
 **Neighbours.** A path contains the leaf hashes of other entries. Someone who can guess a whole
 neighbouring entry byte for byte can confirm the guess. Entries written by this package carry a
-random `nonce`, which prevents that. Add one to entries you write yourself if they are guessable.
+random `nonce`, which prevents that. Add one to entries you write yourself if they are guessable. The
+same goes for a log of one entry: its root is that entry's hash, and anyone with the log ID can read it.
 
 ## 4. Tying the witness's receipts to Bitcoin
 
@@ -107,7 +113,8 @@ Routes, public and without a key:
 
 A verifier must verify the receipt and the statement under the pinned key, recompute `root` from the
 receipt, `leaf_index`, `receipts` and `path`, check that the `.ots` file commits to the SHA-256 of
-the statement bytes, and only then report the block height. **It reaches Bitcoin only when the merkle
+the statement bytes, and only then report the block height. It must refuse a statement whose
+`created_at` is earlier than the receipt's `received_at`. **It reaches Bitcoin only when the merkle
 root the proof ends in is compared with that block's header.** Until then it says "claims block N".
 `pending` rests on the calendars' word. `failed` means that no calendar holds the batch yet; the
 witness submits it again, so read it as "try later".
@@ -117,7 +124,9 @@ Other answers: `404 { "error": "no_batch" }` for a batch number that doesn't exi
 batch numbers are JSON numbers.
 
 What it adds: a receipt covered by a confirmed batch existed before that block was mined, whoever
-holds the witness's key today. So the witness can't invent an old receipt later, and a proof saved
+holds the witness's key today. It says nothing about a `received_at` much earlier than the block, so a
+verifier compares the two and says so when they are more than 48 hours apart. With that, the witness
+can't invent an old receipt later, and a proof saved
 by the log's owner still checks if the witness is gone. It does not show that the witness returned
 every receipt it issued, or that `received_at` is right to the second.
 

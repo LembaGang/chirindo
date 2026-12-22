@@ -7,6 +7,6 @@ export { ACTION_RECEIPT_TYPE, checkActionReceipt, checkAnchor } from "./receipt.
 export type { ActionCheck, ActionReceipt, AnchorCheck } from "./receipt.js";
 export { HO_WITNESS, WitnessLogError, parseLogId } from "./state.js";
 export type { LogId, WitnessChoice, WitnessOptions } from "./state.js";
-export { checkLog } from "./check.js";
-export type { CheckInput, CheckResult } from "./check.js";
+export { checkFiles, checkLog } from "./check.js";
+export type { CheckInput, CheckRequest, CheckResult } from "./check.js";
 export { LogTree, leafHash, nodeHash, rootFromPath, tagged } from "./tree.js";

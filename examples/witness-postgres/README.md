@@ -13,14 +13,17 @@ owner can recompute the chain. Here a witness outside your company signs for the
 3. Give the rows receipts, from a scheduler or a loop:
 
    ```
-   ./export.sh | npx -y @headlessoracle/chirindo witness --stdin --name agent_log
+   ./export.sh agent_log.ndjson && npx -y @headlessoracle/chirindo witness agent_log.ndjson
    ```
 
    One receipt covers every row so far. When nothing is new, nothing is sent. Every five minutes is a
-   good pace for the free witness. Set `CHIRINDO_LOG_SECRET` (`openssl rand -hex 32`, kept with your
-   other secrets) if the job has no lasting disk.
+   good pace for the free witness. If the job has no lasting disk, set `CHIRINDO_LOG_SECRET`
+   (`openssl rand -hex 32`, kept with your other secrets): the export can be made again, and the secret
+   gives it the same log ID. Run the job in one place at a time.
 4. Give the log ID that it prints to your customer, insurer or auditor today. They check an export with
-   `chirindo witness check export.ndjson --id <log ID>`.
+   `chirindo witness check agent_log.ndjson --id <log ID>`.
+
+The command comes with the next release; version 0.7.0 on npm doesn't have it.
 
 For a receipt before the money moves, record the action from the service as well:
 `await log.record(action, { require: true })` (see "A receipt for every action" in the main README).

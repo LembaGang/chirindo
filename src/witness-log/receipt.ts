@@ -43,6 +43,7 @@ export function receiptFault(r: unknown, id: LogId, w: WitnessChoice): string | 
   if (countOf(o as WitnessReceipt) === 0) return "its entry count is malformed";
   if (untag(o["last_entry_hash"]) === null) return "its hash is malformed";
   if (!/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(String(o["received_at"]))) return "its time is malformed";
+  if (o["fork"] !== "true" && o["fork"] !== "false") return "it doesn't say whether it is a fork";
   return null;
 }
 
@@ -100,6 +101,7 @@ export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: WitnessC
   const ots = p["ots"] as Record<string, unknown> | null;
   if (typeof ots !== "object" || ots === null) throw new Error("it has no timestamp part");
   const base = { batch, createdAt: String(b["created_at"]) };
+  if (!(Date.parse(base.createdAt) >= Date.parse(receipt["received_at"]!))) throw new Error("its batch is dated before the receipt");
   if (ots["proof_base64"] === null || ots["proof_base64"] === undefined) return { ...base, status: "failed", claims: [] };
   if (typeof ots["proof_base64"] !== "string") throw new Error("its timestamp part is malformed");
   const read = readOts(Buffer.from(ots["proof_base64"], "base64"));
@@ -132,6 +134,7 @@ export function checkActionReceipt(v: unknown, w: WitnessChoice, entryBytes?: Bu
   const fault = receiptFault(o["witness_receipt"], id, w);
   if (fault !== null) throw new Error(`the witness receipt in it can't be used: ${fault}`);
   const r = o["witness_receipt"] as WitnessReceipt;
+  if (r["fork"] === "true") throw new Error("the witness marked it as a second, different record of the same entries");
   if (!r["session_id"]!.startsWith(SESSION_PREFIX)) throw new Error("the witness receipt was made under another rule");
   const entry = o["entry"];
   const count = countOf(r);
@@ -167,7 +170,7 @@ export async function fetchAnchor(w: WitnessChoice, r: WitnessReceipt, timeoutMs
     const proof = JSON.parse(text) as Record<string, unknown>;
     return { kind: "proof", proof, check: checkAnchor(proof, r, w) };
   } catch (e) {
-    return { kind: "none", why: (e as Error).name === "TimeoutError" ? "the witness took too long" : (e as Error).message };
+    return { kind: "none", why: (e as Error).name === "TimeoutError" ? "the witness took too long" : e instanceof SyntaxError ? "the witness's answer was not JSON" : (e as Error).message };
   }
 }
 
@@ -176,7 +179,13 @@ export async function fetchAnchor(w: WitnessChoice, r: WitnessReceipt, timeoutMs
 // printed root with `bitcoin-cli getblockheader` and needs neither.
 const EXPLORERS = ["https://blockstream.info/api", "https://mempool.space/api"];
 
-export async function blockMerkleRoots(height: number, explorers: readonly string[] = EXPLORERS): Promise<{ from: string; root: string }[]> {
+export interface Block {
+  from: string;
+  root: string;
+  time: string; // ISO 8601, to the second
+}
+
+export async function readBlocks(height: number, explorers: readonly string[] = EXPLORERS): Promise<Block[]> {
   return Promise.all(
     explorers.map(async (base) => {
       const get = async (path: string): Promise<string> => {
@@ -186,9 +195,16 @@ export async function blockMerkleRoots(height: number, explorers: readonly strin
       };
       const hash = await get(`/block-height/${height}`);
       if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error(`${base} gave no block at height ${height}`);
-      const root = (JSON.parse(await get(`/block/${hash}`)) as Record<string, unknown>)["merkle_root"];
-      if (typeof root !== "string" || !/^[0-9a-f]{64}$/.test(root)) throw new Error(`${base} gave no merkle root`);
-      return { from: new URL(base).hostname, root };
+      const text = await get(`/block/${hash}`);
+      let b: Record<string, unknown>;
+      try {
+        b = JSON.parse(text);
+      } catch {
+        throw new Error(`${base} did not answer with JSON`);
+      }
+      const { merkle_root: root, timestamp } = b;
+      if (typeof root !== "string" || !/^[0-9a-f]{64}$/.test(root) || !Number.isSafeInteger(timestamp)) throw new Error(`${base} gave no merkle root and time`);
+      return { from: new URL(base).hostname, root, time: new Date((timestamp as number) * 1000).toISOString() };
     }),
   );
 }
