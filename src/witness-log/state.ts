@@ -264,13 +264,36 @@ export function appendLeaves(dir: string, known: number, leaves: readonly Buffer
 }
 
 export function readReceipts(dir: string): WitnessReceipt[] {
-  return parseReceipts(file(dir, "receipts.ndjson"));
+  return parseRows(file(dir, "receipts.ndjson")) as WitnessReceipt[];
 }
 
-export function parseReceipts(path: string): WitnessReceipt[] {
+export function readRows(dir: string, name: string): Record<string, unknown>[] {
+  return parseRows(file(dir, name));
+}
+
+// What a log's owner handed over: receipts, and Bitcoin proofs, each of which holds
+// its receipt too.
+export function parseEvidence(path: string): { receipts: WitnessReceipt[]; proofs: Record<string, unknown>[] } {
+  const receipts: WitnessReceipt[] = [];
+  const proofs: Record<string, unknown>[] = [];
+  const have = new Set<unknown>();
+  for (const v of parseRows(path)) {
+    const proof = v["type"] === "witness.anchor-proof/1";
+    if (proof) proofs.push(v);
+    const r = proof ? v["receipt"] : v;
+    if (typeof r !== "object" || r === null || Array.isArray(r)) throw new WitnessLogError(EXIT.unreadable, `${path} holds a Bitcoin proof without its receipt.`);
+    const sig = (r as WitnessReceipt)["signature"];
+    if (sig !== undefined && have.has(sig)) continue;
+    have.add(sig);
+    receipts.push(r as WitnessReceipt);
+  }
+  return { receipts, proofs };
+}
+
+function parseRows(path: string): Record<string, unknown>[] {
   if (!existsSync(path)) return [];
   const lines = readFileSync(path, "utf8").split("\n");
-  const out: WitnessReceipt[] = [];
+  const out: Record<string, unknown>[] = [];
   lines.forEach((l, i) => {
     if (l.trim() === "") return;
     let v: unknown;
@@ -283,13 +306,17 @@ export function parseReceipts(path: string): WitnessReceipt[] {
       throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is damaged. Remove that line or restore the file; the witness still holds its own copy.`);
     }
     if (typeof v !== "object" || v === null || Array.isArray(v)) throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is not a receipt.`);
-    out.push(v as WitnessReceipt);
+    out.push(v as Record<string, unknown>);
   });
   return out;
 }
 
 export function appendReceipt(dir: string, r: WitnessReceipt): void {
-  const path = file(dir, "receipts.ndjson");
+  appendRow(dir, "receipts.ndjson", r);
+}
+
+export function appendRow(dir: string, name: string, r: object): void {
+  const path = file(dir, name);
   let lead = "";
   if (existsSync(path)) {
     const fd = openSync(path, "r");
@@ -322,6 +349,27 @@ export function readSegment(dir: string): Segment {
 
 export function writeSegment(dir: string, s: Segment): void {
   replaceFile(dir, "state.json", JSON.stringify({ segment_start: s.start, ino: s.ino }) + "\n");
+}
+
+// Which receipt's Bitcoin proof is wanted next, and when to ask. Losing it costs
+// nothing but time.
+export interface ProofState {
+  signature: string;
+  askAt: number;
+}
+
+export function readProofState(dir: string): ProofState | null {
+  try {
+    const o = JSON.parse(readFileSync(file(dir, "proof-wanted.json"), "utf8")) as Record<string, unknown>;
+    return typeof o["signature"] === "string" && typeof o["ask_at"] === "number" ? { signature: o["signature"], askAt: o["ask_at"] } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeProofState(dir: string, s: ProofState | null): void {
+  if (s === null) rmSync(file(dir, "proof-wanted.json"), { force: true });
+  else replaceFile(dir, "proof-wanted.json", JSON.stringify({ signature: s.signature, ask_at: s.askAt }) + "\n");
 }
 
 // Tells other processes using the log why the one that asks for receipts stopped.

@@ -160,10 +160,16 @@ export type AnchorAnswer = { kind: "proof"; proof: Record<string, unknown>; chec
 
 // Asks the witness for a receipt's Bitcoin proof. Never throws: a witness without
 // this service, or one that can't be reached, only means there is no proof to show.
-export async function fetchAnchor(w: WitnessChoice, r: WitnessReceipt, timeoutMs = 10_000): Promise<AnchorAnswer> {
+export async function fetchAnchor(w: WitnessChoice, r: WitnessReceipt, timeoutMs = 10_000, stop?: AbortSignal): Promise<AnchorAnswer> {
   const q = new URLSearchParams({ kid: r["kid"]!, session_id: r["session_id"]!, count: r["count"]!, last_entry_hash: r["last_entry_hash"]! });
+  // Not AbortSignal.any: Node 20.0 to 20.2 lack it.
+  const ends = new AbortController();
+  const timer = setTimeout(() => ends.abort(new DOMException("timeout", "TimeoutError")), timeoutMs);
+  const onStop = (): void => ends.abort(new Error("stopped"));
+  if (stop?.aborted) onStop();
+  else stop?.addEventListener("abort", onStop, { once: true });
   try {
-    const res = await fetch(`${w.url}/v1/witness/anchor?${q.toString()}`, { redirect: "error", headers: { connection: "close" }, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(`${w.url}/v1/witness/anchor?${q.toString()}`, { redirect: "error", headers: { connection: "close" }, signal: ends.signal });
     const text = await res.text();
     if (res.status === 202) return { kind: "not_yet" };
     if (res.status !== 200) return { kind: "none", why: res.status === 404 ? "this witness has no Bitcoin proof for it" : `the witness answered ${res.status}` };
@@ -171,6 +177,9 @@ export async function fetchAnchor(w: WitnessChoice, r: WitnessReceipt, timeoutMs
     return { kind: "proof", proof, check: checkAnchor(proof, r, w) };
   } catch (e) {
     return { kind: "none", why: (e as Error).name === "TimeoutError" ? "the witness took too long" : e instanceof SyntaxError ? "the witness's answer was not JSON" : (e as Error).message };
+  } finally {
+    clearTimeout(timer);
+    stop?.removeEventListener("abort", onStop);
   }
 }
 

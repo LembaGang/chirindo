@@ -1,9 +1,10 @@
 // Compares a log with everything the witness holds for its ID. For an auditor who
 // has only the log and its ID, and for the log's owner.
 
-import { collectReceiptsFromWitness, type WitnessReceipt } from "../witness.js";
+import { collectReceiptsFromWitness, type Collected, type WitnessReceipt } from "../witness.js";
 import { countOf, fetchAnchor, receiptFault, type AnchorAnswer } from "./receipt.js";
 import { leavesOf } from "./log.js";
+import { PROOFS_FILE, usableProofs } from "./proofs.js";
 import {
   EXIT,
   HO_WITNESS,
@@ -11,9 +12,10 @@ import {
   chooseWitness,
   findIdentity,
   parseLogId,
-  parseReceipts,
+  parseEvidence,
   readLeaves,
   readReceipts,
+  readRows,
   readSegment,
   stateDirFor,
   type LogId,
@@ -36,6 +38,10 @@ export interface CheckInput {
   notInFiles?: number;
   // Skip the question about Bitcoin.
   noAnchor?: boolean;
+  // Bitcoin proofs that were kept (witness.anchor-proof/1).
+  proofs?: readonly unknown[];
+  // Don't ask the witness, which may be gone: go by `kept` alone.
+  offline?: boolean;
 }
 
 export interface CheckResult {
@@ -48,11 +54,14 @@ export interface CheckResult {
   receipts: number;
   firstSeen?: string;
   lastSeen?: string;
-  // When the witness first signed for all the covered entries: the receipt that
-  // `anchor` is for.
+  // When the witness first signed for all the covered entries.
   allSeen?: string;
-  // The Bitcoin proof of the earliest receipt that covers every covered entry.
+  // The Bitcoin proof of the earliest receipt that covers every covered entry, or a
+  // kept one that covers fewer: `anchorFor` says which receipt it is for.
   anchor?: AnchorAnswer;
+  anchorFor?: { entries: number; receivedAt: string };
+  // The witness wasn't asked.
+  offline?: true;
 }
 
 export async function checkLog(o: CheckInput): Promise<CheckResult> {
@@ -61,8 +70,8 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   const base = { entries: tree.size, coveredThrough: 0, notCovered: tree.size, receipts: 0 };
   const not = (exit: number, why: string): CheckResult => ({ ...base, exit, verdict: "NOT CHECKED", text: `NOT CHECKED: ${why}` });
 
-  const got = await collectReceiptsFromWitness(o.witness.url, o.id.kid, o.id.sessionId);
-  if (!got.ok) return not(EXIT.unreachable, `the witness could not be asked (${got.reason}).`);
+  const got: Collected = o.offline === true ? { ok: true, receipts: [] } : await collectReceiptsFromWitness(o.witness.url, o.id.kid, o.id.sessionId);
+  if (!got.ok) return not(EXIT.unreachable, `the witness could not be asked (${got.reason}). With the file the log's owner kept (chirindo witness evidence), it can be checked without the witness: --offline --receipts <file>.`);
   const listed: WitnessReceipt[] = [];
   for (const r of got.receipts) {
     const fault = receiptFault(r, o.id, o.witness);
@@ -77,7 +86,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
     if (!seen.has(`${r["count"]}:${r["last_entry_hash"]}`)) missing.push(r);
   }
   const all = [...listed, ...missing].sort((a, b) => countOf(a) - countOf(b) || (a["received_at"]! < b["received_at"]! ? -1 : 1));
-  if (all.length === 0) return not(EXIT.usage, "the witness holds no receipts for this log ID.");
+  if (all.length === 0) return not(EXIT.usage, o.offline === true ? "there are no receipts to check with. Give the file the log's owner kept: --receipts <file>." : "the witness holds no receipts for this log ID.");
   const times = all.map((r) => r["received_at"]!).sort();
   const facts = { receipts: all.length, firstSeen: times[0]!, lastSeen: times.at(-1)! };
   const top = countOf(all.at(-1)!);
@@ -120,7 +129,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
     }
     last = n;
   }
-  if (missing.length > 0) {
+  if (missing.length > 0 && o.offline !== true) {
     return { ...not(EXIT.unreadable, `the log matches, but the witness's own list leaves out ${missing.length} receipt(s) that the owner holds. Ask the witness why.`), ...facts };
   }
   const later = tree.size - last + (openTail ? 1 : 0);
@@ -137,9 +146,23 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   if (later > 0) lines.push(`${later} later ${later === 1 ? "entry has" : "entries have"} no receipt: nobody outside vouches for ${later === 1 ? "it" : "them"}.`);
   const ok = from < last;
   const result: CheckResult = { ...base, ...facts, exit: ok ? EXIT.ok : EXIT.waiting, verdict: ok ? "UNCHANGED" : "NOT CHECKED", text: "", coveredThrough: last, notCovered: later, allSeen: whole };
+  if (o.offline === true) {
+    result.offline = true;
+    lines.push("The witness was NOT asked. This goes by the receipts given: each is signed by the witness, and one that was left out would not show. When the witness can be reached, check without --offline.");
+  }
   if (o.noAnchor !== true) {
-    result.anchor = await fetchAnchor(o.witness, wholeBy);
-    lines.push(anchorLine(result.anchor));
+    result.anchor = o.offline === true ? { kind: "none", why: "none was kept" } : await fetchAnchor(o.witness, wholeBy);
+    result.anchorFor = { entries: last, receivedAt: whole };
+    if ((result.anchor.kind !== "proof" || result.anchor.check.claims.length === 0) && o.proofs !== undefined && o.proofs.length > 0) {
+      const { good, wrong } = usableProofs(o.proofs, all, o.witness);
+      const best = good.at(-1);
+      if (best !== undefined) {
+        result.anchor = { kind: "proof", proof: {}, check: best.check };
+        result.anchorFor = { entries: countOf(best.receipt), receivedAt: best.receipt["received_at"]! };
+      }
+      if (wrong !== undefined) lines.push(`Bitcoin: a kept proof can't be used (${wrong}).`);
+    }
+    lines.push((result.anchorFor.entries < last ? `For entries 1 to ${result.anchorFor.entries}: ` : "") + anchorLine(result.anchor));
   }
   result.text = lines.join("\n");
   return result;
@@ -152,6 +175,8 @@ export interface CheckRequest {
   id?: string | undefined;
   // A file of receipts the owner kept.
   receipts?: string | undefined;
+  // Don't ask the witness: go by `receipts`, or by what is kept beside the log.
+  offline?: boolean | undefined;
   witness?: WitnessOptions | undefined;
 }
 
@@ -165,7 +190,9 @@ export async function checkFiles(q: CheckRequest): Promise<CheckResult & { id: L
     for (const l of f.leaves) leaves.push(l);
     unfinished = f.unfinished;
   });
-  let kept = q.receipts === undefined ? undefined : parseReceipts(q.receipts);
+  const given = q.receipts === undefined ? undefined : parseEvidence(q.receipts);
+  let kept = given?.receipts;
+  let proofs: readonly unknown[] | undefined = given?.proofs;
   if (kept !== undefined && kept.length === 0) throw new WitnessLogError(EXIT.usage, `${q.receipts} holds no receipts.`);
   let knownLeaves: Buffer[] | undefined;
   let notInFiles = 0;
@@ -180,7 +207,10 @@ export async function checkFiles(q: CheckRequest): Promise<CheckResult & { id: L
     }
     id = { kid: own.kid, sessionId: own.sessionId };
     witness = choice ?? own.witness;
-    kept ??= readReceipts(dir);
+    if (kept === undefined) {
+      kept = readReceipts(dir);
+      proofs = readRows(dir, PROOFS_FILE);
+    }
     knownLeaves = readLeaves(dir);
     const { start } = readSegment(dir);
     if (start > 0 && start <= knownLeaves.length && q.paths.length === 1) {
@@ -188,7 +218,7 @@ export async function checkFiles(q: CheckRequest): Promise<CheckResult & { id: L
       leaves = [...knownLeaves.slice(0, start), ...leaves];
     }
   }
-  const r = await checkLog({ id, witness, leaves, unfinished, notInFiles, ...(kept === undefined ? {} : { kept }), ...(knownLeaves === undefined ? {} : { knownLeaves }) });
+  const r = await checkLog({ id, witness, leaves, unfinished, notInFiles, ...(kept === undefined ? {} : { kept }), ...(proofs === undefined ? {} : { proofs }), ...(q.offline === true ? { offline: true } : {}), ...(knownLeaves === undefined ? {} : { knownLeaves }) });
   if (witness.keyHex !== HO_WITNESS.keyHex || witness.url !== HO_WITNESS.url) {
     r.text += `\nWitness: ${witness.name} at ${witness.url}, key ${witness.keyHex}${choice === undefined ? ". This is what the log's own folder names. Rely on it only if you know that address and key from elsewhere" : ""}.`;
   }

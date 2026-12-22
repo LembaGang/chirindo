@@ -130,6 +130,13 @@ can't invent an old receipt later, and a proof saved
 by the log's owner still checks if the witness is gone. It does not show that the witness returned
 every receipt it issued, or that `received_at` is right to the second.
 
+**An evidence file** holds everything needed to check a whole log without the witness: JSON lines, each a
+witness receipt for the log or a `witness.anchor-proof/1` (which holds its receipt). A verifier checks every
+receipt in it as in section 3 step 1, compares the log with each, and may report a Bitcoin block for the
+entries up to the count of the receipt that the proof is for. It must say that the witness was not asked
+and that a receipt left out of the file would not show, and it must not do this unless told to: when
+the witness can't be reached, the answer is "not checked".
+
 ## 5. What stays uncovered
 
 - Whatever the agent did and never wrote to the log.

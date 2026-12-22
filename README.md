@@ -392,6 +392,19 @@ an id, a time, a public key and a signature; plus, as with any request, your net
 OpenTimestamps. `check` and `verify` then name the block and, with `--bitcoin`, compare it and its
 time. That shows the receipt existed by then, whoever holds the witness's key now or later.
 
+**If the witness is ever gone.** While `--follow`, `mcp` or `openWitnessedLog` runs, the Bitcoin proofs are
+saved beside the log, about one every few hours; each covers every entry up to its number. Put the
+receipts and proofs in one file and hand it over with the log and its ID, or keep it with your backups:
+
+```
+chirindo witness evidence agent.log --out agent.evidence
+chirindo witness check agent.log --id <log ID> --receipts agent.evidence --offline --bitcoin
+```
+
+`--offline` never happens by itself, because it is weaker in one way: it goes by the receipts in the
+file, so a receipt that the owner left out would not show. While the witness can be reached, check with it.
+Entries from the last hours have a receipt but no Bitcoin proof yet.
+
 **How many receipts.** The witness is free from a pool shared by everyone (its size is under
 [Witness accounts](#witness-accounts-v05-optional)). So one log asks for at most 40 receipts in a
 burst and then one every three minutes, 480 a day; each covers everything written until then. A log

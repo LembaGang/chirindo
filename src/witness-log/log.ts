@@ -17,6 +17,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { buildCheckpointFromHead } from "../checkpoint.js";
 import { publicKeyFromPrivate } from "../vendor/recorder/index.js";
 import { WITNESS_POST_TIMEOUT_MS, collectReceiptsFromWitness, isWitnessAccountKey, witnessCheckpoint, type WitnessReceipt } from "../witness.js";
+import { ProofKeeper } from "./proofs.js";
 import { buildActionReceipt, countOf, coveringReceipt, receiptFault, type ActionReceipt } from "./receipt.js";
 import {
   EXIT,
@@ -875,13 +876,14 @@ export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promi
   closeSync(openSync(path, "a", 0o600));
   const dir = stateDirFor(path);
   const notice = o.onNotice ?? ((t: string) => void process.stderr.write(`chirindo: ${t}\n`));
-  let host: { log: LogWriter; pump: Pump } | null = null;
+  let host: { log: LogWriter; pump: Pump; proofs: ProofKeeper } | null = null;
   let closed = false;
   let becoming: Promise<boolean> | null = null;
 
   const dropped = (e: unknown): boolean => {
     if (!(e instanceof TakenOver) || host === null) return false;
     host.pump.fail(e);
+    host.proofs.close();
     host.log.close();
     host = null; // another process goes on; this one writes and waits like any other
     return true;
@@ -894,7 +896,7 @@ export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promi
       const lock = tryLock(dir);
       if (lock === null) return false;
       const log = await LogWriter.open({ path, make: true, witness: o.witness, secret: o.secret, onNotice: notice, lock });
-      host = { log, pump: new Pump(log, { burst: o.burst, refillSeconds: o.refillSeconds }) };
+      host = { log, pump: new Pump(log, { burst: o.burst, refillSeconds: o.refillSeconds }), proofs: new ProofKeeper(dir, log.identity.witness, () => log.receipts) };
       host.pump.kick(); // entries a stopped process left without a receipt
       return true;
     })().finally(() => (becoming = null)));
@@ -922,6 +924,7 @@ export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promi
     try {
       log.readNew();
       if (log.tree.size > log.covered) pump.kick();
+      host.proofs.tick();
     } catch (e) {
       if (dropped(e)) return;
       pump.fail(e as Error);
@@ -1032,6 +1035,7 @@ export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promi
         pump.fail(e as Error);
       }
       await pump.close();
+      host.proofs.close();
       log.close();
     },
   };

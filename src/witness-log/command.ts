@@ -6,14 +6,16 @@ import { basename } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { findDuplicateMember, strictJsonParse } from "../vendor/recorder/index.js";
 import { checkFiles, unusable } from "./check.js";
+import { PROOFS_FILE, ProofKeeper, usableProofs } from "./proofs.js";
 import { checkKeepers } from "./keepers.js";
 import { EntrySplitter, LogWriter, POLL_MS, Pump, entryLine, explain, openWitnessedLog, receiptFromDisk } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
-import { checkActionReceipt, countOf, fetchAnchor, readBlocks, type AnchorCheck } from "./receipt.js";
-import { EXIT, HO_WITNESS, WitnessLogError, chooseWitness, findIdentity, hasState, loadIdentity, stateDirFor, type WitnessChoice, type WitnessOptions } from "./state.js";
+import type { WitnessReceipt } from "../witness.js";
+import { checkActionReceipt, countOf, fetchAnchor, readBlocks, receiptFault, type AnchorCheck } from "./receipt.js";
+import { EXIT, HO_WITNESS, WitnessLogError, chooseWitness, findIdentity, hasState, loadIdentity, readReceipts, readRows, stateDirFor, type WitnessChoice, type WitnessOptions } from "./state.js";
 import { leafHash, tagged } from "./tree.js";
 
-export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin"] as const;
+export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin", "offline"] as const;
 
 export const WITNESS_USAGE = `chirindo witness: an outside, signed receipt for every entry of any log
 
@@ -21,7 +23,8 @@ export const WITNESS_USAGE = `chirindo witness: an outside, signed receipt for e
   chirindo witness <log>                     one receipt that covers every entry so far
   chirindo witness record <log> <entry>      add one entry (JSON or text, - reads it from standard input), get its receipt
   chirindo witness receipt <log> <number>    the receipt for one entry, as a file to hand over [--out <file>]
-  chirindo witness check <log>...            compare a log with what the witness saw [--id <log ID>] [--receipts <file>]
+  chirindo witness check <log>...            compare a log with what the witness saw [--id <log ID>] [--receipts <file>] [--offline]
+  chirindo witness evidence <log>            the receipts and Bitcoin proofs in one file, to check the log without the witness [--out <file>]
   chirindo witness verify <receipt.json>     check a receipt for one entry [--entry <its line, or the log>] [--bitcoin]
   chirindo witness keepers <log>...          which entries two separate keepers vouch for: the witness, and TrustNotch [--trustnotch <proofs>]
   chirindo witness id <log>                  print the log ID to give to a customer, insurer or auditor
@@ -64,7 +67,8 @@ const ALLOWED: Record<string, readonly string[]> = {
   "": ["follow", "rotated"],
   record: [],
   receipt: ["out"],
-  check: ["id", "receipts", "json", "bitcoin"],
+  check: ["id", "receipts", "json", "bitcoin", "offline"],
+  evidence: ["out"],
   keepers: ["id", "receipts", "trustnotch", "trustnotch-account", "json"],
   verify: ["entry", "json", "bitcoin"],
   id: [],
@@ -133,7 +137,10 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
       return await receipt(pos[0]!, Number(pos[1]), str("out"), io);
     case "check":
       if (pos.length === 0) usage("check takes the log, or all its files with the oldest first");
-      return await check(pos, { id: str("id"), receipts: str("receipts"), json, bitcoin }, witness, io);
+      return await check(pos, { id: str("id"), receipts: str("receipts"), json, bitcoin, offline: args.flags.get("offline") === true }, witness, io);
+    case "evidence":
+      if (pos.length !== 1) usage("evidence takes one log");
+      return await evidence(pos[0]!, str("out"), io);
     case "keepers": {
       if (pos.length === 0) usage("keepers takes the log, or all its files with the oldest first");
       const { witness: seen, text, ...facts } = await checkKeepers({ paths: pos, id: str("id"), receipts: str("receipts"), witness, proofs: str("trustnotch"), account: str("trustnotch-account") });
@@ -190,6 +197,7 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
       throw new WitnessLogError(paced ? EXIT.waiting : EXIT.unreachable, `NO RECEIPT: ${explain(pump.lastError, log.identity.witness.url)}. The log is untouched. It is safe to run this again${paced ? " in a few minutes; one receipt then covers everything" : ""}.`);
     }
     const last = log.receipts.reduce((a, b) => (countOf(b) >= countOf(a) ? b : a));
+    await new ProofKeeper(log.dir, log.identity.witness, () => log.receipts).step(Date.now(), 5_000).catch(() => {});
     io.out(
       (before === log.covered ? `ALREADY WITNESSED: all ${log.covered} entries, seen ${last["received_at"]}.\n` : `WITNESSED: ${log.covered} entries, seen ${last["received_at"]}.\n`) +
         idText(log, path) +
@@ -216,6 +224,7 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
     },
     onTrouble: (why, ms) => io.err(`waiting: ${why}. Trying again in ${Math.round(ms / 1000)} s. The next receipt covers everything written in between.\n`),
   });
+  const proofs = new ProofKeeper(log.dir, log.identity.witness, () => log.receipts);
   let stop = false;
   void io.stopped().then(() => (stop = true));
   try {
@@ -223,6 +232,7 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
     while (!stop && pump.fatal === undefined) {
       log.readNew();
       if (log.tree.size > log.covered) pump.kick();
+      proofs.tick();
       await new Promise((r) => setTimeout(r, POLL_MS));
     }
     if (pump.fatal !== undefined) throw pump.fatal;
@@ -233,6 +243,7 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
     pump.fail(e as Error);
     throw e;
   } finally {
+    proofs.close();
     log.close();
   }
 }
@@ -296,13 +307,39 @@ async function receipt(path: string, entry: number, out: string | undefined, io:
   return EXIT.ok;
 }
 
-async function check(paths: string[], o: { id: string | undefined; receipts: string | undefined; json: boolean; bitcoin: boolean }, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
-  const r = await checkFiles({ paths, id: o.id, receipts: o.receipts, witness: w });
-  const { text, anchor, id, witness, keptList, ...facts } = r;
-  const btc = o.bitcoin && r.exit === EXIT.ok ? await compareWithBitcoin(anchor?.kind === "proof" ? anchor.check : undefined, r.allSeen!) : undefined;
+// Everything needed to check the log if the witness is gone. Reads what is kept
+// beside the log and asks once for the Bitcoin proof of the newest receipt.
+async function evidence(path: string, out: string | undefined, io: WitnessCliIo): Promise<number> {
+  const dir = stateDirFor(path);
+  const { witness, kid, sessionId } = loadIdentity(dir);
+  const receipts = readReceipts(dir).filter((r) => receiptFault(r, { kid, sessionId }, witness) === null);
+  if (receipts.length === 0) throw new WitnessLogError(EXIT.waiting, `This log has no receipt yet. Run: chirindo witness ${path}`);
+  if (out !== undefined && existsSync(out)) throw new WitnessLogError(EXIT.usage, `${out} exists already.`);
+  const last = receipts.reduce((a, b) => (countOf(b) > countOf(a) ? b : a));
+  const a = await fetchAnchor(witness, last);
+  const kept = readRows(dir, PROOFS_FILE);
+  const { good } = usableProofs(kept, receipts, witness);
+  const proofs = kept.filter((p) => good.some((g) => g.receipt["signature"] === (p["receipt"] as WitnessReceipt | undefined)?.["signature"]));
+  const now = a.kind === "proof" && a.check.claims.length > 0;
+  if (a.kind === "proof" && now && !good.some((g) => g.receipt === last)) proofs.push(a.proof);
+  const through = now ? countOf(last) : good.length > 0 ? countOf(good.at(-1)!.receipt) : 0;
+  const text = [...receipts, ...proofs].map((v) => jsonText(v)).join("");
+  if (out === undefined) io.out(text);
+  else writeFileSync(out, text);
+  io.err(
+    `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? "none of them yet: make this file again tomorrow" : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
+      `Hand it over with the log and its ID. It checks without the witness: chirindo witness check ${path} --id ${kid}/${sessionId} --receipts ${out ?? "<file>"} --offline --bitcoin${flagsFor(witness)}\n`,
+  );
+  return EXIT.ok;
+}
+
+async function check(paths: string[], o: { id: string | undefined; receipts: string | undefined; json: boolean; bitcoin: boolean; offline: boolean }, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
+  const r = await checkFiles({ paths, id: o.id, receipts: o.receipts, offline: o.offline, witness: w });
+  const { text, anchor, anchorFor, id, witness, keptList, ...facts } = r;
+  const btc = o.bitcoin && r.exit === EXIT.ok ? await compareWithBitcoin(anchor?.kind === "proof" ? anchor.check : undefined, anchorFor?.receivedAt ?? r.allSeen!) : undefined;
   const exit = btc?.exit ?? r.exit;
   if (o.json) {
-    io.out(jsonText({ ...facts, exit, log_id: `${id.kid}/${id.sessionId}`, witness: witness.name, witness_key: witness.keyHex, text, ...(anchor?.kind === "proof" ? { bitcoin_blocks: anchor.check.claims } : {}), ...(btc === undefined ? {} : { bitcoin: btc.text }) }));
+    io.out(jsonText({ ...facts, exit, log_id: `${id.kid}/${id.sessionId}`, witness: witness.name, witness_key: witness.keyHex, text, ...(anchor?.kind === "proof" ? { bitcoin_blocks: anchor.check.claims, bitcoin_through: anchorFor?.entries } : {}), ...(btc === undefined ? {} : { bitcoin: btc.text }) }));
     return exit;
   }
   io.out(text + "\n");

@@ -1,7 +1,7 @@
 // `chirindo witness` and docs/spec/witness-log-1.md: a receipt for every entry of
 // any log. Runs against the reference witness on loopback; keys are made per run.
 
-import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, sign, type JsonWebKey, type KeyObject } from "node:crypto";
 import { appendFileSync, mkdirSync, utimesSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -19,6 +19,7 @@ import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { readOts } from "../src/witness-log/ots.js";
 import { checkActionReceipt, checkAnchor, type ActionReceipt } from "../src/witness-log/receipt.js";
 import { chooseWitness, stateDirFor, type WitnessChoice } from "../src/witness-log/state.js";
+import { ProofKeeper } from "../src/witness-log/proofs.js";
 import { LogTree, leafHash, nodeHash, rootFromPath, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
 
@@ -845,6 +846,146 @@ describe("a receipt tied to Bitcoin", () => {
     expect(readOts(file)).toMatchObject({ bitcoin: [{ height: 77 }], pending: ["https://cal.example"] });
     for (let n = 0; n < file.length; n++) expect(() => readOts(file.subarray(0, n))).toThrow();
     expect(() => readOts(Buffer.concat([file, Buffer.from([0])]))).toThrow(/extra bytes/);
+  });
+});
+
+describe("the whole log, when the witness is gone", () => {
+  const HOUR = 3_600_000;
+  // The reference witness with a Bitcoin part of its own: one batch per receipt.
+  const withBitcoin = async (blocks: () => boolean) => {
+    const k = createPrivateKey({ key: JSON.parse(readFileSync(join(root, "witness", "witness-key.private.jwk"), "utf8")) as JsonWebKey, format: "jwk" });
+    let asked = 0;
+    const w = await front((p, _s, _b) => {
+      if (!p.startsWith("/v1/witness/anchor?")) return undefined;
+      asked++;
+      const q = new URL(p, "http://x").searchParams;
+      const r = receiptsOf().find((x) => x["count"] === q.get("count") && x["last_entry_hash"] === q.get("last_entry_hash"))!;
+      if (!blocks()) return { status: 202, body: { status: "not_anchored_yet" } };
+      const b = signed({ type: "witness.anchor/1", witness: WIT, batch: "3", tree: "rfc6962-sha256", receipts: "1", root: tagged(leafHash(jcsBytes(r))), previous_batch_sha256: "", created_at: new Date(Date.parse(r["received_at"]!) + 60_000).toISOString(), public_key_id: r["public_key_id"]! }, k);
+      return { status: 200, body: { type: "witness.anchor-proof/1", receipt: r, leaf_index: 0, path: [], batch: b, ots: { status: "complete", proof_base64: otsFor(sha(jcsBytes(b)), 900_001).file.toString("base64") } } };
+    });
+    return { w, asked: () => asked };
+  };
+  const gone = () => ({ ...opts, url: "http://127.0.0.1:9" });
+  const keeper = (w: typeof opts) => new ProofKeeper(stateDirFor(log), chooseWitness(w, {})!, () => receiptsOf());
+
+  it("saves a Bitcoin proof beside the log once there is a block, and asks no more than it must", async () => {
+    let block = false;
+    const { w, asked } = await withBitcoin(() => block);
+    writeFileSync(log, lines(3));
+    await run([log]);
+    rmSync(join(stateDirFor(log), "proof-wanted.json"), { force: true });
+    const p = keeper(w);
+    const t0 = Date.now();
+    await p.step(t0);
+    await p.step(t0 + HOUR / 2);
+    expect(asked()).toBe(0);
+    await p.step(t0 + 2 * HOUR);
+    await p.step(t0 + 2 * HOUR + 1000);
+    expect(asked()).toBe(1);
+    // New receipts don't move the goal, or it would never be reached.
+    appendFileSync(log, lines(1, 4));
+    await run([log]);
+    block = true;
+    await keeper(w).step(t0 + 3 * HOUR); // another process goes on
+    expect(asked()).toBe(2);
+    const saved = readFileSync(join(stateDirFor(log), "proofs.ndjson"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { receipt: WitnessReceipt });
+    expect(saved.map((x) => x.receipt["count"])).toEqual(["3"]);
+    const q = keeper(w);
+    await q.step(t0 + 4 * HOUR);
+    await q.step(t0 + 6 * HOUR);
+    await q.step(t0 + 9 * HOUR);
+    await q.step(t0 + 20 * HOUR);
+    expect(asked()).toBe(3); // the fourth entry's, and then nothing is left to ask
+  });
+  it("both --follow and a log opened from code save it as they go", async () => {
+    const { w } = await withBitcoin(() => true);
+    for (const how of ["code", "follow"]) {
+      const saved = join(stateDirFor(log), "proofs.ndjson");
+      appendFileSync(log, lines(1));
+      await run([log], {}, { witness: w });
+      writeFileSync(join(stateDirFor(log), "proof-wanted.json"), JSON.stringify({ signature: receiptsOf().at(-1)!["signature"], ask_at: 0 }));
+      const l = how === "code" ? await openWitnessedLog(log, { witness: w }) : undefined;
+      let stop = () => {};
+      const f = how === "follow" ? run([log], { follow: true }, { witness: w, stopped: new Promise((r) => (stop = r)) }) : undefined;
+      await expect.poll(() => existsSync(saved), { timeout: 4000 }).toBe(true);
+      await l?.close();
+      stop();
+      await f;
+      rmSync(saved);
+    }
+  });
+  it("a closed keeper writes nothing, whatever the witness then answers", async () => {
+    const { w } = await withBitcoin(() => true);
+    writeFileSync(log, lines(1));
+    await run([log]);
+    const p = keeper(w);
+    await p.step(Date.now());
+    const going = p.step(Date.now() + 2 * HOUR);
+    p.close();
+    await going;
+    expect(existsSync(join(stateDirFor(log), "proofs.ndjson"))).toBe(false);
+  });
+  it("one file and the ID are enough: UNCHANGED, CHANGED and SHORTER without the witness", async () => {
+    const { w } = await withBitcoin(() => true);
+    writeFileSync(log, lines(3));
+    await run([log]);
+    const p = keeper(w);
+    await p.step(Date.now());
+    await p.step(Date.now() + 2 * HOUR);
+    appendFileSync(log, lines(2, 4));
+    await run([log]);
+    const id = await idOf();
+    const f = join(dir, "handover.ndjson");
+    const made = await run(["evidence", log], { out: f });
+    expect(made.err).toContain("2 receipt(s) for entries 1 to 5. Bitcoin proofs cover entries 1 to 3 so far");
+    expect((await run(["evidence", log], { out: f })).code).toBe(2);
+    rmSync(join(dir, ".witness"), { recursive: true });
+
+    const ok = await run(["check", log], { id, receipts: f, offline: true }, { witness: gone() });
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain("UNCHANGED: entries 1 to 5 are what the witness saw");
+    expect(ok.out).toContain("The witness was NOT asked");
+    expect(ok.out).toContain("For entries 1 to 3: Bitcoin: the receipt is in batch 3, whose proof ends in block 900001");
+    writeFileSync(join(dir, "edited"), lines(5).replace('"2.00"', '"9.00"'));
+    expect((await run(["check", join(dir, "edited")], { id, receipts: f, offline: true }, { witness: gone() })).code).toBe(10);
+    writeFileSync(join(dir, "cut"), lines(4));
+    expect((await run(["check", join(dir, "cut")], { id, receipts: f, offline: true }, { witness: gone() })).code).toBe(11);
+  });
+  it("never goes offline by itself, and says how to", async () => {
+    writeFileSync(log, lines(2));
+    await run([log]);
+    const id = await idOf();
+    const f = join(dir, "h");
+    await run(["evidence", log], { out: f });
+    const r = await run(["check", log], { id, receipts: f }, { witness: gone() });
+    expect(r.code).toBe(3);
+    expect(r.out).toContain("--offline --receipts");
+    expect((await run(["check", log], { id, offline: true }, { witness: gone() })).code).toBe(2);
+  });
+  it("made-up receipts, another log's and a proof for something else don't help", async () => {
+    const { w } = await withBitcoin(() => true);
+    writeFileSync(log, lines(2));
+    await run([log]);
+    const id = await idOf();
+    const f = join(dir, "h");
+    const check = async (rows: object[]) => {
+      writeFileSync(f, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      return run(["check", log], { id, receipts: f, offline: true }, { witness: gone() });
+    };
+    const [r] = receiptsOf();
+    expect((await check([{ ...r, received_at: "2020-01-01T00:00:00.000Z" }])).code).toBe(4);
+    expect((await check([signed({ ...Object.fromEntries(Object.entries(r!).filter(([n]) => n !== "signature")) } as Record<string, string>, witnessKey())])).code).toBe(4);
+    const p = keeper(w);
+    await p.step(Date.now());
+    await p.step(Date.now() + 2 * HOUR);
+    const [proof] = readFileSync(join(stateDirFor(log), "proofs.ndjson"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { receipt: WitnessReceipt; batch: Record<string, string> });
+    const bad = await check([r!, { ...proof!, batch: { ...proof!.batch, created_at: "2020-01-01T00:00:00.000Z" } }]);
+    expect(bad.code).toBe(0); // the receipt stands on its own signature
+    expect(bad.out).toContain("a kept proof can't be used (the signature on its batch statement does not verify)");
+    expect(bad.out).not.toContain("block 900001");
+    expect((await check([proof!])).out).toContain("block 900001"); // a proof brings its receipt along
+    expect((await check([{ type: "witness.anchor-proof/1" }])).code).toBe(4);
   });
 });
 
