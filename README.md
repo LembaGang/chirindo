@@ -443,7 +443,7 @@ chirindo witness keepers trustnotch.log --trustnotch-account <your account id>
 
 `keepers` checks both sides and says which entries both vouch for, which only one does, and whether
 TrustNotch vouches for an entry that isn't in the log. TrustNotch's receipt is for one entry by itself;
-the witness's is for the whole log, so it also shows that no entry is missing. The entry is matched by
+the witness's is for the whole log, so it also shows an entry taken out of the log after its receipt. The entry is matched by
 the hash TrustNotch was given: SHA-256 of the whole line, or of its whole `payload` or `action`; one
 receipt counts for one entry. This is our own
 reading of their published format 1, tested with a key of our own because no whole real proof is
@@ -570,8 +570,9 @@ Oracle's) is in [`examples/e015-4-kit/`](examples/e015-4-kit/).
 
 ### Witness accounts (v0.5, optional)
 
-Without an account, checkpoints go to a pool shared by everyone. An Evidence
-plan key gives the operator its own daily quota:
+Without an account, each log has a free daily allowance of its own (from the witness
+release that serves spec 0.7; before it, one pool shared by everyone). An Evidence
+plan key gives the operator a larger quota for all its logs together:
 
 ```
 # from a file (preferred; whitespace around the key is trimmed)
@@ -606,15 +607,15 @@ Limits, as the spec states them (all best effort):
 
 | | anonymous (no key) | Evidence plan key |
 |---|---|---|
-| new checkpoints per UTC day | 2,000 shared by all anonymous callers (a launch limit), then 503 `witness_unavailable` | `evidence_starter` 1,000, `evidence` 3,000, then 429 `quota_exceeded` with `Retry-After` to 00:00 UTC |
+| new checkpoints per UTC day | 600 for each log key, then 429 `quota_exceeded`; and 5,000 over all anonymous callers together, then 503 `witness_unavailable` (before spec 0.7: 2,000 shared by all) | `evidence_starter` 1,000, `evidence` 3,000, then 429 `quota_exceeded` with `Retry-After` to 00:00 UTC |
 | requests per minute | about 60 per client address, POST and GET counted separately | about 600 per client address and about 600 per account |
 
 Only a POST that stores a new checkpoint counts; repeating an already-stored
 checkpoint is free. Account checkpoints do not count against the anonymous
 cap, and that cap being reached does not block an account, so an account key
 closes the "anyone can use up the daily cap" gap below for that operator (not
-the rate limit per address). Receipts are identical for both pools; nothing in
-a receipt says which pool stored it. Prices are not in this README: the
+the rate limit per address). Receipts are identical either way; nothing in
+a receipt says which allowance it used. Prices are not in this README: the
 witness returns them in its `upgrade` object and at
 https://headlessoracle.com/v5/pricing.
 

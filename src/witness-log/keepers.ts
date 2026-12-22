@@ -296,7 +296,7 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   if (good.size > 0) lines.push(`TrustNotch account: ${account}. Its receipts verify under TrustNotch's published key.`);
   const blocks = [...good.values()].map(trustNotchBlock).filter((b) => b !== null);
   if (blocks.length > 0) lines.push(`${blocks.length} of ${good.size} TrustNotch proofs claim a Bitcoin block (first: ${blocks[0]!.height}, merkle root ${blocks[0]!.merkleRoot}). Compare it with any block explorer.`);
-  lines.push("", `${wName}: ${w.text}`, "", "What each one shows: TrustNotch's receipt is for one entry by itself. The witness's is for the whole log so far, so it also shows each entry's place and that none is missing.");
+  lines.push("", `${wName}: ${w.text}`, "", "What each one shows: TrustNotch's receipt is for one entry by itself. The witness's is for the whole log so far, so it also shows each entry's place, and an entry taken out after its receipt.");
   const exit = w.exit === EXIT.changed || w.exit === EXIT.shorter ? w.exit : all && strays.length === 0 && bad.length === 0 ? EXIT.ok : EXIT.waiting;
   return { exit, text: lines.join("\n"), ...groups, strays, witness: w };
 }
