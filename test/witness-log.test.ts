@@ -17,7 +17,7 @@ import { EntrySplitter, LogWriter, openWitnessedLog, Pump, type Recorded } from 
 import { NoReceiptError } from "../src/witness-log/index.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { readOts } from "../src/witness-log/ots.js";
-import { checkActionReceipt, checkAnchor, type ActionReceipt } from "../src/witness-log/receipt.js";
+import { checkActionReceipt, checkAnchor, fetchAnchor, type ActionReceipt } from "../src/witness-log/receipt.js";
 import { chooseWitness, stateDirFor, type WitnessChoice } from "../src/witness-log/state.js";
 import { ProofKeeper } from "../src/witness-log/proofs.js";
 import { LogTree, leafHash, nodeHash, rootFromPath, tagged } from "../src/witness-log/tree.js";
@@ -714,12 +714,12 @@ describe("following a log", () => {
 });
 
 // A witness that lies, in front of the real one.
-async function front(change: (path: string, status: number, body: any) => { status: number; body: unknown } | undefined): Promise<typeof opts> {
+async function front(change: (path: string, status: number, body: any) => { status: number; body: unknown } | undefined, behind: { url: string } = rw): Promise<typeof opts> {
   const s = createServer((q, a) => {
     const chunks: Buffer[] = [];
     q.on("data", (c) => chunks.push(c));
     q.on("end", async () => {
-      const r = await fetch(rw.url + q.url, { method: q.method!, headers: { "content-type": "application/json" }, ...(q.method === "POST" ? { body: Buffer.concat(chunks) } : {}) });
+      const r = await fetch(behind.url + q.url, { method: q.method!, headers: { "content-type": "application/json" }, ...(q.method === "POST" ? { body: Buffer.concat(chunks) } : {}) });
       const body: unknown = await r.json();
       const c = change(q.url!, r.status, body) ?? { status: r.status, body };
       a.writeHead(c.status, { "content-type": "application/json" });
@@ -951,6 +951,108 @@ describe("the whole log, when the witness is gone", () => {
     expect((await run(["check", join(dir, "edited")], { id, receipts: f, offline: true }, { witness: gone() })).code).toBe(10);
     writeFileSync(join(dir, "cut"), lines(4));
     expect((await run(["check", join(dir, "cut")], { id, receipts: f, offline: true }, { witness: gone() })).code).toBe(11);
+  });
+  // What a security review of this part found on 22 December 2026, replayed.
+  it("--bitcoin is only a yes for all entries when the proof covers all entries", async () => {
+    const { w } = await withBitcoin(() => true);
+    writeFileSync(log, lines(1));
+    await run([log]);
+    const p = keeper(w);
+    await p.step(Date.now());
+    await p.step(Date.now() + 2 * HOUR);
+    appendFileSync(log, lines(4, 2));
+    await run([log]);
+    const later = await withBitcoin(() => false);
+    const real = globalThis.fetch;
+    // The two explorers, standing in: they show the block the proof ends in.
+    const saved = JSON.parse(readFileSync(join(stateDirFor(log), "proofs.ndjson"), "utf8")) as { ots: { proof_base64: string } };
+    const root = readOts(Buffer.from(saved.ots.proof_base64, "base64")).bitcoin[0]!.merkleRoot;
+    globalThis.fetch = (async (u: string, i?: RequestInit) =>
+      /blockstream|mempool/.test(String(u))
+        ? new Response(String(u).includes("/block-height/") ? "ab".repeat(32) : JSON.stringify({ id: "ab".repeat(32), height: 900_001, merkle_root: root, timestamp: Math.floor(Date.now() / 1000) + 3600 }))
+        : real(u, i)) as typeof fetch;
+    try {
+      const r = await run(["check", log], { bitcoin: true }, { witness: later.w });
+      expect(r.out).toContain("For entries 1 to 5: Bitcoin: not yet");
+      expect(r.out).toContain("That is for entries 1 to 1 ONLY: entries 2 to 5 rest on the witness's signature.");
+      expect(r.code).toBe(5);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+  it("a damaged proofs file costs that proof, never the check", async () => {
+    writeFileSync(log, lines(2));
+    await run([log]);
+    writeFileSync(join(stateDirFor(log), "proofs.ndjson"), '{"type":"witness.anch\n\n[1]\n{"receipt":{"count":"999999"}}\n');
+    expect((await run(["check", log])).code).toBe(0);
+    expect((await run(["evidence", log], { out: join(dir, "h") })).code).toBe(0);
+    const { w, asked } = await withBitcoin(() => true);
+    await keeper(w).step(Date.now());
+    await keeper(w).step(Date.now() + 2 * HOUR);
+    expect(asked()).toBe(1); // the row with a made-up count didn't end the asking
+  });
+  it("gives a receipt up after two days when a newer one exists, and asks once per half hour at most", async () => {
+    let block = false;
+    const { w, asked } = await withBitcoin(() => block);
+    writeFileSync(log, lines(1));
+    await run([log]);
+    await keeper(w).step(Date.now());
+    appendFileSync(log, lines(1, 2));
+    await run([log]);
+    for (let i = 0; i < 8; i++) await keeper(w).step(Date.now() + 2 * HOUR + i); // eight short-lived processes
+    expect(asked()).toBe(1);
+    await keeper(w).step(Date.now() + 49 * HOUR);
+    block = true;
+    await keeper(w).step(Date.now() + 51 * HOUR);
+    expect((JSON.parse(readFileSync(join(stateDirFor(log), "proofs.ndjson"), "utf8")) as { receipt: WitnessReceipt }).receipt["count"]).toBe("2");
+  });
+  it("an evidence file that was cut short is refused", async () => {
+    writeFileSync(log, lines(2));
+    await run([log]);
+    appendFileSync(log, lines(1, 3));
+    await run([log]);
+    const id = await idOf();
+    const f = join(dir, "h");
+    await run(["evidence", log], { out: f });
+    writeFileSync(f, readFileSync(f).subarray(0, -40));
+    expect((await run(["check", log], { id, receipts: f, offline: true }, { witness: gone() })).code).toBe(4);
+  });
+  it("an oversized answer is not kept, and neither is anything that wasn't checked", async () => {
+    const { w } = await withBitcoin(() => true);
+    writeFileSync(log, lines(1));
+    await run([log]);
+    const extra = { junk: "" };
+    const chatty = await front((p, s, b) => (p.startsWith("/v1/witness/anchor?") ? { status: s, body: { ...b, ...extra } } : undefined), w);
+    const [r] = receiptsOf();
+    const c = chooseWitness(chatty, {})!;
+    extra.junk = "x".repeat(1000);
+    const small = await fetchAnchor(c, r!);
+    expect(small.kind === "proof" && Object.keys(small.proof)).toEqual(["type", "receipt", "leaf_index", "path", "batch", "ots"]);
+    extra.junk = "x".repeat(300_000);
+    expect(await fetchAnchor(c, r!)).toMatchObject({ kind: "none", why: "the witness's answer was too long" });
+  });
+  it("offline, it says what it can't know, on every verdict", async () => {
+    writeFileSync(log, lines(2));
+    await run([log]);
+    const id = await idOf();
+    const f = join(dir, "h");
+    await run(["evidence", log], { out: f });
+    appendFileSync(log, lines(1, 3));
+    const r = await run(["check", log], { id, receipts: f, offline: true }, { witness: gone() });
+    expect(r.out).toContain("1 later entry has no receipt among those given: NOT CHECKED");
+    writeFileSync(join(dir, "cut"), lines(1));
+    const cut = await run(["check", join(dir, "cut")], { id, receipts: f, offline: true }, { witness: gone() });
+    expect(cut.code).toBe(11);
+    expect(cut.out).toContain("The witness was NOT asked");
+    expect(JSON.parse((await run(["check", join(dir, "cut")], { id, receipts: f, offline: true, json: true }, { witness: gone() })).out)).toMatchObject({ offline: true, verdict: "SHORTER" });
+  });
+  it("a rotated log's evidence says that the older files belong to it", async () => {
+    writeFileSync(log, lines(2));
+    await run([log]);
+    renameSync(log, log + ".1");
+    writeFileSync(log, lines(1, 3));
+    await run([log]);
+    expect((await run(["evidence", log], { out: join(dir, "h") })).err).toContain("check <older files> ");
   });
   it("never goes offline by itself, and says how to", async () => {
     writeFileSync(log, lines(2));

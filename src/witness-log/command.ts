@@ -6,13 +6,13 @@ import { basename } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { findDuplicateMember, strictJsonParse } from "../vendor/recorder/index.js";
 import { checkFiles, unusable } from "./check.js";
-import { PROOFS_FILE, ProofKeeper, usableProofs } from "./proofs.js";
+import { ProofKeeper, readKeptProofs, usableProofs } from "./proofs.js";
 import { checkKeepers } from "./keepers.js";
 import { EntrySplitter, LogWriter, POLL_MS, Pump, entryLine, explain, openWitnessedLog, receiptFromDisk } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
 import type { WitnessReceipt } from "../witness.js";
 import { checkActionReceipt, countOf, fetchAnchor, readBlocks, receiptFault, type AnchorCheck } from "./receipt.js";
-import { EXIT, HO_WITNESS, WitnessLogError, chooseWitness, findIdentity, hasState, loadIdentity, readReceipts, readRows, stateDirFor, type WitnessChoice, type WitnessOptions } from "./state.js";
+import { EXIT, HO_WITNESS, WitnessLogError, chooseWitness, findIdentity, hasState, loadIdentity, readReceipts, readSegment, stateDirFor, type WitnessChoice, type WitnessOptions } from "./state.js";
 import { leafHash, tagged } from "./tree.js";
 
 export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin", "offline"] as const;
@@ -197,13 +197,13 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
       throw new WitnessLogError(paced ? EXIT.waiting : EXIT.unreachable, `NO RECEIPT: ${explain(pump.lastError, log.identity.witness.url)}. The log is untouched. It is safe to run this again${paced ? " in a few minutes; one receipt then covers everything" : ""}.`);
     }
     const last = log.receipts.reduce((a, b) => (countOf(b) >= countOf(a) ? b : a));
-    await new ProofKeeper(log.dir, log.identity.witness, () => log.receipts).step(Date.now(), 5_000).catch(() => {});
     io.out(
       (before === log.covered ? `ALREADY WITNESSED: all ${log.covered} entries, seen ${last["received_at"]}.\n` : `WITNESSED: ${log.covered} entries, seen ${last["received_at"]}.\n`) +
         idText(log, path) +
         (log.unfinished ? "The last line has no newline yet, so it isn't covered.\n" : "") +
         `Entries added after this need a new receipt: run this again, or leave it running with --follow.\n`,
     );
+    await new ProofKeeper(log.dir, log.identity.witness, () => log.receipts, () => log.holdsLock()).step(Date.now(), 5_000).catch(() => {});
     return EXIT.ok;
   } finally {
     log.close();
@@ -224,7 +224,7 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
     },
     onTrouble: (why, ms) => io.err(`waiting: ${why}. Trying again in ${Math.round(ms / 1000)} s. The next receipt covers everything written in between.\n`),
   });
-  const proofs = new ProofKeeper(log.dir, log.identity.witness, () => log.receipts);
+  const proofs = new ProofKeeper(log.dir, log.identity.witness, () => log.receipts, () => log.holdsLock());
   let stop = false;
   void io.stopped().then(() => (stop = true));
   try {
@@ -317,18 +317,19 @@ async function evidence(path: string, out: string | undefined, io: WitnessCliIo)
   if (out !== undefined && existsSync(out)) throw new WitnessLogError(EXIT.usage, `${out} exists already.`);
   const last = receipts.reduce((a, b) => (countOf(b) > countOf(a) ? b : a));
   const a = await fetchAnchor(witness, last);
-  const kept = readRows(dir, PROOFS_FILE);
+  const kept = readKeptProofs(dir);
   const { good } = usableProofs(kept, receipts, witness);
-  const proofs = kept.filter((p) => good.some((g) => g.receipt["signature"] === (p["receipt"] as WitnessReceipt | undefined)?.["signature"]));
   const now = a.kind === "proof" && a.check.claims.length > 0;
-  if (a.kind === "proof" && now && !good.some((g) => g.receipt === last)) proofs.push(a.proof);
+  const signatureOf = (p: Record<string, unknown>): unknown => (p["receipt"] as WitnessReceipt | undefined)?.["signature"];
+  const proofs = kept.filter((p) => good.some((g) => g.receipt["signature"] === signatureOf(p)) && !(now && signatureOf(p) === last["signature"]));
+  if (a.kind === "proof" && now) proofs.push(a.proof);
   const through = now ? countOf(last) : good.length > 0 ? countOf(good.at(-1)!.receipt) : 0;
   const text = [...receipts, ...proofs].map((v) => jsonText(v)).join("");
   if (out === undefined) io.out(text);
   else writeFileSync(out, text);
   io.err(
     `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? "none of them yet: make this file again tomorrow" : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
-      `Hand it over with the log and its ID. It checks without the witness: chirindo witness check ${path} --id ${kid}/${sessionId} --receipts ${out ?? "<file>"} --offline --bitcoin${flagsFor(witness)}\n`,
+      `Hand it over with the log and its ID${readSegment(dir).start > 0 ? ", and with the log's older files: name them all, oldest first, before the log" : ""}. It checks without the witness: chirindo witness check ${readSegment(dir).start > 0 ? "<older files> " : ""}${path} --id ${kid}/${sessionId} --receipts ${out ?? "<file>"} --offline --bitcoin${flagsFor(witness)}\n`,
   );
   return EXIT.ok;
 }
@@ -337,6 +338,10 @@ async function check(paths: string[], o: { id: string | undefined; receipts: str
   const r = await checkFiles({ paths, id: o.id, receipts: o.receipts, offline: o.offline, witness: w });
   const { text, anchor, anchorFor, id, witness, keptList, ...facts } = r;
   const btc = o.bitcoin && r.exit === EXIT.ok ? await compareWithBitcoin(anchor?.kind === "proof" ? anchor.check : undefined, anchorFor?.receivedAt ?? r.allSeen!) : undefined;
+  if (btc?.exit === EXIT.ok && anchorFor !== undefined && anchorFor.entries < r.coveredThrough) {
+    btc.exit = EXIT.waiting;
+    btc.text += ` That is for entries 1 to ${anchorFor.entries} ONLY: entries ${anchorFor.entries + 1} to ${r.coveredThrough} rest on the witness's signature.`;
+  }
   const exit = btc?.exit ?? r.exit;
   if (o.json) {
     io.out(jsonText({ ...facts, exit, log_id: `${id.kid}/${id.sessionId}`, witness: witness.name, witness_key: witness.keyHex, text, ...(anchor?.kind === "proof" ? { bitcoin_blocks: anchor.check.claims, bitcoin_through: anchorFor?.entries } : {}), ...(btc === undefined ? {} : { bitcoin: btc.text }) }));

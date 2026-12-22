@@ -403,7 +403,8 @@ chirindo witness check agent.log --id <log ID> --receipts agent.evidence --offli
 
 `--offline` never happens by itself, because it is weaker in one way: it goes by the receipts in the
 file, so a receipt that the owner left out would not show. While the witness can be reached, check with it.
-Entries from the last hours have a receipt but no Bitcoin proof yet.
+Entries from the last hours have a receipt but no Bitcoin proof yet; `--bitcoin` then says up to which entry
+it confirms, and exits 5.
 
 **How many receipts.** The witness is free from a pool shared by everyone (its size is under
 [Witness accounts](#witness-accounts-v05-optional)). So one log asks for at most 40 receipts in a

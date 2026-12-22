@@ -554,6 +554,10 @@ export class LogWriter {
     throw new Error("the entry was written but not found in the log afterwards");
   }
 
+  holdsLock(): boolean {
+    return this.lock.mine();
+  }
+
   // One receipt for everything recorded so far.
   async cover(timeoutMs = WITNESS_POST_TIMEOUT_MS, stop?: AbortSignal): Promise<CoverResult> {
     if (!this.lock.mine()) throw new TakenOver();
@@ -896,7 +900,7 @@ export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promi
       const lock = tryLock(dir);
       if (lock === null) return false;
       const log = await LogWriter.open({ path, make: true, witness: o.witness, secret: o.secret, onNotice: notice, lock });
-      host = { log, pump: new Pump(log, { burst: o.burst, refillSeconds: o.refillSeconds }), proofs: new ProofKeeper(dir, log.identity.witness, () => log.receipts) };
+      host = { log, pump: new Pump(log, { burst: o.burst, refillSeconds: o.refillSeconds }), proofs: new ProofKeeper(dir, log.identity.witness, () => log.receipts, () => log.holdsLock()) };
       host.pump.kick(); // entries a stopped process left without a receipt
       return true;
     })().finally(() => (becoming = null)));

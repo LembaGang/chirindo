@@ -156,6 +156,18 @@ export function checkActionReceipt(v: unknown, w: WitnessChoice, entryBytes?: Bu
   return out;
 }
 
+const MAX_PROOF_BYTES = 262_144;
+
+async function readUpTo(res: Response, max: number): Promise<string> {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for await (const c of (res.body ?? []) as AsyncIterable<Uint8Array>) {
+    if ((size += c.length) > max) throw new Error("the witness's answer was too long");
+    parts.push(c);
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
 export type AnchorAnswer = { kind: "proof"; proof: Record<string, unknown>; check: AnchorCheck } | { kind: "not_yet" } | { kind: "none"; why: string };
 
 // Asks the witness for a receipt's Bitcoin proof. Never throws: a witness without
@@ -170,11 +182,15 @@ export async function fetchAnchor(w: WitnessChoice, r: WitnessReceipt, timeoutMs
   else stop?.addEventListener("abort", onStop, { once: true });
   try {
     const res = await fetch(`${w.url}/v1/witness/anchor?${q.toString()}`, { redirect: "error", headers: { connection: "close" }, signal: ends.signal });
-    const text = await res.text();
+    const text = await readUpTo(res, MAX_PROOF_BYTES);
     if (res.status === 202) return { kind: "not_yet" };
     if (res.status !== 200) return { kind: "none", why: res.status === 404 ? "this witness has no Bitcoin proof for it" : `the witness answered ${res.status}` };
-    const proof = JSON.parse(text) as Record<string, unknown>;
-    return { kind: "proof", proof, check: checkAnchor(proof, r, w) };
+    const p = JSON.parse(text) as Record<string, unknown>;
+    const check = checkAnchor(p, r, w);
+    const ots = p["ots"] as Record<string, unknown>;
+    // Only the members that were checked are kept.
+    const proof = { type: p["type"], receipt: p["receipt"], leaf_index: p["leaf_index"], path: p["path"], batch: p["batch"], ots: { status: check.status, proof_base64: ots["proof_base64"] ?? null } };
+    return { kind: "proof", proof, check };
   } catch (e) {
     return { kind: "none", why: (e as Error).name === "TimeoutError" ? "the witness took too long" : e instanceof SyntaxError ? "the witness's answer was not JSON" : (e as Error).message };
   } finally {

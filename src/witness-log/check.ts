@@ -4,7 +4,7 @@
 import { collectReceiptsFromWitness, type Collected, type WitnessReceipt } from "../witness.js";
 import { countOf, fetchAnchor, receiptFault, type AnchorAnswer } from "./receipt.js";
 import { leavesOf } from "./log.js";
-import { PROOFS_FILE, usableProofs } from "./proofs.js";
+import { readKeptProofs, usableProofs } from "./proofs.js";
 import {
   EXIT,
   HO_WITNESS,
@@ -15,7 +15,6 @@ import {
   parseEvidence,
   readLeaves,
   readReceipts,
-  readRows,
   readSegment,
   stateDirFor,
   type LogId,
@@ -67,7 +66,7 @@ export interface CheckResult {
 export async function checkLog(o: CheckInput): Promise<CheckResult> {
   const tree = new LogTree();
   for (const l of o.leaves) tree.add(l);
-  const base = { entries: tree.size, coveredThrough: 0, notCovered: tree.size, receipts: 0 };
+  const base = { entries: tree.size, coveredThrough: 0, notCovered: tree.size, receipts: 0, ...(o.offline === true ? { offline: true as const } : {}) };
   const not = (exit: number, why: string): CheckResult => ({ ...base, exit, verdict: "NOT CHECKED", text: `NOT CHECKED: ${why}` });
 
   const got: Collected = o.offline === true ? { ok: true, receipts: [] } : await collectReceiptsFromWitness(o.witness.url, o.id.kid, o.id.sessionId);
@@ -143,11 +142,10 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
       : `UNCHANGED: ${from + 1 === last ? `entry ${last} is` : `entries ${from + 1} to ${last} are`} what the witness saw. ${last === 1 ? "It was" : "All of them were"} on record by ${whole}${start < last ? `; the first receipt, for ${start === 1 ? "entry 1" : `entries 1 to ${start}`}, is from ${facts.firstSeen}` : ""}. ${all.length} receipt(s).`,
   ];
   if (from > 0 && from < last) lines.push(`${from === 1 ? "Entry 1 is" : `Entries 1 to ${from} are`} in older files that were not given: NOT CHECKED. Give those files first to check them too.`);
-  if (later > 0) lines.push(`${later} later ${later === 1 ? "entry has" : "entries have"} no receipt: nobody outside vouches for ${later === 1 ? "it" : "them"}.`);
+  if (later > 0) lines.push(o.offline === true ? `${later} later ${later === 1 ? "entry has" : "entries have"} no receipt among those given: NOT CHECKED. The witness may hold one that shows a change.` : `${later} later ${later === 1 ? "entry has" : "entries have"} no receipt: nobody outside vouches for ${later === 1 ? "it" : "them"}.`);
   const ok = from < last;
   const result: CheckResult = { ...base, ...facts, exit: ok ? EXIT.ok : EXIT.waiting, verdict: ok ? "UNCHANGED" : "NOT CHECKED", text: "", coveredThrough: last, notCovered: later, allSeen: whole };
   if (o.offline === true) {
-    result.offline = true;
     lines.push("The witness was NOT asked. This goes by the receipts given: each is signed by the witness, and one that was left out would not show. When the witness can be reached, check without --offline.");
   }
   if (o.noAnchor !== true) {
@@ -157,6 +155,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
       const { good, wrong } = usableProofs(o.proofs, all, o.witness);
       const best = good.at(-1);
       if (best !== undefined) {
+        if (o.offline !== true && countOf(best.receipt) < last) lines.push(`For entries 1 to ${last}: ${anchorLine(result.anchor)}`);
         result.anchor = { kind: "proof", proof: {}, check: best.check };
         result.anchorFor = { entries: countOf(best.receipt), receivedAt: best.receipt["received_at"]! };
       }
@@ -209,7 +208,7 @@ export async function checkFiles(q: CheckRequest): Promise<CheckResult & { id: L
     witness = choice ?? own.witness;
     if (kept === undefined) {
       kept = readReceipts(dir);
-      proofs = readRows(dir, PROOFS_FILE);
+      proofs = readKeptProofs(dir);
     }
     knownLeaves = readLeaves(dir);
     const { start } = readSegment(dir);
@@ -219,6 +218,7 @@ export async function checkFiles(q: CheckRequest): Promise<CheckResult & { id: L
     }
   }
   const r = await checkLog({ id, witness, leaves, unfinished, notInFiles, ...(kept === undefined ? {} : { kept }), ...(proofs === undefined ? {} : { proofs }), ...(q.offline === true ? { offline: true } : {}), ...(knownLeaves === undefined ? {} : { knownLeaves }) });
+  if (q.offline === true && !r.text.includes("NOT asked")) r.text += "\nThe witness was NOT asked.";
   if (witness.keyHex !== HO_WITNESS.keyHex || witness.url !== HO_WITNESS.url) {
     r.text += `\nWitness: ${witness.name} at ${witness.url}, key ${witness.keyHex}${choice === undefined ? ". This is what the log's own folder names. Rely on it only if you know that address and key from elsewhere" : ""}.`;
   }

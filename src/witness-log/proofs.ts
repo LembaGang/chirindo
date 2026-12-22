@@ -2,9 +2,11 @@
 // be checked when the witness is gone (docs/spec/witness-log-1.md section 4). One
 // proof covers every entry up to its receipt's count, so a few a day are enough.
 
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { WitnessReceipt } from "../witness.js";
 import { checkAnchor, countOf, fetchAnchor, type AnchorCheck } from "./receipt.js";
-import { appendRow, readProofState, readRows, writeProofState, type WitnessChoice } from "./state.js";
+import { appendRow, readProofState, writeProofState, type WitnessChoice } from "./state.js";
 
 // A block takes hours. The first question comes after FIRST_MS, then one each
 // AGAIN_MS while the witness says "not yet", or NONE_MS when it knows of no proofs.
@@ -12,8 +14,30 @@ const FIRST_MS = 3_600_000;
 const AGAIN_MS = 1_800_000;
 const NONE_MS = 6 * 3_600_000;
 const LOOK_MS = 30_000;
+// A receipt without a block after this long is given up for the newest one.
+const GIVE_UP_MS = 48 * 3_600_000;
 
 export const PROOFS_FILE = "proofs.ndjson";
+
+// A damaged line costs that one proof and nothing else: proofs are extra.
+export function readKeptProofs(dir: string): Record<string, unknown>[] {
+  const path = join(dir, PROOFS_FILE);
+  const out: Record<string, unknown>[] = [];
+  try {
+    if (!existsSync(path)) return out;
+    for (const l of readFileSync(path, "utf8").split("\n")) {
+      try {
+        const v: unknown = JSON.parse(l);
+        if (typeof v === "object" && v !== null && !Array.isArray(v)) out.push(v as Record<string, unknown>);
+      } catch {
+        /* cut short, or empty */
+      }
+    }
+  } catch {
+    /* can't be read */
+  }
+  return out;
+}
 
 export interface SavedProof {
   receipt: WitnessReceipt;
@@ -52,13 +76,11 @@ export class ProofKeeper {
     private readonly dir: string,
     private readonly witness: WitnessChoice,
     private readonly receipts: () => readonly WitnessReceipt[],
+    // Whether this process still holds the log.
+    private readonly mine: () => boolean = () => true,
   ) {
     this.done = 0;
-    try {
-      for (const p of readRows(dir, PROOFS_FILE)) this.done = Math.max(this.done, countOf((p["receipt"] ?? {}) as WitnessReceipt));
-    } catch {
-      /* a damaged file is reported by whoever checks with it */
-    }
+    for (const g of usableProofs(readKeptProofs(dir), receipts(), witness).good) this.done = Math.max(this.done, countOf(g.receipt));
   }
 
   tick(now = Date.now()): void {
@@ -79,9 +101,16 @@ export class ProofKeeper {
       if (newest !== undefined) writeProofState(this.dir, { signature: newest["signature"]!, askAt: now + FIRST_MS });
       return;
     }
-    if (now < due.askAt) return;
+    if (now < due.askAt && due.askAt - now <= NONE_MS) return;
+    const newest = all.reduce((a, r) => (r["fork"] === "false" && countOf(r) > countOf(a) ? r : a), wanted);
+    if (newest !== wanted && now - Date.parse(wanted["received_at"]!) > GIVE_UP_MS) {
+      writeProofState(this.dir, { signature: newest["signature"]!, askAt: now + FIRST_MS });
+      return;
+    }
+    // Before the question, so that a full disk or a process that ends soon can't repeat it.
+    writeProofState(this.dir, { signature: due.signature, askAt: now + AGAIN_MS });
     const a = await fetchAnchor(this.witness, wanted, timeoutMs, this.stop.signal);
-    if (this.stop.signal.aborted) return; // the log may belong to another process by now
+    if (this.stop.signal.aborted || !this.mine()) return; // the log may belong to another process by now
     if (a.kind === "proof" && a.check.claims.length > 0) {
       appendRow(this.dir, PROOFS_FILE, a.proof);
       this.done = countOf(wanted);

@@ -126,7 +126,7 @@ async function call(name: string, args: Record<string, unknown>, log: WitnessedL
     return { text: JSON.stringify(r), data: { receipt: r } };
   }
   const r = await checkFiles({ paths: [path], witness });
-  const { anchor: _a, id: _i, witness: _w, ...data } = r;
+  const { anchor: _a, anchorFor: _f, id: _i, witness: _w, ...data } = r;
   return { text: r.text, data, bad: r.exit !== 0 };
 }
 

@@ -231,8 +231,13 @@ function writeIdentity(dir: string, privateKey: KeyObject, sessionId: string, w:
 // name is new each time and the file must not exist, so a planted link isn't followed.
 function replaceFile(dir: string, name: string, text: string | Buffer): void {
   const tmp = file(dir, `${name}.${randomUUID()}`);
-  writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
-  renameSync(tmp, file(dir, name));
+  try {
+    writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+    renameSync(tmp, file(dir, name));
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 export function readLeaves(dir: string): Buffer[] {
@@ -277,7 +282,7 @@ export function parseEvidence(path: string): { receipts: WitnessReceipt[]; proof
   const receipts: WitnessReceipt[] = [];
   const proofs: Record<string, unknown>[] = [];
   const have = new Set<unknown>();
-  for (const v of parseRows(path)) {
+  for (const v of parseRows(path, true)) {
     const proof = v["type"] === "witness.anchor-proof/1";
     if (proof) proofs.push(v);
     const r = proof ? v["receipt"] : v;
@@ -290,7 +295,7 @@ export function parseEvidence(path: string): { receipts: WitnessReceipt[]; proof
   return { receipts, proofs };
 }
 
-function parseRows(path: string): Record<string, unknown>[] {
+function parseRows(path: string, whole = false): Record<string, unknown>[] {
   if (!existsSync(path)) return [];
   const lines = readFileSync(path, "utf8").split("\n");
   const out: Record<string, unknown>[] = [];
@@ -302,7 +307,7 @@ function parseRows(path: string): Record<string, unknown>[] {
     } catch {
       // The last line of a file a process was stopped while writing: the witness
       // still holds that receipt.
-      if (i === lines.length - 1) return;
+      if (i === lines.length - 1 && !whole) return;
       throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is damaged. Remove that line or restore the file; the witness still holds its own copy.`);
     }
     if (typeof v !== "object" || v === null || Array.isArray(v)) throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is not a receipt.`);
