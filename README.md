@@ -332,9 +332,9 @@ unreadable or malformed policy file still denies all calls.
 ## A receipt for every action
 
 For any program that keeps a log of what it did: an agent that sends refunds, changes records or
-buys things. Each entry gets a receipt signed by an outside witness, normally within seconds. The
-witness never gets the log. No account, no key to set up. In version 0.7.0 on npm this command
-does not exist yet; it comes with the next release.
+buys things. Each entry gets a receipt signed by an outside witness: within seconds, or within about
+three minutes when the log is busy. The witness never gets the log. No account, no key to set up.
+Needs version 0.8.0 or later.
 
 ```
 chirindo witness agent.log --follow
@@ -452,7 +452,8 @@ published; TrustNotch has no part in it.
 **What it doesn't show.** That an entry is true. What was never written to the log. Changes made
 before an entry had its receipt: `--follow` and `check` say which entries have none. A log its owner
 started again under a new ID, which is why the ID is handed over on day one. And one entry's receipt
-can't show that the witness never signed another version of the log; checking the whole log does.
+can't show that the witness never signed another version of the log; checking the whole log compares
+it with every receipt that the witness lists, though not with one it leaves out of its list.
 
 The folder `.witness/` holds the log's private key, the entries' hashes and the receipts. Back it up;
 keep it out of git (it ignores itself). The format is
@@ -1080,7 +1081,7 @@ await pc.close();
 
 `check()` answers before the witness has seen anything. Its record's checkpoint is sent to the witness after the answer, and a witness failure never changes it. A provider that charges as soon as `check()` answers may charge before the witness stores the checkpoint, or the witness may never store it. For a decision made through `check()`, "recorded before the charge" cannot be shown.
 
-`checkWitnessed` is an opt-in method for that. It is in this repository, not in the 0.7.0 package on npm.
+`checkWitnessed` is an opt-in method for that. It needs version 0.8.0 or later.
 
 ```js
 const pc = createPurchaseCheck({
@@ -1562,8 +1563,7 @@ Run it with one command:
 npx -y @headlessoracle/chirindo witness-serve --port 8787 --data ./witness-data --name witness.yourbank.example
 ```
 
-`witness-serve` was added after 0.7.0, so this command needs a release newer
-than 0.7.0.
+This command needs version 0.8.0 or later.
 
 On first start it makes its own Ed25519 signing key in `./witness-data`,
 fixes its name, and prints one line naming its URL, key id and public key.

@@ -19,7 +19,7 @@ export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin", "offline"] as const;
 
 export const WITNESS_USAGE = `chirindo witness: an outside, signed receipt for every entry of any log
 
-  chirindo witness <log> --follow            watch the log; each new entry gets a receipt, normally within seconds
+  chirindo witness <log> --follow            watch the log; each new entry gets a receipt within seconds, or within about 3 minutes when the log is busy
   chirindo witness <log>                     one receipt that covers every entry so far
   chirindo witness record <log> <entry>      add one entry (JSON or text, - reads it from standard input), get its receipt
   chirindo witness receipt <log> <number>    the receipt for one entry, as a file to hand over [--out <file>]
@@ -223,6 +223,11 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
       shown = count;
     },
     onTrouble: (why, ms) => io.err(`waiting: ${why}. Trying again in ${Math.round(ms / 1000)} s. The next receipt covers everything written in between.\n`),
+    onPaced: (ms) => {
+      if (ms < 10_000) return;
+      const first = log.covered + 1;
+      io.out(`${log.tree.size === first ? `entry ${first} waits` : `entries ${first} to ${log.tree.size} wait`} for a receipt: this log is busy. The next one goes in ${Math.ceil(ms / 1000)} s and covers everything written until then.\n`);
+    },
   });
   const proofs = new ProofKeeper(log.dir, log.identity.witness, () => log.receipts, () => log.holdsLock());
   let stop = false;

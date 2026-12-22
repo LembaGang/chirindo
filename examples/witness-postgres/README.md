@@ -23,7 +23,7 @@ owner can recompute the chain. Here a witness outside your company signs for the
 4. Give the log ID that it prints to your customer, insurer or auditor today. They check an export with
    `chirindo witness check agent_log.ndjson --id <log ID>`.
 
-The command comes with the next release; version 0.7.0 on npm doesn't have it.
+The command needs version 0.8.0 or later.
 
 For a receipt before the money moves, record the action from the service as well:
 `await log.record(action, { require: true })` (see "A receipt for every action" in the main README).

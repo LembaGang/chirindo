@@ -487,6 +487,20 @@ describe("recording from code", () => {
     await l.close();
     expect(receiptsOf()).toHaveLength(3);
   }, 20_000);
+  it("--follow says when entries wait because the log is busy", async () => {
+    writeFileSync(log, lines(1));
+    await run([log]);
+    writeFileSync(join(stateDirFor(log), "pace.json"), JSON.stringify({ turns: 0, at: Date.now() }) + "\n");
+    appendFileSync(log, lines(3, 2));
+    let stop = () => {};
+    let seen = "";
+    const f = run([log], { follow: true }, { stopped: new Promise<void>((r) => (stop = r)), onOut: (t) => void (seen += t) });
+    for (let i = 0; i < 50 && !seen.includes("this log is busy"); i++) await new Promise((r) => setTimeout(r, 100));
+    stop();
+    expect((await f).code).toBe(5);
+    expect(seen).toMatch(/entries 2 to 4 wait for a receipt: this log is busy\. The next one goes in 1\d\d s and covers everything written until then\./);
+    expect(seen.match(/this log is busy/g)).toHaveLength(1);
+  }, 20_000);
   it("is back as soon as the witness is", async () => {
     let up = false;
     const w = await front(() => (up ? undefined : { status: 502, body: {} }));

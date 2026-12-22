@@ -655,6 +655,8 @@ export interface PumpOptions {
   refillSeconds?: number | undefined;
   onCovered?: ((count: number, receivedAt: string) => void) | undefined;
   onTrouble?: ((why: string, retryInMs: number) => void) | undefined;
+  // The log is busier than its receipts may be asked for: the next request goes in `nextInMs`.
+  onPaced?: ((nextInMs: number) => void) | undefined;
 }
 
 // Keeps asking for receipts while entries wait for one, within the pacing above.
@@ -735,6 +737,7 @@ export class Pump {
       if (typeof r === "number") {
         this.lastError = "pacing";
         this.release();
+        this.o.onPaced?.(r);
         await this.pause("pacing", r);
         continue;
       }
