@@ -387,9 +387,9 @@ export class LogWriter {
 
   // Compares the log with everything the witness holds for it, and takes in receipts
   // that aren't kept here. False when the witness can't be asked.
-  private async askWitness(): Promise<boolean> {
+  private async askWitness(stop?: AbortSignal): Promise<boolean> {
     const { identity: id } = this;
-    const got = await collectReceiptsFromWitness(id.witness.url, id.kid, id.sessionId);
+    const got = await collectReceiptsFromWitness(id.witness.url, id.kid, id.sessionId, stop);
     if (!got.ok) return false;
     const have = new Set(this.receipts.map((r) => r["signature"]));
     for (const r of got.receipts) {
@@ -556,7 +556,7 @@ export class LogWriter {
   // One receipt for everything recorded so far.
   async cover(timeoutMs = WITNESS_POST_TIMEOUT_MS, stop?: AbortSignal): Promise<CoverResult> {
     if (!this.lock.mine()) throw new TakenOver();
-    if (this.sinceAsked >= ASK_EVERY && this.tree.size > this.covered && !(await this.askWitness())) return { ok: false, error: "witness_unreachable" };
+    if (this.sinceAsked >= ASK_EVERY && this.tree.size > this.covered && !(await this.askWitness(stop))) return { ok: false, error: "witness_unreachable" };
     const count = this.tree.size;
     if (count === 0 || count === this.covered) return { ok: true };
     try {

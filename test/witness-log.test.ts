@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
 import { jcsBytes } from "../src/vendor/recorder/index.js";
 import { runWitnessCli, type WitnessCliIo } from "../src/witness-log/command.js";
-import { EntrySplitter, LogWriter, openWitnessedLog, type Recorded } from "../src/witness-log/log.js";
+import { EntrySplitter, LogWriter, openWitnessedLog, Pump, type Recorded } from "../src/witness-log/log.js";
 import { NoReceiptError } from "../src/witness-log/index.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { readOts } from "../src/witness-log/ots.js";
@@ -417,6 +417,17 @@ describe("recording from code", () => {
     await expect(l.record("y", { require: true, timeoutMs: 200 })).rejects.toMatchObject({ name: "NoReceiptError", recorded: { entry: 2, receipt: null } });
     await l.close();
     expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(2);
+  });
+  it("closes in the time it was given, also when the witness takes the call and never answers", async () => {
+    const silent = createServer(() => {});
+    await new Promise<void>((r) => silent.listen(0, "127.0.0.1", () => r()));
+    servers.push(silent);
+    writeFileSync(log, "x\n");
+    const w = await LogWriter.open({ path: log, witness: { ...opts, url: `http://127.0.0.1:${(silent.address() as AddressInfo).port}` } });
+    const from = Date.now();
+    expect(await new Pump(w).close(300)).toBe(false);
+    expect(Date.now() - from).toBeLessThan(3000);
+    w.close();
   });
   it("covers what a stopped process left behind", async () => {
     const l = await openWitnessedLog(log, { witness: opts });

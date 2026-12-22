@@ -383,6 +383,7 @@ export async function collectReceiptsFromWitness(
   baseUrl: string,
   kid: string,
   sessionId: string,
+  stop?: AbortSignal,
 ): Promise<Collected> {
   const receipts: unknown[] = [];
   let after: string | undefined;
@@ -392,7 +393,7 @@ export async function collectReceiptsFromWitness(
     const url = `${baseUrl}/v1/witness/checkpoints?${q.toString()}`;
     let body: unknown;
     try {
-      const res = await witnessRequest(url, {}, WITNESS_GET_TIMEOUT_MS);
+      const res = await witnessRequest(url, {}, WITNESS_GET_TIMEOUT_MS, stop);
       if (res.status !== 200) return { ok: false, reason: `GET ${url} returned ${res.status}` };
       body = JSON.parse(res.text);
     } catch (e) {
