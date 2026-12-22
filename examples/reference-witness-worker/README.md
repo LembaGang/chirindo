@@ -18,8 +18,11 @@ deployed from this repository; it is a template.
 1. Make the signing key once, on your own machine:
 
    ```
-   npx chirindo witness-serve --data ./witness-data --name witness.example.org
+   npx -y @headlessoracle/chirindo witness-serve --data ./witness-data --name witness.example.org
    ```
+
+   `witness-serve` was added after 0.7.0, so this command needs a release newer
+   than 0.7.0.
 
    Stop it with Ctrl-C. `witness-data/witness-key.private.jwk` is the private
    key; `witness-data/witness-key.jwk` is the public key you hand to issuers.

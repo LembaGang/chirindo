@@ -115,7 +115,7 @@ that's *already* on Headless Oracle's published JWKS, so it verifies
 end-to-end with no setup:
 
 ```
-npx chirindo verify sample-chain/sample.jsonl --jwks
+npx -y @headlessoracle/chirindo verify sample-chain/sample.jsonl --jwks
 ```
 
 Real output (captured against the live HO JWKS):

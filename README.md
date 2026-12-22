@@ -1428,8 +1428,11 @@ auditor, can run one and the issuer can require both.
 Run it with one command:
 
 ```
-npx chirindo witness-serve --port 8787 --data ./witness-data --name witness.yourbank.example
+npx -y @headlessoracle/chirindo witness-serve --port 8787 --data ./witness-data --name witness.yourbank.example
 ```
+
+`witness-serve` was added after 0.7.0, so this command needs a release newer
+than 0.7.0.
 
 On first start it makes its own Ed25519 signing key in `./witness-data`,
 fixes its name, and prints one line naming its URL, key id and public key.
