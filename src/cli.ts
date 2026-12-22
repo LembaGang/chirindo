@@ -25,6 +25,10 @@
 //       same exit codes. Lets a stranger close the loop with ONLY chirindo
 //       installed.
 //
+//   chirindo witness <log> [--follow] | record | receipt | check | verify | id | mcp
+//       An outside signed receipt for every entry of any log file or database
+//       table (src/witness-log, docs/spec/witness-log-1.md).
+//
 //   chirindo witness-serve [--port <n>] [--host <addr>] [--data <dir>]
 //                          [--name <witness-name>] [--key-id <id>]
 //       Run the reference witness (src/reference-witness): a checkpoint
@@ -104,6 +108,7 @@ import { buildIssuerPack, checkIssuerPack, type Selection, type WitnessMode } fr
 import { formatIssuerProofResult, verifyIssuerProof, type ProofWitnessKey } from "./issuer-records/proof.js";
 import { DEFAULT_REFERENCE_NAME, startReferenceWitness } from "./reference-witness/node.js";
 import { formatKeyProofResult, verifyKeyProof } from "./issuer-records/key-proof.js";
+import { WITNESS_BOOLEAN_FLAGS, WITNESS_USAGE, runWitnessCli } from "./witness-log/command.js";
 
 // The Evidence plan key for the witness (v0.5) may come from this variable;
 // --witness-account-key-file takes precedence over it.
@@ -119,6 +124,8 @@ function helpText(): string {
   return `chirindo — fail-closed cryptographic gate at the MCP tools/call boundary
 
 Usage:
+  chirindo witness     <log> [--follow]    an outside receipt for every entry of any log
+                       (all its commands: chirindo witness)
   chirindo init        [--dir <path>]
   chirindo export-jwks [--dir <path>] [--out <file>]
   chirindo proxy       --policy <file> --server-label <name>
@@ -460,7 +467,7 @@ interface ParsedArgs {
 // <chain>` would swallow the chain path as the flag's value and the command
 // would fail with a confusing usage error — the flag must work in any
 // position, because a scripted caller will not be careful about ordering.
-const BOOLEAN_FLAGS = new Set(["offline", "allow-unproven-delivery", "allow-nonstandard-tool-names", "json", "consent-missing-ok", "allow-failed", "witness-file-only", "same-party", "no-retain", "no-witness", "require-grant-key-history"]);
+const BOOLEAN_FLAGS = new Set(["offline", "allow-unproven-delivery", "allow-nonstandard-tool-names", "json", "consent-missing-ok", "allow-failed", "witness-file-only", "same-party", "no-retain", "no-witness", "require-grant-key-history", ...WITNESS_BOOLEAN_FLAGS]);
 
 function parseArgs(argv: string[]): ParsedArgs {
   const command = argv[0];
@@ -1981,6 +1988,12 @@ async function main(argv: string[]): Promise<number> {
       return await cmdIssuerPackCheck(args);
     case "issuer-proof-check":
       return await cmdIssuerProofCheck(args);
+    case "witness":
+      if (args.positional.length === 0 && args.flags.size === 0) {
+        process.stdout.write(WITNESS_USAGE);
+        return 2;
+      }
+      return await runWitnessCli(args);
     case "witness-serve":
       return await cmdWitnessServe(args);
     case "key-history-check":

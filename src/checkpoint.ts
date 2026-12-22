@@ -50,7 +50,7 @@ export function buildCheckpoint(
 // and ts.
 export function buildCheckpointFromHead(
   head: { sessionId: string; count: number; lastEntryHash: string },
-  identity: LoadedFullIdentity,
+  identity: Pick<LoadedFullIdentity, "kid" | "privateKey">,
   ts?: string,
 ): SignedCheckpoint {
   if (!Number.isSafeInteger(head.count)) throw new Error("checkpoint count must be a safe integer");

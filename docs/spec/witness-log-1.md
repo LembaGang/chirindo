@@ -1,0 +1,132 @@
+# witness-log/1: an outside receipt for every entry of any log
+
+Status: draft, 22 December 2026. Built on [WITNESS_SPEC v0.5](../WITNESS_SPEC_v0.5.md);
+nothing in that wire format changes. Existing chains and receipts verify as before.
+
+It says three things, so that every tool that witnesses a plain log does it the same way:
+
+1. how a log becomes one hash (sections 1 and 2),
+2. what the receipt for a single entry looks like (section 3),
+3. how a witness ties its own receipts to Bitcoin (section 4).
+
+## 1. Entries
+
+A log is a sequence of bytes. An **entry** is the bytes between newlines (0x0A). One carriage
+return (0x0D) directly before the newline is not part of the entry. Empty lines are not entries.
+Bytes after the last newline are an unfinished entry and are not counted. Entries are numbered
+from 1. A log kept in several files (rotation) is the entries of those files, oldest file first.
+
+## 2. The hash
+
+The RFC 6962 section 2.1 Merkle tree over the entries, with SHA-256:
+
+```
+leaf(e)    = SHA-256(0x00 || e)
+node(l, r) = SHA-256(0x01 || l || r)
+```
+
+A checkpoint of the first N entries is an ordinary `SignedCheckpoint` (WITNESS_SPEC section 1) with
+
+- `count` = N, the number of entries,
+- `last_entry_hash` = `"sha256:"` + lowercase hex of the tree's root over entries 1 to N,
+- `session_id` = `"wl1-"` + a random UUID. The prefix marks this rule; the session id is inside
+  both signatures, so a receipt can't be read under another rule.
+
+The witness treats `last_entry_hash` as opaque, as it always has. The **log ID** is
+`<kid>/<session_id>`. It is given to whoever may need to check the log, on the first day.
+
+## 3. The receipt for one entry: `witness.action/1`
+
+```
+{
+  "type": "witness.action/1",
+  "log_id": "<kid>/<session_id>",
+  "entry": 12,                      the entry's number, from 1
+  "leaf_hash": "sha256:<hex>",      leaf(entry)
+  "path": ["sha256:<hex>", ...],    RFC 6962 audit path for index entry-1 in a tree of size count
+  "witness_receipt": { ... },       a witness.checkpoint/1 receipt with count >= entry
+  "anchor": { ... }                 optional: section 4's witness.anchor-proof/1 for that receipt
+}
+```
+
+The outer object is not signed; everything in it is checked against the signed `witness_receipt`.
+A verifier must:
+
+1. verify `witness_receipt` under the witness's pinned key, and require its `kid`, `session_id`
+   and `type` to match `log_id` and `witness.checkpoint/1`;
+2. require `session_id` to start with `wl1-` and `1 <= entry <= count`;
+3. recompute the root from `leaf_hash`, `entry - 1`, `count` and `path` as RFC 6962 (RFC 9162
+   section 2.1.3.2) sets out, and require it to equal `last_entry_hash`;
+4. if it has the entry's bytes, require `leaf(bytes) = leaf_hash`. Without them, say so: the
+   receipt then shows only that some entry with that hash was number `entry`.
+
+It shows: this exact entry was number `entry` in this log, and the witness had been shown the log's
+state containing it by `received_at`. It does not show that the entry is true, or that the log is
+the only one its owner keeps.
+
+**Neighbours.** A path contains the leaf hashes of other entries. Someone who can guess a whole
+neighbouring entry byte for byte can confirm the guess. Entries written by this package carry a
+random `nonce`, which prevents that. Add one to entries you write yourself if they are guessable.
+
+## 4. Tying the witness's receipts to Bitcoin
+
+At intervals the witness builds one RFC 6962 tree over the receipts it has issued since the last
+batch and signs a statement about it. Leaf bytes are the JCS (RFC 8785) bytes of the full receipt,
+`signature` included. All members are strings:
+
+```
+{
+  "type": "witness.anchor/1",
+  "witness": "headlessoracle.com",
+  "batch": "7",                             numbered from 1 with no gaps
+  "tree": "rfc6962-sha256",
+  "receipts": "14",                         leaves in this batch, at least 1
+  "root": "sha256:<hex>",
+  "previous_batch_sha256": "sha256:<hex>",  SHA-256 of the previous statement's bytes; "" for batch 1
+  "created_at": "<ISO 8601 UTC>",
+  "public_key_id": "key_2026_v1",
+  "signature": "<hex>"                      Ed25519 over the JCS bytes without signature, as for a receipt
+}
+```
+
+The **statement bytes** are the JCS bytes of that object with `signature`. Their SHA-256 is what is
+submitted to the OpenTimestamps calendars, so the stock `ots verify` works on the file.
+
+Routes, public and without a key:
+
+- `GET /v1/witness/anchor?kid=&session_id=&count=&last_entry_hash=` returns the proof for one receipt:
+  `200 { "type": "witness.anchor-proof/1", "receipt": {...}, "leaf_index": 3, "path": ["sha256:<hex>", ...],
+  "batch": {...}, "ots": { "status": "pending" | "complete" | "failed", "bitcoin_heights": [n], "proof_base64": "<.ots file>" | null } }`;
+  `202 { "status": "not_anchored_yet", "retry_after_seconds": n }` when the receipt has no batch yet;
+  `404 { "error": "no_receipt" }` when the witness holds no such receipt.
+- `GET /v1/witness/anchors?after=<batch>` lists statements in order, at most 100, as
+  `{ "anchors": [{ "batch": {...}, "sha256": "sha256:<hex>", "ots_status": "...", "bitcoin_heights": [n] }], "next_after"?: n }`.
+- `GET /v1/witness/anchors/<batch>.json` returns the statement bytes, exactly.
+- `GET /v1/witness/anchors/<batch>.ots` returns the OpenTimestamps proof for them.
+- `GET /v1/witness/anchors/<batch>/leaves` returns `{ "batch": n, "leaves": ["sha256:<hex>", ...] }`.
+
+A verifier must verify the receipt and the statement under the pinned key, recompute `root` from the
+receipt, `leaf_index`, `receipts` and `path`, check that the `.ots` file commits to the SHA-256 of
+the statement bytes, and only then report the block height. **It reaches Bitcoin only when the merkle
+root the proof ends in is compared with that block's header.** Until then it says "claims block N".
+`pending` rests on the calendars' word. `failed` means that no calendar holds the batch yet; the
+witness submits it again, so read it as "try later".
+
+Other answers: `404 { "error": "no_batch" }` for a batch number that doesn't exist, and
+`404 { "error": "no_proof" }` on `.ots` before any calendar holds the batch. Outside a statement,
+batch numbers are JSON numbers.
+
+What it adds: a receipt covered by a confirmed batch existed before that block was mined, whoever
+holds the witness's key today. So the witness can't invent an old receipt later, and a proof saved
+by the log's owner still checks if the witness is gone. It does not show that the witness returned
+every receipt it issued, or that `received_at` is right to the second.
+
+## 5. What stays uncovered
+
+- Whatever the agent did and never wrote to the log.
+- An entry between the moment it is written and the witness's next receipt. A tool must be able to
+  report which entries are still waiting.
+- Changes made before an entry's first receipt.
+- A second log, or a log started again under a new ID. That is why the ID is handed over on day one.
+- A stolen log key. Whoever holds it can put a false head on record, which makes an honest log read
+  as changed. It can't make a changed log read as unchanged.

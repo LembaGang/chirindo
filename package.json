@@ -28,6 +28,10 @@
     "chirindo": "dist/cli.js"
   },
   "exports": {
+    "./witness-log": {
+      "types": "./dist/witness-log/index.d.ts",
+      "import": "./dist/witness-log/index.js"
+    },
     "./trial-recorder": {
       "types": "./dist/trial/index.d.ts",
       "import": "./dist/trial/index.js"

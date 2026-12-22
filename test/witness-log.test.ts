@@ -1,0 +1,617 @@
+// `chirindo witness` and docs/spec/witness-log-1.md: a receipt for every entry of
+// any log. Runs against the reference witness on loopback; keys are made per run.
+
+import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
+import { jcsBytes } from "../src/vendor/recorder/index.js";
+import { runWitnessCli, type WitnessCliIo } from "../src/witness-log/command.js";
+import { EntrySplitter, LogWriter, Pump, openWitnessedLog } from "../src/witness-log/log.js";
+import { runWitnessMcp } from "../src/witness-log/mcp.js";
+import { readOts } from "../src/witness-log/ots.js";
+import { checkActionReceipt, checkAnchor, type ActionReceipt } from "../src/witness-log/receipt.js";
+import { chooseWitness, stateDirFor, type WitnessChoice } from "../src/witness-log/state.js";
+import { LogTree, leafHash, nodeHash, rootFromPath, tagged } from "../src/witness-log/tree.js";
+import type { WitnessReceipt } from "../src/witness.js";
+
+const WIT = "witness.test";
+let root: string;
+let rw: RunningWitness;
+let choice: WitnessChoice;
+let opts: { url: string; key: string; name: string };
+let dir: string;
+let log: string;
+
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "wl-"));
+  rw = await startReferenceWitness({ port: 0, dir: join(root, "witness"), name: WIT });
+  const keys = (await (await fetch(`${rw.url}/v5/keys`)).json()) as { keys: { public_key: string }[] };
+  opts = { url: rw.url, key: keys.keys[0]!.public_key, name: WIT };
+  choice = chooseWitness(opts, {})!;
+});
+afterAll(async () => {
+  await rw.close();
+  rmSync(root, { recursive: true, force: true });
+});
+beforeEach(() => {
+  dir = mkdtempSync(join(root, "t-"));
+  log = join(dir, "agent.log");
+});
+const servers: Server[] = [];
+afterEach(() => {
+  for (const s of servers.splice(0)) s.close();
+});
+
+interface Ran { code: number; out: string; err: string }
+async function run(positional: string[], flags: Record<string, string | true> = {}, more: { stdin?: string; stopped?: Promise<void>; onOut?: (t: string) => void; witness?: typeof opts } = {}): Promise<Ran> {
+  let out = "";
+  let err = "";
+  const io: WitnessCliIo = {
+    out: (t) => { out += t; more.onOut?.(t); },
+    err: (t) => void (err += t),
+    stdin: () => Buffer.from(more.stdin ?? ""),
+    stopped: () => more.stopped ?? new Promise(() => {}),
+  };
+  const w = more.witness ?? opts;
+  const f = new Map<string, string | true>([["witness", w.url], ["witness-key", w.key], ["witness-name", w.name], ...Object.entries(flags)]);
+  const code = await runWitnessCli({ positional, flags: f }, io);
+  return { code, out, err };
+}
+const lines = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `{"n":${from + i},"amount":"${from + i}.00"}\n`).join("");
+const idOf = async (p = log) => (await run(["id", p])).out.trim();
+const receiptsOf = (p = log) => readFileSync(join(stateDirFor(p), "receipts.ndjson"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as WitnessReceipt);
+
+// RFC 6962 written out from its text, to check the tree against.
+const sha = (...p: Buffer[]) => createHash("sha256").update(Buffer.concat(p)).digest();
+function mth(d: Buffer[]): Buffer {
+  if (d.length === 1) return sha(Buffer.from([0]), d[0]!);
+  let k = 1;
+  while (k * 2 < d.length) k *= 2;
+  return sha(Buffer.from([1]), mth(d.slice(0, k)), mth(d.slice(k)));
+}
+function mpath(m: number, d: Buffer[]): Buffer[] {
+  if (d.length === 1) return [];
+  let k = 1;
+  while (k * 2 < d.length) k *= 2;
+  return m < k ? [...mpath(m, d.slice(0, k)), mth(d.slice(k))] : [...mpath(m - k, d.slice(k)), mth(d.slice(0, k))];
+}
+
+describe("the tree", () => {
+  it("equals RFC 6962 for every root and path up to 40 entries", () => {
+    const d = Array.from({ length: 40 }, (_, i) => Buffer.from(`entry ${i}`));
+    const t = new LogTree();
+    for (const e of d) t.add(leafHash(e));
+    for (let n = 1; n <= 40; n++) {
+      const r = mth(d.slice(0, n));
+      expect(t.root(n)).toEqual(r);
+      for (let i = 0; i < n; i++) {
+        const p = t.path(i, n);
+        expect(p).toEqual(mpath(i, d.slice(0, n)));
+        expect(rootFromPath(leafHash(d[i]!), i, n, p)).toEqual(r);
+      }
+    }
+  });
+  it("refuses a path at any other place, too long, too short or altered", () => {
+    const t = new LogTree();
+    for (let i = 0; i < 13; i++) t.add(leafHash(Buffer.from(String(i))));
+    for (let n = 2; n <= 13; n++) for (let i = 0; i < n; i++) {
+      const p = t.path(i, n);
+      const leaf = t.leaf(i);
+      const r = t.root(n);
+      const same = (x: Buffer | null) => x !== null && x.equals(r);
+      for (let j = 0; j < n; j++) if (j !== i) expect(same(rootFromPath(leaf, j, n, p))).toBe(false);
+      expect(same(rootFromPath(leaf, i, n, p.slice(1)))).toBe(false);
+      expect(same(rootFromPath(leaf, i, n, [...p, r]))).toBe(false);
+      expect(same(rootFromPath(nodeHash(leaf, leaf), i, n, p))).toBe(false);
+    }
+    expect(rootFromPath(t.leaf(0), 0, 0, [])).toBeNull();
+    expect(rootFromPath(t.leaf(0), -1, 1, [])).toBeNull();
+  });
+  it("publishes a fixed vector", () => {
+    const t = new LogTree();
+    for (const e of ["one", "two", "three"]) t.add(leafHash(Buffer.from(e)));
+    expect(tagged(t.root())).toBe(tagged(mth(["one", "two", "three"].map((x) => Buffer.from(x)))));
+  });
+});
+
+describe("entries", () => {
+  it("are the bytes between newlines, whatever the chunks", () => {
+    const text = Buffer.from("a\r\n\n\r\nb\xffc\n d \nlast", "latin1");
+    const want = ["a", "b\xffc", " d "];
+    for (let cut = 1; cut <= text.length; cut++) {
+      const s = new EntrySplitter();
+      const got: string[] = [];
+      for (let i = 0; i < text.length; i += cut) got.push(...s.push(text.subarray(i, i + cut)).map((e) => e.toString("latin1")));
+      expect(got).toEqual(want);
+      expect(s.unfinished.toString()).toBe("last");
+    }
+  });
+});
+
+describe("one receipt for the log so far", () => {
+  it("witnesses, checks, and never sends the log", async () => {
+    writeFileSync(log, lines(10));
+    const a = await run([log]);
+    expect(a.code).toBe(0);
+    expect(a.out).toContain("WITNESSED: 10 entries");
+    expect(a.out).toContain(`--id ${await idOf()}`);
+    expect((await run([log])).out).toContain("ALREADY WITNESSED");
+    appendFileSync(log, lines(2, 11));
+    expect((await run(["check", log])).out).toMatch(/entries 1 to 10 are what the witness saw[\s\S]*2 later entries have no receipt yet/);
+    expect((await run([log])).out).toContain("WITNESSED: 12 entries");
+    expect(receiptsOf()).toHaveLength(2);
+    expect(readFileSync(join(root, "witness", "receipts.ndjson"), "utf8")).not.toContain("amount");
+  });
+  it("catches a change, a cut and a copy, for the owner and for an auditor with only the ID", async () => {
+    writeFileSync(log, lines(10));
+    await run([log]);
+    const id = await idOf();
+    const copy = join(dir, "copy.log");
+    writeFileSync(copy, readFileSync(log, "utf8").replace('"4.00"', '"400.00"'));
+    const auditor = await run(["check", copy], { id });
+    expect(auditor.code).toBe(10);
+    expect(auditor.out).toContain("CHANGED: entries 1 to 10");
+    expect((await run(["check", copy])).code).toBe(2);
+    expect((await run(["check", log], { id })).code).toBe(0);
+    copyFileSync(copy, log);
+    const owner = await run(["check", log]);
+    expect(owner.code).toBe(10);
+    expect(owner.out).toContain("entry 4 is not what the witness saw");
+    const again = await run([log]);
+    expect(again.code).toBe(10);
+    expect(receiptsOf()).toHaveLength(1);
+    writeFileSync(log, lines(9));
+    expect((await run(["check", log], { id })).code).toBe(11);
+    expect((await run([log])).code).toBe(11);
+  });
+  it("catches an owner who starts again under a new key, with the ID handed out on day one", async () => {
+    writeFileSync(log, lines(5));
+    await run([log]);
+    const id = await idOf();
+    rmSync(stateDirFor(log), { recursive: true });
+    writeFileSync(log, lines(5).replace('"2.00"', '"2000.00"'));
+    expect((await run([log])).code).toBe(0);
+    expect((await run(["check", log])).code).toBe(0);
+    expect((await run(["check", log], { id })).code).toBe(10);
+  });
+  it("counts a half-written line only when it is finished, and accepts a lost final newline", async () => {
+    writeFileSync(log, "one\ntwo\nthr");
+    expect((await run([log])).out).toContain("WITNESSED: 2 entries");
+    appendFileSync(log, "ee\n");
+    expect((await run([log])).out).toContain("WITNESSED: 3 entries");
+    const id = await idOf();
+    const cut = join(dir, "cut.log");
+    writeFileSync(cut, "one\ntwo\nthree");
+    expect((await run(["check", cut], { id })).out).toContain("entries 1 to 3");
+    writeFileSync(cut, "one\ntwo\nthree\nforged");
+    expect((await run(["check", cut], { id })).out).toContain("1 later entry has no receipt yet");
+  });
+  it("takes rows from standard input", async () => {
+    const cwd = process.cwd();
+    const name = `t${process.pid}-${Date.now()}`;
+    const state = join(cwd, ".witness", name);
+    try {
+      expect((await run([], { stdin: true, name }, { stdin: "1\n2\n" })).code).toBe(0);
+      expect((await run([], { stdin: true, name }, { stdin: "1\n2\n3\n" })).out).toContain("WITNESSED: 3 entries");
+      expect((await run(["check"], { stdin: true, name }, { stdin: "1\n2\n3\n" })).code).toBe(0);
+      expect((await run(["check"], { stdin: true, name }, { stdin: "1\nX\n3\n" })).code).toBe(10);
+      const one = JSON.parse((await run(["receipt", "2"], { stdin: true, name })).out) as ActionReceipt;
+      expect(checkActionReceipt(one, choice, Buffer.from("2")).entry).toBe(2);
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+      if (existsSync(dirname(state)) && readdirSync(dirname(state)).every((f) => f === ".gitignore")) rmSync(dirname(state), { recursive: true });
+    }
+  });
+  it("keeps the key private and out of git", async () => {
+    writeFileSync(log, lines(1));
+    await run([log]);
+    if (process.platform !== "win32") expect(statSync(join(stateDirFor(log), "key.json")).mode & 0o077).toBe(0);
+    expect(readFileSync(join(dir, ".witness", ".gitignore"), "utf8")).toBe("*\n");
+  });
+});
+
+describe("a log kept in several files", () => {
+  it("goes on under one ID after --rotated, and is checked from all its files", async () => {
+    writeFileSync(log, lines(4));
+    await run([log]);
+    const id = await idOf();
+    renameSync(log, log + ".1");
+    writeFileSync(log, lines(2, 5));
+    const plain = await run([log]);
+    expect(plain.code).toBe(10);
+    expect(plain.err).toContain("--rotated");
+    expect((await run([log], { rotated: true })).out).toContain("WITNESSED: 6 entries");
+    expect((await run(["check", log + ".1", log], { id })).code).toBe(0);
+    expect((await run(["check", log], { id })).code).toBe(11);
+    expect((await run(["check", log])).out).toContain("Entries 1 to 4 are in an older file");
+    writeFileSync(log + ".1", lines(4).replace('"1.00"', '"9.00"'));
+    expect((await run(["check", log + ".1", log], { id })).code).toBe(10);
+    appendFileSync(log, lines(1, 7));
+    expect((await run([log])).out).toContain("WITNESSED: 7 entries");
+  });
+});
+
+describe("the receipt for one entry", () => {
+  it("shows its number and content, offline, and nothing else passes", async () => {
+    writeFileSync(log, lines(7));
+    await run([log]);
+    appendFileSync(log, lines(30, 8));
+    await run([log]);
+    const all = lines(37).trim().split("\n");
+    const docs: ActionReceipt[] = [];
+    for (const n of [1, 7, 8, 20, 37]) {
+      const r = await run(["receipt", log, String(n)]);
+      expect(r.code).toBe(0);
+      const doc = JSON.parse(r.out) as ActionReceipt;
+      docs.push(doc);
+      expect(Number(doc.witness_receipt["count"])).toBe(n <= 7 ? 7 : 37);
+      expect(checkActionReceipt(doc, choice, Buffer.from(all[n - 1]!))).toMatchObject({ entry: n, entryChecked: true });
+      expect(() => checkActionReceipt(doc, choice, Buffer.from(all[n % 37]!))).toThrow(/not the one/);
+    }
+    const doc = docs[3]!;
+    const bad = (change: (d: ActionReceipt) => void): string => {
+      const d = structuredClone(doc);
+      change(d);
+      try {
+        checkActionReceipt(d, choice);
+        return "accepted";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    expect(bad((d) => (d.entry = 21))).toMatch(/does not lead/);
+    expect(bad((d) => (d.entry = 0))).toMatch(/outside/);
+    expect(bad((d) => (d.entry = 38))).toMatch(/outside/);
+    expect(bad((d) => (d.entry = 20.5))).toMatch(/outside/);
+    expect(bad((d) => (d.leaf_hash = docs[2]!.leaf_hash))).toMatch(/does not lead/);
+    expect(bad((d) => d.path.pop())).toMatch(/does not lead/);
+    expect(bad((d) => (d.path[0] = "sha256:zz"))).toMatch(/malformed/);
+    expect(bad((d) => (d.log_id = d.log_id.replace("wl1-", "log-")))).toMatch(/malformed/);
+    expect(bad((d) => (d.log_id = d.log_id.slice(0, -1) + (d.log_id.endsWith("0") ? "1" : "0")))).toMatch(/another log/);
+    expect(bad((d) => (d.witness_receipt["received_at"] = "2020-01-01T00:00:00.000Z"))).toMatch(/signature/);
+    expect(bad((d) => (d.witness_receipt["count"] = "38"))).toMatch(/signature/);
+    expect(() => checkActionReceipt(doc, { ...choice, name: "other" })).toThrow(/another witness/);
+    const { publicKey } = generateKeyPairSync("ed25519");
+    const hex = Buffer.from((publicKey.export({ format: "jwk" }) as { x: string }).x, "base64url").toString("hex");
+    expect(() => checkActionReceipt(doc, { ...choice, keyHex: hex })).toThrow(/signature/);
+  });
+  it("is not accepted for a receipt made under another rule", async () => {
+    writeFileSync(log, lines(1));
+    await run([log]);
+    const doc = JSON.parse((await run(["receipt", log, "1"])).out) as ActionReceipt;
+    const d = structuredClone(doc);
+    d.witness_receipt["session_id"] = "some-chain";
+    expect(() => checkActionReceipt(d, choice)).toThrow();
+  });
+  it("says when the entry itself was not given", async () => {
+    writeFileSync(log, lines(3));
+    await run([log]);
+    const f = join(dir, "r.json");
+    expect((await run(["receipt", log, "2"], { out: f })).code).toBe(0);
+    expect((await run(["receipt", log, "2"], { out: f })).code).toBe(2);
+    expect((await run(["verify", f])).out).toContain("VALID for an entry you haven't given");
+    const e = join(dir, "e");
+    writeFileSync(e, lines(1, 2));
+    expect((await run(["verify", f], { entry: e })).out).toContain("VALID: this entry was number 2");
+    writeFileSync(e, lines(1, 3));
+    const wrong = await run(["verify", f], { entry: e });
+    expect(wrong).toMatchObject({ code: 4 });
+    expect(wrong.err).toContain("NOT VALID");
+    expect((await run(["verify", f], { bitcoin: true })).code).toBe(3);
+    expect((await run(["receipt", log, "4"])).code).toBe(2);
+  });
+});
+
+describe("recording from code", () => {
+  it("gives every action its own receipt, with concurrent calls sharing requests", async () => {
+    const l = await openWitnessedLog(log, { witness: opts });
+    const got = await Promise.all(Array.from({ length: 25 }, (_, i) => l.record({ refund: `R-${i}` })));
+    expect(got.map((g) => g.entry)).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
+    for (const g of got) expect(checkActionReceipt(g.receipt, choice, Buffer.from(g.line))).toMatchObject({ entry: g.entry });
+    await l.close();
+    expect(receiptsOf().length).toBeLessThan(6);
+    expect((await run(["check", log])).code).toBe(0);
+    const f = join(dir, "rec.json");
+    writeFileSync(f, JSON.stringify(got[4]));
+    expect((await run(["verify", f])).out).toContain("VALID: this entry was number 5");
+  });
+  it("works beside another program that writes to the same file, even in the middle of a line", async () => {
+    const l = await openWitnessedLog(log, { witness: opts });
+    await l.record("a");
+    appendFileSync(log, "other\nhalf");
+    const r = await l.record("b");
+    expect(r.entry).toBe(4);
+    expect(checkActionReceipt(r.receipt, choice, Buffer.from(r.line)).entry).toBe(4);
+    await l.close();
+  });
+  it("keeps the entry and says so when no receipt comes; `require` refuses instead", async () => {
+    const down = { url: "http://127.0.0.1:9", key: opts.key, name: WIT };
+    const l = await openWitnessedLog(log, { witness: down });
+    const r = await l.record("x", { timeoutMs: 200 });
+    expect(r).toMatchObject({ entry: 1, receipt: null });
+    expect(r.why).toContain("could not be reached");
+    await expect(l.record("y", { require: true, timeoutMs: 200 })).rejects.toThrow(/Entry 2 is in the log and has no outside receipt/);
+    await l.close();
+    expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(2);
+  });
+  it("covers what a stopped process left behind", async () => {
+    const l = await openWitnessedLog(log, { witness: opts });
+    await l.record("x");
+    await l.close();
+    appendFileSync(log, "left behind\n");
+    const again = await openWitnessedLog(log, { witness: opts });
+    const r = await again.record("y");
+    expect(r.entry).toBe(3);
+    expect(again.receipt(2)).not.toBeNull();
+    await again.close();
+  });
+  it("lets one process write at a time and takes over a dead one's lock", async () => {
+    const l = await openWitnessedLog(log, { witness: opts });
+    await expect(LogWriter.open({ path: log, witness: opts, lockWaitMs: 100 })).rejects.toThrow(/Another process/);
+    await l.close();
+    writeFileSync(join(stateDirFor(log), "lock"), "999999999 gone");
+    const w = await LogWriter.open({ path: log, witness: opts, lockWaitMs: 100 });
+    w.close();
+    expect(readdirSync(stateDirFor(log)).filter((f) => f.startsWith("lock"))).toEqual([]);
+  });
+  it("paces itself: after the burst one request covers everything that waited", async () => {
+    writeFileSync(log, "");
+    const w = await LogWriter.open({ path: log, witness: opts });
+    const pump = new Pump(w, { burst: 2, refillSeconds: 1 });
+    const t0 = Date.now();
+    for (let i = 0; i < 12; i++) expect(await pump.waitFor(w.append(Buffer.from(`e${i}`)), i < 2 ? 5000 : 1)).toBe(i < 2);
+    expect(await pump.waitFor(12, 5000)).toBe(true);
+    expect(Date.now() - t0).toBeGreaterThan(500);
+    expect(w.receipts).toHaveLength(3);
+    await pump.close();
+    w.close();
+  });
+  it("record on the command line exits 0 only with a receipt", async () => {
+    const ok = await run(["record", log, '{"refund":"R-1"}']);
+    expect(ok.code).toBe(0);
+    expect(JSON.parse(ok.out)).toMatchObject({ entry: 1, receipt: { type: "witness.action/1" } });
+    const other = join(dir, "down.log");
+    const no = await run(["record", other, "text"], {}, { witness: { url: "http://127.0.0.1:9", key: opts.key, name: WIT } });
+    expect(no.code).toBe(5);
+    expect(JSON.parse(no.out).receipt).toBeNull();
+    expect(readFileSync(other, "utf8")).toContain('"action":"text"');
+  });
+});
+
+describe("a log with no lasting disk", () => {
+  const secret = createHash("sha256").update("test only").digest("hex");
+  it("goes on with the same ID and receipts after its folder is lost", async () => {
+    const l = await openWitnessedLog(log, { witness: opts, secret });
+    const first = await l.record("a");
+    await l.close();
+    rmSync(stateDirFor(log), { recursive: true });
+    const m = await openWitnessedLog(log, { witness: opts, secret });
+    expect(m.logId).toBe(l.logId);
+    expect(m.receipt(1)!.witness_receipt).toEqual(first.receipt!.witness_receipt);
+    expect((await m.record("b")).entry).toBe(2);
+    await m.close();
+    // A changed log is still caught, though nothing was kept here.
+    rmSync(stateDirFor(log), { recursive: true });
+    writeFileSync(log, readFileSync(log, "utf8").replace('"a"', '"A"'));
+    await expect(openWitnessedLog(log, { witness: opts, secret })).rejects.toThrow(/CHANGED/);
+  });
+  it("starts nothing when the witness can't say whether the log exists, and never swaps a key", async () => {
+    await expect(openWitnessedLog(log, { witness: { url: "http://127.0.0.1:9", key: opts.key, name: WIT }, secret })).rejects.toThrow(/Nothing was started/);
+    expect(existsSync(join(stateDirFor(log), "key.json"))).toBe(false);
+    await expect(openWitnessedLog(log, { witness: opts, secret: "short" })).rejects.toThrow(/32 random/);
+    const l = await openWitnessedLog(log, { witness: opts });
+    await l.close();
+    await expect(openWitnessedLog(log, { witness: opts, secret })).rejects.toThrow(/was not made from/);
+    const other = await openWitnessedLog(join(dir, "other.log"), { witness: opts, secret });
+    const third = await openWitnessedLog(join(dir, "third.log"), { witness: opts, secret });
+    expect(other.logId).not.toBe(third.logId);
+    await other.close();
+    await third.close();
+  });
+});
+
+describe("following a log", () => {
+  it("gives entries receipts as they are written and carries on through a rotation", async () => {
+    let stop!: () => void;
+    const stopped = new Promise<void>((r) => (stop = r));
+    let seen = "";
+    const until = async (re: RegExp) => {
+      for (let i = 0; i < 200 && !re.test(seen); i++) await new Promise((r) => setTimeout(r, 25));
+      expect(seen).toMatch(re);
+    };
+    const f = run([log], { follow: true }, { stopped, onOut: (t) => void (seen += t) });
+    await until(/Watching/);
+    appendFileSync(log, "a\nb\n");
+    await until(/(entries 1 to 2|entry 2): receipt/);
+    // Another command can read receipts while this one runs.
+    expect((await run(["receipt", log, "1"])).code).toBe(0);
+    renameSync(log, log + ".1");
+    appendFileSync(log + ".1", "late\n");
+    writeFileSync(log, "c\n");
+    await until(/goes on from entry 4[\s\S]*entry 4|goes on from entry 4[\s\S]*to 4/);
+    writeFileSync(log, "");
+    await until(/goes on from entry 5/);
+    appendFileSync(log, "d\n");
+    stop();
+    expect((await f).code).toBe(0);
+    const id = await idOf();
+    writeFileSync(join(dir, "2"), "c\n");
+    expect((await run(["check", log + ".1", join(dir, "2"), log], { id })).out).toContain("entries 1 to 5");
+  });
+});
+
+// A witness that lies, in front of the real one.
+async function front(change: (path: string, status: number, body: any) => { status: number; body: unknown } | undefined): Promise<typeof opts> {
+  const s = createServer((q, a) => {
+    const chunks: Buffer[] = [];
+    q.on("data", (c) => chunks.push(c));
+    q.on("end", async () => {
+      const r = await fetch(rw.url + q.url, { method: q.method!, headers: { "content-type": "application/json" }, ...(q.method === "POST" ? { body: Buffer.concat(chunks) } : {}) });
+      const body: unknown = await r.json();
+      const c = change(q.url!, r.status, body) ?? { status: r.status, body };
+      a.writeHead(c.status, { "content-type": "application/json" });
+      a.end(JSON.stringify(c.body));
+    });
+  });
+  servers.push(s);
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  return { ...opts, url: `http://127.0.0.1:${(s.address() as AddressInfo).port}` };
+}
+
+describe("a witness that can't be trusted or reached", () => {
+  it("another witness needs its key", async () => {
+    expect(() => chooseWitness({ url: "https://w.example" }, {})).toThrow(/public key/);
+    expect(chooseWitness({}, {})).toBeUndefined();
+  });
+  it("a receipt it withholds is reported when the owner's file is given", async () => {
+    writeFileSync(log, lines(3));
+    await run([log]);
+    appendFileSync(log, lines(1, 4));
+    await run([log]);
+    const id = await idOf();
+    const w = await front((p, _s, b) => (p.startsWith("/v1/witness/checkpoints?") ? { status: 200, body: { ...b, receipts: b.receipts.slice(0, 1) } } : undefined));
+    expect((await run(["check", log], { id }, { witness: w })).code).toBe(0);
+    const kept = join(stateDirFor(log), "receipts.ndjson");
+    const r = await run(["check", log], { id, receipts: kept }, { witness: w });
+    expect(r).toMatchObject({ code: 4 });
+    expect(r.out).toContain("leaves out 1 receipt");
+  });
+  it("altered receipts, errors and silence never read as a verdict on the log", async () => {
+    writeFileSync(log, lines(3));
+    await run([log]);
+    const id = await idOf();
+    const altered = await front((_p, s, b) => ({ status: s, body: { ...b, receipts: b.receipts?.map((r: WitnessReceipt) => ({ ...r, count: "2" })) } }));
+    expect((await run(["check", log], { id }, { witness: altered })).code).toBe(4);
+    const broken = await front(() => ({ status: 503, body: { error: "witness_unavailable" } }));
+    expect((await run(["check", log], { id }, { witness: broken })).code).toBe(3);
+    const empty = await front((_p, _s, b) => ({ status: 200, body: { ...b, receipts: [] } }));
+    expect((await run(["check", log], { id }, { witness: empty })).code).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bitcoin (spec section 4)
+// ---------------------------------------------------------------------------
+
+const varint = (n: number) => { const o: number[] = []; do { let b = n & 127; n = Math.floor(n / 128); if (n) b |= 128; o.push(b); } while (n); return Buffer.from(o); };
+const vb = (b: Buffer) => Buffer.concat([varint(b.length), b]);
+const MAGIC = Buffer.from("004f70656e54696d657374616d7073000050726f6f6600bf89e2e884e89294", "hex");
+const PEND = Buffer.concat([Buffer.from([0]), Buffer.from("83dfe30d2ef90c8e", "hex"), vb(vb(Buffer.from("https://cal.example")))]);
+function otsFor(digest: Buffer, height?: number): { file: Buffer; merkle: string } {
+  const nonce = Buffer.from("0011", "hex");
+  const m = sha(Buffer.concat([digest, nonce]));
+  const claim = height === undefined ? PEND : Buffer.concat([Buffer.from([0xff]), PEND, Buffer.from([0]), Buffer.from("0588960d73d71901", "hex"), vb(varint(height))]);
+  return { file: Buffer.concat([MAGIC, varint(1), Buffer.from([8]), digest, Buffer.from([0xf0]), vb(nonce), Buffer.from([8]), claim]), merkle: Buffer.from(m).reverse().toString("hex") };
+}
+function witnessKey(): KeyObject {
+  return generateKeyPairSync("ed25519").privateKey;
+}
+const signed = (o: Record<string, string>, k: KeyObject) => ({ ...o, signature: sign(null, jcsBytes(o), k).toString("hex") });
+
+// The proof of "Hello World!\n" that the OpenTimestamps project publishes
+// (opentimestamps-client, examples/hello-world.txt.ots).
+const REAL_OTS = Buffer.from(
+  "AE9wZW5UaW1lc3RhbXBzAABQcm9vZgC/ieLohOiSlAEIA7ogTlDRJuRnTABeBNguhMITZngK8fQ71Uo3gWtqs0AD8cgBAQAAAAHkgvnTLsw7pl" +
+  "e2nYmAEIV7VEV6kEl5gv9W+XxOxY5vmAEAAABrSDBFAiEAslOt0dHPkIRDOKR1oE/xP8nnvSQrB3Yt6gf1YIst42cCIACyaMqcM0KzdpzdBiiR" +
+  "MXzc74eqwxC2hV6dk4mOu+jsASECDY5NEH0rM5sAUO/dS0oJJFqgVgSPElOWN06moqsHCcb/////AmUz5gUAAAAAGXapFAvwV9QPu6Z0SGJRX1" +
+  "tVojEN5XcviKyghgEAAAAAABl2qRTwBoisAAAAAAgI8SCph/cWxTORPDFMeONdNYhMrJQ/pCysSdKyxp9AA/hfiAgI8SDexVs0h+Hj9yKkm1Wn" +
+  "eDIVhieF9KOss5KEYBn3HcZKnQgI8SCyyhj0heCAR44CXas9RktBbA4ey2Ypya786MghTQQkMggI8CARsOkGYRlv9LCBPD7aFBurXpFgSDe996" +
+  "DJ3zfbDjoRmAgI8CDDS8GkoQk//RSMAWseZkdCkU6Tnvq+TT01ZRWRSybZ4ggI8CDD5ufDjGn2ryTCvjTrrEglft5h7AohuVNeREMne+MGRggI" +
+  "8SAHmL+GBuAAJOXV1UvwyWD2Kd+52taRV0VbbyZSwOjegQgI8CA/mtptYLqiRABrsKrVFEitL6+51LZIegmZz/JrkfD1NggI8SDHAwGelZqN0/" +
+  "rvdIm7MoukhVdHWOcJHwFGTrZYcsl1yAgI8CDL/v/1E/+EuRXj/tb515lnZjD4Nk6ipsdVf62UpbXXiAgI8SAL4jcJhZkTur1EYLvd+O0hPnyH" +
+  "c6Sx+s4w+Kz98JO3BQgIAAWIlg1z1xkBA/fvFQ==",
+  "base64",
+);
+
+describe("a receipt tied to Bitcoin", () => {
+  const k = witnessKey();
+  const w: WitnessChoice = { url: "http://127.0.0.1:9", name: WIT, keyId: "k1", keyHex: Buffer.from((k.export({ format: "jwk" }) as { x: string }).x, "base64url").toString("hex") };
+  const receipt = (n: number) => signed({ type: "witness.checkpoint/1", witness: WIT, kid: "x", session_id: "wl1-x", count: String(n), last_entry_hash: tagged(sha(Buffer.from([n]))), received_at: "2026-12-22T00:00:00.000Z", public_key_id: "k1" }, k);
+  const rs = [1, 2, 3, 4, 5].map(receipt);
+  const t = new LogTree();
+  for (const r of rs) t.add(leafHash(jcsBytes(r)));
+  const batch = (over: Record<string, string> = {}) => signed({ type: "witness.anchor/1", witness: WIT, batch: "7", tree: "rfc6962-sha256", receipts: "5", root: tagged(t.root()), previous_batch_sha256: "", created_at: "2026-12-22T00:10:00.000Z", public_key_id: "k1", ...over }, k);
+  const proof = (i: number, height?: number, b = batch()) => {
+    const o = otsFor(sha(jcsBytes(b)), height);
+    return { merkle: o.merkle, doc: { type: "witness.anchor-proof/1", receipt: rs[i], leaf_index: i, path: t.path(i).map(tagged), batch: b, ots: { status: "complete", bitcoin_heights: [height], proof_base64: o.file.toString("base64") } } };
+  };
+
+  it("verifies, and names the block and merkle root the proof itself ends in", () => {
+    for (let i = 0; i < 5; i++) {
+      const p = proof(i, 900_123);
+      expect(checkAnchor(p.doc, rs[i]!, w)).toEqual({ batch: 7, createdAt: "2026-12-22T00:10:00.000Z", status: "complete", claims: [{ height: 900_123, merkleRoot: p.merkle }] });
+    }
+  });
+  it("goes by the proof, not by what the witness says about it", () => {
+    expect(checkAnchor(proof(0).doc, rs[0]!, w)).toMatchObject({ status: "pending", claims: [] });
+    const none = proof(0).doc;
+    expect(checkAnchor({ ...none, ots: { status: "complete", bitcoin_heights: [1], proof_base64: null } }, rs[0]!, w)).toMatchObject({ status: "failed", claims: [] });
+  });
+  it("refuses every mismatch", () => {
+    const good = proof(1, 5).doc;
+    const bad: [string, unknown, WitnessReceipt?][] = [
+      ["another receipt", good, rs[2]!],
+      ["not in the batch", { ...good, leaf_index: 2 }],
+      ["not in the batch", { ...good, path: good.path.slice(1) }],
+      ["signature", { ...good, batch: { ...good.batch, created_at: "2020-01-01T00:00:00.000Z" } }],
+      ["another kind", { ...good, batch: { ...signed({ ...batch(), type: "witness.checkpoint/1" }, k) } }],
+      ["not in the batch", { ...good, batch: batch({ root: tagged(sha(Buffer.from("x"))) }) }],
+      ["something else", { ...good, ots: { proof_base64: otsFor(sha(Buffer.from("x")), 5).file.toString("base64") } }],
+      ["not an OpenTimestamps", { ...good, ots: { proof_base64: "AAAA".repeat(20) } }],
+    ];
+    for (const [why, doc, r] of bad) expect(() => checkAnchor(doc, r ?? rs[1]!, w), why).toThrow(new RegExp(why));
+  });
+  it("reads a real proof down to the merkle root of a real block", () => {
+    const r = readOts(REAL_OTS);
+    expect(r.digest).toBe(sha(Buffer.from("Hello World!\n")).toString("hex"));
+    // Block 358391 as blockstream.info shows it, read on 22 December 2026.
+    expect(r.bitcoin).toEqual([{ height: 358391, merkleRoot: "8a1b66ecb7cbd07d8139a7e7d7f2c41aab1f5009b8364aaf61d03ad245e47e00" }]);
+  });
+  it("the proof reader refuses damaged files", () => {
+    const { file } = otsFor(sha(Buffer.from("x")), 77);
+    expect(readOts(file)).toMatchObject({ bitcoin: [{ height: 77 }], pending: ["https://cal.example"] });
+    for (let n = 0; n < file.length; n++) expect(() => readOts(file.subarray(0, n))).toThrow();
+    expect(() => readOts(Buffer.concat([file, Buffer.from([0])]))).toThrow(/extra bytes/);
+  });
+});
+
+describe("as tools an agent can call", () => {
+  it("records, checks and hands out receipts over stdio", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const replies = new Map<unknown, any>();
+    let buf = "";
+    output.on("data", (c) => {
+      buf += c;
+      for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+        const m = JSON.parse(buf.slice(0, i));
+        replies.set(m.id, m);
+        buf = buf.slice(i + 1);
+      }
+    });
+    const done = runWitnessMcp(log, opts, input, output);
+    const ask = async (id: number, method: string, params: unknown = {}) => {
+      input.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      for (let i = 0; i < 400 && !replies.has(id); i++) await new Promise((r) => setTimeout(r, 10));
+      return replies.get(id);
+    };
+    expect((await ask(1, "initialize", { protocolVersion: "2025-06-18" })).result.protocolVersion).toBe("2025-06-18");
+    expect((await ask(2, "tools/list")).result.tools.map((x: { name: string }) => x.name)).toEqual(["record_action", "check_log", "get_receipt", "get_log_id"]);
+    const r = (await ask(3, "tools/call", { name: "record_action", arguments: { action: { refund: "R-1" } } })).result;
+    expect(r.isError).toBeUndefined();
+    expect(checkActionReceipt(r.structuredContent.receipt, choice, Buffer.from(r.structuredContent.line)).entry).toBe(1);
+    expect((await ask(4, "tools/call", { name: "check_log" })).result.content[0].text).toContain("UNCHANGED");
+    expect(JSON.parse((await ask(5, "tools/call", { name: "get_receipt", arguments: { entry: 1 } })).result.content[0].text).entry).toBe(1);
+    expect((await ask(6, "tools/call", { name: "get_receipt", arguments: { entry: 9 } })).result.isError).toBe(true);
+    expect((await ask(7, "tools/call", { name: "nope" })).error.code).toBe(-32602);
+    expect((await ask(8, "nope")).error.code).toBe(-32601);
+    input.end();
+    expect(await done).toBe(0);
+  });
+});

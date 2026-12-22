@@ -329,6 +329,67 @@ records everything, blocks nothing, **observe-only by default**.
 Enforcement is opt-in (see step 6 below). **Fail-closed**: an
 unreadable or malformed policy file still denies all calls.
 
+## A receipt for every action
+
+For any program that keeps a log of what it did: an agent that sends refunds, changes records or
+buys things. Each entry gets a receipt signed by an outside witness, normally within seconds. The
+witness never gets the log. No account, no key to set up. In version 0.7.0 on npm this command
+does not exist yet; it comes with the next release.
+
+```
+chirindo witness agent.log --follow
+```
+
+or from code, before a step that must not happen unrecorded:
+
+```ts
+import { openWitnessedLog } from "@headlessoracle/chirindo/witness-log";
+
+const log = await openWitnessedLog("agent.log");
+await log.record({ refund: "R-1042", amount: "49.00" }, { require: true }); // rejects if there is no receipt
+await stripe.refunds.create(/* ... */);
+```
+
+| You have | Do this |
+|---|---|
+| a log file (one entry per line) | `chirindo witness agent.log --follow` |
+| a table in Postgres | [`examples/witness-postgres`](examples/witness-postgres/): the table, the export, one command |
+| Node | `openWitnessedLog(path).record(action)` |
+| another language | `chirindo witness record agent.log '{"refund":"R-1042"}'`: exit 0 means it has its receipt |
+| an agent that calls tools | `chirindo witness mcp agent.log`: `record_action`, `check_log`, `get_receipt`, `get_log_id` |
+| no lasting disk (containers, serverless) | set `CHIRINDO_LOG_SECRET` (`openssl rand -hex 32`); the log keeps its ID on any machine |
+
+**On the first day**, give the log ID it prints to whoever may need to check the log one day: a
+customer, an insurer, an auditor. They then check a copy themselves, straight with the witness:
+
+```
+chirindo witness check agent.log --id <log ID>
+```
+
+`UNCHANGED` (exit 0) means that entries 1 to N are what the witness saw. `CHANGED` (10) and
+`SHORTER` (11) mean that they aren't: an entry was edited, removed, added in the middle or cut
+off. `NOT CHECKED` is never a verdict on the log. For one entry, `chirindo witness receipt
+agent.log 12 --out r12.json` makes a file that `chirindo witness verify r12.json --entry line.txt`
+checks offline. It holds the entry's number, so a missing entry leaves a visible hole.
+
+**What is sent:** a count, one hash (the root of an RFC 6962 tree over the entries), an id, a time,
+a public key and a signature; plus, as with any request, your network address.
+
+**Bitcoin.** A witness that supports it ties its own receipts to Bitcoin in batches through
+OpenTimestamps. `check` and `verify` then name the block and, with `--bitcoin`, compare it. After
+that a receipt's age no longer rests on the witness's word or key.
+
+**What it doesn't show.** That an entry is true. What was never written to the log. Changes made
+before an entry had its receipt: `--follow` and `check` say which entries still wait. A log its owner
+started again under a new ID, which is why the ID is handed over on day one. One log may ask for 40
+receipts in a burst, then one every three minutes; each covers everything written until then, so in a
+long rush an entry can wait up to three minutes, and `require` refuses in the meantime.
+
+Beside the log a folder `.witness/` holds the log's private key, the entries' hashes and the receipts.
+Back it up; keep it out of git (it ignores itself). The format is
+[`docs/spec/witness-log-1.md`](docs/spec/witness-log-1.md). Another witness, for example
+[your own](#run-your-own-witness): `--witness <url> --witness-key <key>`.
+
 ## Witness
 
 A hash chain signed by the operator lets anyone detect edits, reordering,

@@ -1,0 +1,141 @@
+// The RFC 6962 section 2.1 Merkle tree over a log's entries, SHA-256
+// (docs/spec/witness-log-1.md section 2). Kept as levels of complete subtrees,
+// so that adding an entry, taking the root at any earlier size and building an
+// audit path cost O(log n) or a little more, however long the log is.
+
+import { createHash } from "node:crypto";
+
+const HASH = 32;
+const LEAF = Buffer.from([0]);
+const NODE = Buffer.from([1]);
+
+export function leafHash(entry: Buffer): Buffer {
+  return createHash("sha256").update(LEAF).update(entry).digest();
+}
+
+export function nodeHash(left: Buffer, right: Buffer): Buffer {
+  return createHash("sha256").update(NODE).update(left).update(right).digest();
+}
+
+export function tagged(h: Buffer): string {
+  return "sha256:" + h.toString("hex");
+}
+
+const TAGGED = /^sha256:[0-9a-f]{64}$/;
+
+export function untag(s: unknown): Buffer | null {
+  return typeof s === "string" && TAGGED.test(s) ? Buffer.from(s.slice(7), "hex") : null;
+}
+
+// Hashes end to end in one growing buffer.
+class HashList {
+  private buf = Buffer.alloc(64 * HASH);
+  length = 0;
+
+  push(h: Buffer): void {
+    if ((this.length + 1) * HASH > this.buf.length) {
+      const next = Buffer.alloc(this.buf.length * 2);
+      this.buf.copy(next);
+      this.buf = next;
+    }
+    h.copy(this.buf, this.length * HASH);
+    this.length++;
+  }
+
+  // A copy: the caller may keep it.
+  at(i: number): Buffer {
+    return Buffer.from(this.buf.subarray(i * HASH, (i + 1) * HASH));
+  }
+}
+
+export class LogTree {
+  // levels[k] holds the roots of the complete subtrees of 2^k leaves, in order.
+  private readonly levels: HashList[] = [new HashList()];
+
+  get size(): number {
+    return this.levels[0]!.length;
+  }
+
+  add(leaf: Buffer): void {
+    if (leaf.length !== HASH) throw new Error("a leaf hash is 32 bytes");
+    this.levels[0]!.push(leaf);
+    for (let k = 0; this.levels[k]!.length % 2 === 0; k++) {
+      const l = this.levels[k]!;
+      if (this.levels[k + 1] === undefined) this.levels.push(new HashList());
+      this.levels[k + 1]!.push(nodeHash(l.at(l.length - 2), l.at(l.length - 1)));
+    }
+  }
+
+  leaf(index: number): Buffer {
+    if (!Number.isInteger(index) || index < 0 || index >= this.size) throw new Error("leaf index out of range");
+    return this.levels[0]!.at(index);
+  }
+
+  // The root over the first `size` entries.
+  root(size = this.size): Buffer {
+    if (!Number.isInteger(size) || size < 1 || size > this.size) throw new Error("tree size out of range");
+    return this.range(0, size);
+  }
+
+  // RFC 6962 section 2.1.1, for the entry at `index` (from 0) in a tree of `size`.
+  path(index: number, size = this.size): Buffer[] {
+    if (!Number.isInteger(size) || size < 1 || size > this.size) throw new Error("tree size out of range");
+    if (!Number.isInteger(index) || index < 0 || index >= size) throw new Error("leaf index out of range");
+    const out: Buffer[] = [];
+    let lo = 0;
+    let hi = size;
+    while (hi - lo > 1) {
+      const mid = lo + split(hi - lo);
+      if (index < mid) {
+        out.push(this.range(mid, hi));
+        hi = mid;
+      } else {
+        out.push(this.range(lo, mid));
+        lo = mid;
+      }
+    }
+    return out.reverse();
+  }
+
+  // The hash of entries lo to hi-1. Every range asked for starts at a multiple
+  // of the smallest power of two that is not below its length, so a range whose
+  // length is a power of two is a stored subtree.
+  private range(lo: number, hi: number): Buffer {
+    const n = hi - lo;
+    const k = Math.log2(n);
+    if (Number.isInteger(k)) return this.levels[k]!.at(lo / n);
+    const mid = lo + split(n);
+    return nodeHash(this.range(lo, mid), this.range(mid, hi));
+  }
+}
+
+// The largest power of two below n (n >= 2).
+function split(n: number): number {
+  let k = 1;
+  while (k * 2 < n) k *= 2;
+  return k;
+}
+
+// RFC 9162 section 2.1.3.2: the root that `leaf` at `index` and `path` lead to in
+// a tree of `size`, or null when the path has the wrong length for that place.
+export function rootFromPath(leaf: Buffer, index: number, size: number, path: readonly Buffer[]): Buffer | null {
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(size) || index < 0 || index >= size) return null;
+  let fn = index;
+  let sn = size - 1;
+  let r = leaf;
+  for (const p of path) {
+    if (sn === 0) return null;
+    if (fn % 2 === 1 || fn === sn) {
+      r = nodeHash(p, r);
+      while (fn % 2 === 0 && fn !== 0) {
+        fn = Math.floor(fn / 2);
+        sn = Math.floor(sn / 2);
+      }
+    } else {
+      r = nodeHash(r, p);
+    }
+    fn = Math.floor(fn / 2);
+    sn = Math.floor(sn / 2);
+  }
+  return sn === 0 ? r : null;
+}
