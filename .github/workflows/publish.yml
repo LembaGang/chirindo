@@ -12,12 +12,18 @@ name: publish (staged, on demand)
 # (npm "trusted publishing", https://docs.npmjs.com/trusted-publishers). The
 # owner sets that up once, on npmjs.com: the package > Settings > Trusted
 # publishing > GitHub Actions, organization LembaGang, repository chirindo,
-# workflow publish.yml, and no action beyond the default "npm stage publish".
+# workflow publish.yml, environment npm, and no action beyond the default "npm
+# stage publish". The confirm word and the main check below are in this file, so
+# somebody who can push a branch could leave them out. What stops that person is
+# the owner's approval on npmjs.com, and the environment "npm" in this
+# repository's settings once it allows only main and asks for a reviewer.
 #
 # Two jobs on purpose. The first installs dependencies, builds and tests, and
 # has no identity to publish with. The second has that identity and runs none of
 # the repository's code: it takes the package that the first one packed, checks
-# its SHA-256 and hands it to npm.
+# its SHA-256, name and version and hands it to npm from an empty folder, unopened.
+#
+# To stage again, start a new run: "Re-run" uses the old commit.
 
 on:
   workflow_dispatch:
@@ -103,28 +109,33 @@ jobs:
     needs: pack
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: npm
     permissions:
       id-token: write # npm's trusted publishing; no other permission
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: package
           path: in
 
       - name: Check the package and stage it
         env:
+          VERSION: ${{ inputs.version }}
           FILE: ${{ needs.pack.outputs.file }}
           SHA256: ${{ needs.pack.outputs.sha256 }}
         run: |
+          [ "$FILE" = "headlessoracle-chirindo-$VERSION.tgz" ]
           echo "$SHA256  in/$FILE" | sha256sum --check
-          mkdir pkg && tar -xzf "in/$FILE" -C pkg --strip-components=1
-          cd pkg
-          npx --yes npm@12.2.3 stage publish --access public --ignore-scripts
+          tar -xzOf "in/$FILE" package/package.json | jq -e --arg v "$VERSION" '.name == "@headlessoracle/chirindo" and .version == $v'
+          # From an empty folder, so that nothing in the package is on npm's path,
+          # and with the registry named, so that nothing in it can choose another.
+          cd "$(mktemp -d)"
+          npx --yes npm@12.2.3 stage publish "$GITHUB_WORKSPACE/in/$FILE" --access public --ignore-scripts --registry=https://registry.npmjs.org/ --@headlessoracle:registry=https://registry.npmjs.org/
           {
             echo "Staged. Nobody can install it yet."
             echo "The package's owner approves it on npmjs.com, in the Staged Packages tab."
