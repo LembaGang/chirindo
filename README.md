@@ -406,12 +406,13 @@ file, so a receipt that the owner left out would not show. While the witness can
 Entries from the last hours have a receipt but no Bitcoin proof yet; `--bitcoin` then says up to which entry
 it confirms, and exits 5.
 
-**How many receipts.** The witness is free from a pool shared by everyone (its size is under
-[Witness accounts](#witness-accounts-v05-optional)). So one log asks for at most 40 receipts in a
-burst and then one every three minutes, 480 a day; each covers everything written until then. A log
-that is busier than that still gets every entry covered, but an entry can wait up to three minutes, and
-`require` refuses in the meantime. With two entries a refund, as above, that is 20 refunds in a burst. If your agent must not stop when the shared pool is used up or
-the witness can't be reached, don't use `require`: the entry is written either way and the next receipt
+**How many receipts.** Any number of entries is free: a receipt covers everything written until then. One
+log asks for at most 40 receipts at once and then one every three minutes. Headless Oracle's witness
+gives each log an allowance of its own for that, 600 new receipts a day, without an account (from the
+release that serves spec 0.7; before it, one pool shared by everyone). A log
+that is busier still gets every entry covered, but an entry can wait up to three minutes, and
+`require` refuses in the meantime. With two entries a refund, as above, that is 20 refunds in a burst. If your agent must not stop when the witness can't be reached or
+its safety limit over all free callers is used up, don't use `require`: the entry is written either way and the next receipt
 covers it. An [Evidence plan key](#witness-accounts-v05-optional) in `CHIRINDO_WITNESS_ACCOUNT_KEY`
 has a quota of its own.
 

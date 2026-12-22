@@ -48,8 +48,8 @@ import {
 } from "./state.js";
 import { LogTree, leafHash, tagged } from "./tree.js";
 
-// How often a log may ask for a receipt. The free pool is shared by everyone, so
-// one log takes at most 40 in a burst and then one every 3 minutes (480 a day).
+// How often a log may ask for a receipt: at most 40 in a burst and then one every 3
+// minutes, 520 in a day. Headless Oracle's witness gives each log 600 a day free.
 // Each covers every entry written so far, however many. An Evidence plan key has a
 // quota of its own: 200, then one every 110 seconds, stays inside the smallest one.
 export const BURST = 40;
@@ -636,9 +636,9 @@ export function explain(error: string | undefined, url?: string): string {
     case "witness_timeout":
       return `the witness${url === undefined ? "" : ` at ${url}`} could not be reached`;
     case "witness_unavailable":
-      return "the witness's free daily pool is used up or its store is down";
+      return "the witness's daily limit for free receipts is used up or its store is down";
     case "quota_exceeded":
-      return "the account's daily quota is used up";
+      return "today's allowance for this log or account is used up";
     case "RATE_LIMITED":
       return "too many requests from this network address in the last minute";
     case "witness_receipt_mismatch":
