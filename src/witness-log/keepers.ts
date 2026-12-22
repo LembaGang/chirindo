@@ -1,0 +1,272 @@
+// Whether two separate keepers vouch for the entries of one log: the witness this
+// package uses, and TrustNotch (trustnotch.com), whose proofs anyone can check.
+//
+// This is an independent reading of TrustNotch's published proof format 1 (its
+// OpenAPI file and its Apache-2.0 verifier, read on 22 December 2026). No code of
+// theirs is in it, and TrustNotch has no part in it. What their receipt says: an
+// Ed25519 signature over the RFC 6962 leaf hash of
+// {"account_id","content_hash","created_at","id"}. Their batch root is not signed, so
+// it is the signature that vouches; the batch only leads to Bitcoin.
+
+import { createHash, verify as cryptoVerify } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { witnessPubFromRaw } from "../witness.js";
+import { checkFiles, type CheckRequest, type CheckResult } from "./check.js";
+import { EntrySplitter } from "./log.js";
+import { readOts } from "./ots.js";
+import { EXIT, HO_WITNESS, WitnessLogError } from "./state.js";
+import { leafHash, rootFromPath } from "./tree.js";
+
+// As served at https://api.trustnotch.com/v1/keys and as shipped in their package.
+export const TRUSTNOTCH_KEYS: Readonly<Record<number, string>> = {
+  1: Buffer.from("DaR65DciMzcLewoQ+kEwCTz11fiws0HlulWiBzDF0xI=", "base64").toString("hex"),
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const HASH = /^[0-9a-f]{64}$/;
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/;
+
+export interface TrustNotchProof {
+  id: string;
+  account?: string | undefined;
+  contentHash: string;
+  createdAt: string;
+  signature: string; // hex
+  keyId: number;
+  // Only in a full proof, once the entry is in a batch.
+  batch?: { index: number; size: number; root: string; path: string[]; ots: string | null } | undefined;
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// A full proof (GET /v1/logs/{id}/proof) or the answer to POST /v1/logs. Undefined
+// when it is neither.
+export function readTrustNotch(v: unknown): TrustNotchProof | undefined {
+  if (!isObj(v)) return undefined;
+  if (typeof v["receipt_signature"] === "string" && typeof v["content_hash"] === "string") {
+    return {
+      id: String(v["id"]), account: typeof v["account_id"] === "string" ? v["account_id"] : undefined, contentHash: v["content_hash"], createdAt: String(v["created_at"]),
+      signature: Buffer.from(v["receipt_signature"], "base64").toString("hex"), keyId: Number(v["receipt_key_id"]),
+    };
+  }
+  const { entry: e, receipt: r, version } = v;
+  if (!isObj(e) || !isObj(r) || !isObj(version) || typeof e["content_hash"] !== "string") return undefined;
+  if (version["proof_format"] !== 1 || version["leaf_format"] !== 1) throw new WitnessLogError(EXIT.unreadable, "A TrustNotch proof is in a format this version doesn't know (it knows format 1).");
+  const i = v["inclusion"];
+  const a = v["anchor"];
+  return {
+    id: String(e["id"]), account: String(e["account_id"]), contentHash: e["content_hash"], createdAt: String(e["created_at"]), signature: String(r["signature"]), keyId: Number(r["key_id"]),
+    batch: isObj(i) && Array.isArray(i["audit_path"])
+      ? { index: Number(i["leaf_index"]), size: Number(i["tree_size"]), root: String(i["merkle_root"]), path: i["audit_path"].map(String), ots: isObj(a) && typeof a["ots_proof"] === "string" ? a["ots_proof"] : null }
+      : undefined,
+  };
+}
+
+export function trustNotchLeaf(p: { id: string; account: string; contentHash: string; createdAt: string }): Buffer {
+  return leafHash(Buffer.from(JSON.stringify({ account_id: p.account, content_hash: p.contentHash, created_at: p.createdAt, id: p.id }), "utf8"));
+}
+
+// Why TrustNotch's receipt can't be relied on, or null when it verifies.
+export function trustNotchFault(p: TrustNotchProof, keys: Readonly<Record<number, string>> = TRUSTNOTCH_KEYS): string | null {
+  if (p.account === undefined) return "it doesn't name the TrustNotch account; add --trustnotch-account <id>";
+  if (!UUID.test(p.id) || !UUID.test(p.account) || !HASH.test(p.contentHash) || !TIME.test(p.createdAt)) return "it is malformed";
+  const key = keys[p.keyId];
+  if (key === undefined) return `it was signed under TrustNotch key ${p.keyId}, which this version doesn't know`;
+  const leaf = trustNotchLeaf({ ...p, account: p.account });
+  if (!/^[0-9a-f]{128}$/.test(p.signature) || !cryptoVerify(null, leaf, witnessPubFromRaw(Buffer.from(key, "hex")), Buffer.from(p.signature, "hex"))) return "its signature does not verify";
+  if (p.batch !== undefined) {
+    const { index, size, root, path } = p.batch;
+    if (!HASH.test(root) || path.length > 64 || !path.every((x) => HASH.test(x))) return "its batch part is malformed";
+    const got = rootFromPath(leaf, index, size, path.map((x) => Buffer.from(x, "hex")));
+    if (got === null || got.toString("hex") !== root) return "it is not in the batch it names";
+  }
+  return null;
+}
+
+// The Bitcoin block a proof's timestamp claims, or null while there is none.
+export function trustNotchBlock(p: TrustNotchProof): { height: number; merkleRoot: string } | null {
+  if (p.batch === undefined || p.batch.ots === null || !/^([0-9a-f]{2})+$/.test(p.batch.ots)) return null;
+  const r = readOts(Buffer.from(p.batch.ots, "hex"));
+  if (r.digest !== p.batch.root) throw new WitnessLogError(EXIT.unreadable, "A TrustNotch proof's timestamp is for something else.");
+  return r.bitcoin[0] ?? null;
+}
+
+// SHA-256 of the JSON their service writes for a payload: Python's json.dumps with
+// sorted keys, no spaces and ensure_ascii=False. Undefined where Python and
+// JavaScript write numbers differently (fractions, exponents), since a guess could be
+// wrong.
+export function trustNotchPayloadHash(json: string): string | undefined {
+  if (/\d[.eE]/.test(json.replace(/"(?:[^"\\]|\\.)*"/g, '""'))) return undefined;
+  let bad = false;
+  const write = (v: unknown): string => {
+    if (typeof v === "number" && !Number.isSafeInteger(v)) bad = true;
+    if (Array.isArray(v)) return `[${v.map(write).join(",")}]`;
+    if (isObj(v)) return `{${Object.keys(v).sort(byCodePoint).map((k) => `${JSON.stringify(k)}:${write(v[k])}`).join(",")}}`;
+    return JSON.stringify(v);
+  };
+  const text = write(JSON.parse(json));
+  return bad ? undefined : createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function byCodePoint(a: string, b: string): number {
+  return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
+
+// Proofs from a file: one JSON document, a list, or one to a line.
+export function readProofs(path: string): TrustNotchProof[] {
+  const text = readFileSync(path, "utf8");
+  let docs: unknown[];
+  try {
+    const one: unknown = JSON.parse(text);
+    docs = Array.isArray(one) ? one : [one];
+  } catch {
+    try {
+      docs = text.split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as unknown);
+    } catch {
+      throw new WitnessLogError(EXIT.unreadable, `${path} holds no JSON proofs.`);
+    }
+  }
+  return docs.map((d, i) => {
+    const p = readTrustNotch(d);
+    if (p === undefined) throw new WitnessLogError(EXIT.unreadable, `Number ${i + 1} in ${path} is not a TrustNotch proof.`);
+    return p;
+  });
+}
+
+// What an entry could have been sent to TrustNotch as: its own bytes' hash, or, for
+// JSON, a payload that is the entry or one of its members. And the TrustNotch answers
+// the entry itself holds.
+function readEntry(line: Buffer): { hashes: Set<string>; held: TrustNotchProof[] } {
+  const hashes = new Set([createHash("sha256").update(line).digest("hex")]);
+  const held: TrustNotchProof[] = [];
+  let v: unknown;
+  const text = line.toString("utf8");
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return { hashes, held };
+  }
+  const add = (json: string): void => {
+    const h = trustNotchPayloadHash(json);
+    if (h !== undefined) hashes.add(h);
+  };
+  const walk = (x: unknown, depth: number): void => {
+    if (!isObj(x) || depth > 4) return;
+    const p = readTrustNotch(x);
+    if (p !== undefined) {
+      held.push(p);
+      return;
+    }
+    for (const y of Object.values(x)) walk(y, depth + 1);
+  };
+  walk(v, 0);
+  if (isObj(v) && !/\d[.eE]/.test(text.replace(/"(?:[^"\\]|\\.)*"/g, '""'))) {
+    add(text);
+    for (const m of Object.values(v)) {
+      add(JSON.stringify(m));
+      if (isObj(m)) for (const n of Object.values(m)) add(JSON.stringify(n));
+    }
+  }
+  return { hashes, held };
+}
+
+export interface KeepersRequest extends CheckRequest {
+  // Files of TrustNotch proofs. Answers held in the log's own entries are used too.
+  proofs?: string | undefined;
+  account?: string | undefined;
+  keys?: Readonly<Record<number, string>> | undefined;
+}
+
+export interface KeepersResult {
+  exit: number;
+  text: string;
+  both: number[];
+  witnessOnly: number[];
+  trustNotchOnly: number[];
+  neither: number[];
+  // Good TrustNotch receipts for content that no entry here has.
+  strays: string[];
+  witness: CheckResult;
+}
+
+export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
+  const w = await checkFiles(q);
+  const keys = q.keys ?? TRUSTNOTCH_KEYS;
+  const usable = (p: TrustNotchProof): TrustNotchProof => ({ ...p, account: p.account ?? q.account });
+  const proofs = (q.proofs === undefined ? [] : readProofs(q.proofs)).map(usable);
+  const bad: string[] = [];
+  const good = new Map<string, TrustNotchProof>(); // by content hash
+  const take = (p: TrustNotchProof): boolean => {
+    const fault = trustNotchFault(p, keys);
+    if (fault !== null) bad.push(`${UUID.test(p.id) ? p.id : "one proof"}: ${fault}`);
+    else good.set(p.contentHash, p);
+    return fault === null;
+  };
+  for (const p of proofs) take(p);
+
+  const entries: Buffer[] = [];
+  q.paths.forEach((path, i) => {
+    const s = new EntrySplitter();
+    for (const e of s.push(readFileSync(path))) entries.push(e);
+    if (i < q.paths.length - 1 || w.coveredThrough === entries.length + 1) for (const e of s.end()) entries.push(e);
+  });
+  // Entries whose older files weren't given are left out of the comparison.
+  const from = q.id === undefined && w.entries > entries.length ? w.entries - entries.length : 0;
+  const covered = w.verdict === "UNCHANGED" ? w.coveredThrough : 0;
+  const groups = { both: [] as number[], witnessOnly: [] as number[], trustNotchOnly: [] as number[], neither: [] as number[] };
+  const used = new Set<string>();
+  let uncompared = 0;
+  entries.forEach((line, i) => {
+    const n = from + i + 1;
+    const { hashes, held } = readEntry(line);
+    let byTrustNotch = false;
+    for (const h of hashes) {
+      if (!good.has(h)) continue;
+      used.add(h);
+      byTrustNotch = true;
+    }
+    for (const p of held.map(usable)) {
+      if (!take(p)) continue;
+      used.add(p.contentHash);
+      if (!byTrustNotch && !hashes.has(p.contentHash)) uncompared++;
+      byTrustNotch = true;
+    }
+    (n <= covered ? (byTrustNotch ? groups.both : groups.witnessOnly) : byTrustNotch ? groups.trustNotchOnly : groups.neither).push(n);
+  });
+  const strays = [...good].filter(([h]) => !used.has(h)).map(([, p]) => p.id);
+
+  const total = entries.length;
+  const own = w.witness.keyHex === HO_WITNESS.keyHex;
+  const wName = own ? "Headless Oracle's witness" : `the witness ${w.witness.name}`;
+  const lines: string[] = [];
+  if (total > 0 && groups.both.length === total) {
+    lines.push(`TWO KEEPERS: ${wName} and TrustNotch both vouch for ${total === 1 ? "entry" : "all"} ${total === 1 ? spans(groups.both) : `${total} entries`}.${own ? " They are separate companies." : " Whether the two are separate is for you to judge."}`);
+  } else if (groups.both.length > 0) lines.push(`TWO KEEPERS FOR SOME: ${wName} and TrustNotch both vouch for ${spans(groups.both)} of ${total} entries.`);
+  else lines.push("NOT TWO KEEPERS: no entry is vouched for by both.");
+  if (groups.witnessOnly.length > 0) lines.push(`Only ${wName}: ${spans(groups.witnessOnly)}.`);
+  if (groups.trustNotchOnly.length > 0) lines.push(`Only TrustNotch: ${spans(groups.trustNotchOnly)}.`);
+  if (groups.neither.length > 0) lines.push(`Nobody outside: ${spans(groups.neither)}.`);
+  if (strays.length > 0) lines.push(`TrustNotch vouches for ${strays.length} entr${strays.length === 1 ? "y" : "ies"} that ${strays.length === 1 ? "is" : "are"} not in this log (${strays.slice(0, 3).join(", ")}${strays.length > 3 ? ", ..." : ""}). They may belong to another log of the same account, or were left out or changed here.`);
+  if (uncompared > 0) lines.push(`In ${uncompared} of them TrustNotch's receipt is part of the entry, and the content it was given couldn't be compared with the entry's own words.`);
+  for (const b of bad.slice(0, 5)) lines.push(`TrustNotch receipt NOT USED: ${b}.`);
+  if (bad.length > 5) lines.push(`${bad.length - 5} more TrustNotch receipts were not used.`);
+  const blocks = [...good.values()].map(trustNotchBlock).filter((b) => b !== null);
+  if (blocks.length > 0) lines.push(`${blocks.length} of ${good.size} TrustNotch proofs claim a Bitcoin block (first: ${blocks[0]!.height}, merkle root ${blocks[0]!.merkleRoot}). Compare it with any block explorer.`);
+  lines.push("", `${wName}: ${w.text}`, "", "What each one shows: TrustNotch's receipt is for one entry by itself. The witness's is for the whole log so far, so it also shows each entry's place and that none is missing.");
+  const exit = w.exit === EXIT.changed || w.exit === EXIT.shorter ? w.exit : groups.both.length === total && total > 0 && strays.length === 0 && bad.length === 0 ? EXIT.ok : EXIT.waiting;
+  return { exit, text: lines.join("\n"), ...groups, strays, witness: w };
+}
+
+// "entries 1 to 3, 7"
+function spans(n: readonly number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < n.length; ) {
+    let j = i;
+    while (j + 1 < n.length && n[j + 1] === n[j]! + 1) j++;
+    out.push(i === j ? String(n[i]) : `${n[i]} to ${n[j]}`);
+    i = j + 1;
+  }
+  const shown = out.length > 12 ? [...out.slice(0, 12), "..."] : out;
+  return `${n.length === 1 ? "entry" : "entries"} ${shown.join(", ")}`;
+}

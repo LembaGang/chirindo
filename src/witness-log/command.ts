@@ -5,6 +5,7 @@ import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "no
 import { basename } from "node:path";
 import { findDuplicateMember, strictJsonParse } from "../vendor/recorder/index.js";
 import { checkFiles, unusable } from "./check.js";
+import { checkKeepers } from "./keepers.js";
 import { EntrySplitter, LogWriter, POLL_MS, Pump, entryLine, explain, openWitnessedLog, receiptFromDisk } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
 import { checkActionReceipt, countOf, fetchAnchor, readBlocks, type AnchorCheck } from "./receipt.js";
@@ -20,6 +21,7 @@ export const WITNESS_USAGE = `chirindo witness: an outside, signed receipt for e
   chirindo witness receipt <log> <number>    the receipt for one entry, as a file to hand over [--out <file>]
   chirindo witness check <log>...            compare a log with what the witness saw [--id <log ID>] [--receipts <file>]
   chirindo witness verify <receipt.json>     check a receipt for one entry [--entry <the entry, or the log>] [--bitcoin]
+  chirindo witness keepers <log>...          which entries two separate keepers vouch for: the witness, and TrustNotch [--trustnotch <proofs>]
   chirindo witness id <log>                  print the log ID to give to a customer, insurer or auditor
   chirindo witness mcp <log>                 the same as tools an agent can call (MCP, stdio)
 
@@ -59,6 +61,7 @@ const ALLOWED: Record<string, readonly string[]> = {
   record: [],
   receipt: ["out"],
   check: ["id", "receipts", "json", "bitcoin"],
+  keepers: ["id", "receipts", "trustnotch", "trustnotch-account", "json"],
   verify: ["entry", "json", "bitcoin"],
   id: [],
   mcp: [],
@@ -122,6 +125,12 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
     case "check":
       if (pos.length === 0) usage("check takes the log, or all its files with the oldest first");
       return await check(pos, { id: str("id"), receipts: str("receipts"), json, bitcoin }, witness, io);
+    case "keepers": {
+      if (pos.length === 0) usage("keepers takes the log, or all its files with the oldest first");
+      const { witness: seen, text, ...facts } = await checkKeepers({ paths: pos, id: str("id"), receipts: str("receipts"), witness, proofs: str("trustnotch"), account: str("trustnotch-account") });
+      io.out(json ? JSON.stringify({ ...facts, witness_verdict: seen.verdict, text }) + "\n" : text + "\n");
+      return facts.exit;
+    }
     case "verify":
       if (pos.length !== 1) usage("verify takes one receipt file");
       return await verify(pos[0]!, str("entry"), { json, bitcoin }, witness, io);

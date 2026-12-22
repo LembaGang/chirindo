@@ -1,0 +1,137 @@
+// Two keepers for one log: the witness, and proofs in TrustNotch's published format
+// 1. No whole real TrustNotch proof is published, so whole ones here are signed with a
+// key made for the run; the leaf is checked against the example in their docs.
+
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
+import { checkKeepers, readTrustNotch, trustNotchFault, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
+import { openWitnessedLog } from "../src/witness-log/log.js";
+import { LogTree } from "../src/witness-log/tree.js";
+
+let root: string;
+let rw: RunningWitness;
+let opts: { url: string; key: string; name: string };
+let log: string;
+const k = generateKeyPairSync("ed25519").privateKey;
+const keys = { 9: Buffer.from((k.export({ format: "jwk" }) as { x: string }).x, "base64url").toString("hex") };
+const account = "01a015d6-69e4-7100-9731-db878bda2336";
+
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "wk-"));
+  rw = await startReferenceWitness({ port: 0, dir: join(root, "w"), name: "witness.test" });
+  const j = (await (await fetch(`${rw.url}/v5/keys`)).json()) as { keys: { public_key: string }[] };
+  opts = { url: rw.url, key: j.keys[0]!.public_key, name: "witness.test" };
+});
+afterAll(async () => {
+  await rw.close();
+  rmSync(root, { recursive: true, force: true });
+});
+beforeEach(() => void (log = join(mkdtempSync(join(root, "t-")), "agent.log")));
+
+const sha = (x: string) => createHash("sha256").update(x, "utf8").digest("hex");
+let n = 0;
+// What POST /v1/logs answers, and the whole proof for it.
+function trustNotch(contentHash: string, others = 0) {
+  const e = { id: `01a015d7-2d97-74d2-9d02-${String(++n).padStart(12, "0")}`, account, contentHash, createdAt: "2026-12-22T17:06:58.582994Z" };
+  const leaf = trustNotchLeaf(e);
+  const sig = sign(null, leaf, k);
+  const t = new LogTree();
+  t.add(leaf);
+  for (let i = 0; i < others; i++) t.add(createHash("sha256").update(String(i)).digest());
+  return {
+    answer: { id: e.id, content_hash: contentHash, created_at: e.createdAt, receipt_signature: sig.toString("base64"), receipt_key_id: 9 },
+    proof: {
+      version: { proof_format: 1, leaf_format: 1 },
+      entry: { id: e.id, account_id: account, content_hash: contentHash, created_at: e.createdAt },
+      leaf_hash: leaf.toString("hex"),
+      receipt: { signature: sig.toString("hex"), key_id: 9 },
+      inclusion: { leaf_index: 0, tree_size: t.size, merkle_root: t.root().toString("hex"), audit_path: t.path(0, t.size).map((b) => b.toString("hex")) },
+      anchor: { ots_status: "pending", bitcoin_block_height: null, bitcoin_block_hash: null, bitcoin_tx_id: null, confirmations: 0, ots_proof: null },
+    },
+  };
+}
+
+async function record(actions: unknown[]) {
+  const l = await openWitnessedLog(log, { witness: opts });
+  const out = await Promise.all(actions.map((a) => l.record(a)));
+  await l.close();
+  return out;
+}
+
+describe("TrustNotch's format", () => {
+  it("gives the leaf that their docs print", () => {
+    // https://trustnotch.com/docs/ section 3, read on 22 December 2026.
+    const leaf = trustNotchLeaf({ id: "01a015d7-2d97-74d2-9d02-b268349a9c56", account, contentHash: ["eb3bca757a55f2d2c8640195882504a8", "62e1e11c9f3fb399fce74e2893a825d8"].join(""), createdAt: "2026-08-18T17:06:58.582994Z" });
+    expect(leaf.toString("hex").startsWith("b78311af2fc8d109113e9996d880653b")).toBe(true);
+  });
+  it("refuses every alteration", () => {
+    const { proof, answer } = trustNotch(sha("x"), 6);
+    expect(trustNotchFault(readTrustNotch(proof)!, keys)).toBeNull();
+    expect(trustNotchFault({ ...readTrustNotch(answer)!, account }, keys)).toBeNull();
+    expect(trustNotchFault(readTrustNotch(answer)!, keys)).toMatch(/account/);
+    expect(trustNotchFault(readTrustNotch(proof)!)).toMatch(/doesn't know/); // their real key
+    const bad = (f: (p: typeof proof) => void) => {
+      const p = structuredClone(proof);
+      f(p);
+      return trustNotchFault(readTrustNotch(p)!, keys);
+    };
+    expect(bad((p) => (p.entry.content_hash = sha("y")))).toMatch(/signature/);
+    expect(bad((p) => (p.entry.created_at = "2026-12-22T17:06:58.582995Z"))).toMatch(/signature/);
+    expect(bad((p) => (p.entry.created_at = "2026-12-22T17:06:58Z"))).toMatch(/malformed/);
+    expect(bad((p) => (p.entry.id = p.entry.id.toUpperCase()))).toMatch(/malformed/);
+    expect(bad((p) => (p.inclusion.leaf_index = 1))).toMatch(/not in the batch/);
+    expect(bad((p) => p.inclusion.audit_path.pop())).toMatch(/not in the batch/);
+    expect(() => readTrustNotch({ ...proof, version: { proof_format: 2, leaf_format: 1 } })).toThrow(/format/);
+  });
+  it("hashes a payload as Python's json.dumps(sort_keys, no spaces, ensure_ascii=False) does", () => {
+    // Computed with Python 3 for these payloads.
+    expect(trustNotchPayloadHash('{"payload":1,"b":[true,null,"é\\u0001\\"/"],"a":{"z":-3,"y":""}}')).toBe("f45f2c39b16710f6215b21b857b7ed5159a15fed8c3f5a383deb8511a7695d53");
+    expect(trustNotchPayloadHash('{"amount":49.00}')).toBeUndefined();
+    expect(trustNotchPayloadHash('{"amount":"49.00"}')).toBe(sha('{"amount":"49.00"}'));
+    expect(trustNotchPayloadHash('{"n":12345678901234567890}')).toBeUndefined();
+  });
+});
+
+describe("two keepers for one log", () => {
+  it("says so only when both vouch for every entry", async () => {
+    const got = await record([{ refund: "R-1" }, { refund: "R-2" }, "words"]);
+    // One sent as the line's hash, one as its payload, one as the hash of the words.
+    const proofs = [trustNotch(sha(got[0]!.line)), trustNotch(sha('{"refund":"R-2"}'), 3), trustNotch(sha('"words"'))].map((t) => t.proof);
+    const file = log + ".proofs";
+    writeFileSync(file, proofs.map((p) => JSON.stringify(p)).join("\n"));
+    const all = await checkKeepers({ paths: [log], witness: opts, proofs: file, keys });
+    expect(all).toMatchObject({ exit: 0, both: [1, 2, 3], strays: [] });
+    expect(all.text).toContain("TWO KEEPERS: ");
+    expect(all.text).toContain("Whether the two are separate is for you to judge");
+    writeFileSync(file, JSON.stringify(proofs.slice(0, 2)));
+    const some = await checkKeepers({ paths: [log], witness: opts, proofs: file, keys });
+    expect(some).toMatchObject({ exit: 5, both: [1, 2], witnessOnly: [3] });
+    expect(some.text).toContain("TWO KEEPERS FOR SOME");
+    expect((await checkKeepers({ paths: [log], witness: opts, keys })).text).toContain("NOT TWO KEEPERS");
+  });
+  it("names an entry TrustNotch has and the log doesn't, and a changed log", async () => {
+    const got = await record(["a", "b"]);
+    const file = log + ".proofs";
+    writeFileSync(file, JSON.stringify([...got.map((g) => trustNotch(sha(g.line)).proof), trustNotch(sha("left out")).proof]));
+    const r = await checkKeepers({ paths: [log], witness: opts, proofs: file, keys });
+    expect(r).toMatchObject({ exit: 5, both: [1, 2] });
+    expect(r.strays).toHaveLength(1);
+    writeFileSync(log, got[0]!.line + "\n" + got[1]!.line.replace('"b"', '"B"') + "\n");
+    const c = await checkKeepers({ paths: [log], witness: opts, proofs: file, keys });
+    expect(c).toMatchObject({ exit: 10, both: [], trustNotchOnly: [1], neither: [2] });
+  });
+  it("a log of TrustNotch's own answers needs no other file", async () => {
+    const got = await record([{ did: { tool: "refund", id: "R-1" }, trustnotch: trustNotch(sha('{"id":"R-1","tool":"refund"}')).answer }, { trustnotch: trustNotch(sha("salted")).answer }]);
+    expect(got).toHaveLength(2);
+    const r = await checkKeepers({ paths: [log], witness: opts, account, keys });
+    expect(r).toMatchObject({ exit: 0, both: [1, 2] });
+    expect(r.text).toContain("In 1 of them");
+    const none = await checkKeepers({ paths: [log], witness: opts, keys });
+    expect(none).toMatchObject({ exit: 5, both: [] });
+    expect(none.text).toContain("--trustnotch-account");
+  });
+});

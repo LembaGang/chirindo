@@ -402,6 +402,23 @@ folder can be lost, because the log is written out whole each time (a database e
 `CHIRINDO_LOG_SECRET` (`openssl rand -hex 32`): the same secret and file name give the same log ID on
 any machine. One log, one place: two copies written under one ID are a fork, and both stop.
 
+**Two keepers.** A witness is one company with one key, ours included. When a log matters, let two
+keepers that have nothing to do with each other vouch for it: then neither can be leaned on, fail or
+disappear alone. If you use [TrustNotch](https://trustnotch.com), append what it answers to a file and
+witness that file, or witness the log you have:
+
+```
+chirindo witness trustnotch.log --follow
+chirindo witness keepers trustnotch.log --trustnotch-account <your account id>
+```
+
+`keepers` checks both sides and says which entries both vouch for, which only one does, and whether
+TrustNotch vouches for an entry that isn't in the log. TrustNotch's receipt is for one entry by itself;
+the witness's is for the whole log, so it also shows that no entry is missing. The entry is matched by
+the hash TrustNotch was given: SHA-256 of the log line, or of the JSON payload in it. This is our own
+reading of their published format 1, tested with a key of our own because no whole real proof is
+published; TrustNotch has no part in it.
+
 **What it doesn't show.** That an entry is true. What was never written to the log. Changes made
 before an entry had its receipt: `--follow` and `check` say which entries have none. A log its owner
 started again under a new ID, which is why the ID is handed over on day one. And one entry's receipt
