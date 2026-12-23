@@ -209,7 +209,7 @@ describe("chirindo witness successor", () => {
       expect((await run(["successor", log, next], flags)).code).toBe(0);
       expect(linesOf(log)).toHaveLength(5);
       expect(await run(["successor", log, join(root, "logs", "agent-3.log")], flags)).toMatchObject({ code: 2, err: expect.stringContaining("names another successor already") });
-    });
+    }, 20_000); // three runs, and each looks for 1.5 s whether something still writes the old log
   }
 
   it("without the recovery key the log can still go on, and nothing confirms it", async () => {
