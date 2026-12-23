@@ -16,7 +16,7 @@ import { checkFiles, spans, type CheckRequest, type FilesResult } from "./check.
 import { EntrySplitter, piecesOf } from "./files.js";
 import { readOts } from "./ots.js";
 import { countOf } from "./receipt.js";
-import { conclude, quoted, type Finding } from "./say.js";
+import { conclude, quoted, refused, type Finding } from "./say.js";
 import { EXIT, WitnessLogError } from "./state.js";
 import { leafHash, rootFromPath } from "./tree.js";
 
@@ -270,6 +270,17 @@ export interface KeepersResult {
 
 export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   const w = await checkFiles(q);
+  // What the log's own check found stands, whatever is wrong with TrustNotch's part.
+  try {
+    return await besides(q, w);
+  } catch (e) {
+    const found: Finding[] = [{ ...refused(e), more: ["", `The witness: ${w.text}`] }];
+    if (w.exit !== EXIT.ok) found.push({ exit: w.exit, verdict: w.verdict, first: w.text.split("\n")[0]! });
+    return { ...conclude(found), both: [], witnessOnly: [], trustNotchOnly: [], neither: [], unmatched: [], payloadOnly: [], misdated: [], erased: (w.erased ?? []).map((x) => x.entry), notGiven: w.first - 1, strays: [], witness: w };
+  }
+}
+
+async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult> {
   const keys = q.keys ?? TRUSTNOTCH_KEYS;
   const bad: string[] = [];
   const good = new Map<string, TrustNotchProof>(); // by TrustNotch's id

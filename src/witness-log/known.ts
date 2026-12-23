@@ -11,9 +11,9 @@ import { MAX_WAITS, MAX_WAIT_MS } from "../witness.js";
 
 export class KnownWitness {
   private pins: PinnedWitness;
-  private readonly seen = new Map<string, Strings>();
+  private seen = new Map<string, Strings>();
   // Every key that was pinned or pledged: a change to any other can't apply.
-  private readonly pledged = new Set<string>();
+  private pledged = new Set<string>();
   private readonly unnamed: boolean;
   private made: KeyHistory | undefined;
   // Whether the witness was asked for its key changes, and answered.
@@ -54,9 +54,7 @@ export class KnownWitness {
     if (this.pins.keys.length === 0) throw new WitnessLogError(EXIT.unreadable, noKey(this.pins));
     this.made ??= followHandovers(this.pins, [...this.seen.values()]);
     const { conflict } = this.made;
-    if (conflict !== undefined) {
-      throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: two conflicting key changes of the witness: update the package. ${conflict.why}, so nothing it signed can be relied on until a newer version knows the right key. Keep both statements:\n${conflict.statements.map((s) => escaped(JSON.stringify(s))).join("\n")}`);
-    }
+    if (conflict !== undefined) throw conflictOf(conflict);
     return this.made;
   }
 
@@ -92,6 +90,19 @@ export class KnownWitness {
     const { applied, conflict } = this.made;
     const count = new Set([...applied, ...(conflict?.statements ?? [])]);
     return fresh.filter((s) => count.has(s));
+  }
+
+  // The same for changes that came with a log. When they contradict what is known, the
+  // witness's own answers stand, and the contradiction is returned: nothing handed over may keep
+  // those from being used.
+  learnGiven(statements: readonly unknown[]): WitnessLogError | null {
+    const { pins, seen, pledged, made } = this;
+    [this.seen, this.pledged] = [new Map(seen), new Set(pledged)];
+    this.learn(statements);
+    if (this.made?.conflict === undefined || made?.conflict !== undefined) return null;
+    const { conflict } = this.made;
+    Object.assign(this, { pins, seen, pledged, made });
+    return conflictOf(conflict);
   }
 
   // A key given without its ID gets the one that it signs under.
@@ -144,6 +155,9 @@ export class KnownWitness {
     return Array.isArray(list) ? this.learn(list) : [];
   }
 }
+
+const conflictOf = (c: NonNullable<KeyHistory["conflict"]>): WitnessLogError =>
+  new WitnessLogError(EXIT.unreadable, `NOT CHECKED: two conflicting key changes of the witness: update the package. ${c.why}, so nothing it signed can be relied on until a newer version knows the right key. Keep both statements:\n${c.statements.map((s) => escaped(JSON.stringify(s))).join("\n")}`);
 
 export const keyUnknown = (w: KnownWitness): string => `it isn't known whether the witness's signing key has been replaced since: the witness at ${quoted(w.url)} gave no answer to that (${w.why})`;
 

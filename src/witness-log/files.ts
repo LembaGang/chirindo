@@ -8,7 +8,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, createGunzip, gunzipSync } from "node:zlib";
 import { fromLaterVersion, readErased, readNotice, type Announced, type Erased } from "./erased.js";
 import { quoted } from "./say.js";
-import { NONE } from "./seal.js";
+import { NONE, type Leaves } from "./seal.js";
 import { EXIT, WitnessLogError } from "./state.js";
 import { atOnce, type Work } from "./store.js";
 import { SUCCESSOR_TYPE } from "./successor.js";
@@ -25,6 +25,9 @@ const CHUNK = 1 << 18;
 const MAX_UNPACKED = 1 << 30;
 // The longest entry that a check takes in.
 const MAX_ENTRY = 1 << 26;
+
+export const unknownKind = (entry: number): string =>
+  `entry ${entry} is a line of a kind that this version doesn't know. A newer version of the package made it, or somebody with the log's key wrote it.`;
 
 // Splits bytes into entries as section 1 of the spec says.
 export class EntrySplitter {
@@ -70,11 +73,19 @@ export class EntrySplitter {
   }
 }
 
+interface OwnLine {
+  at: number;
+  erased: Erased | null;
+  notice: Announced[] | null;
+  // The number that a line of a kind unknown here is signed for.
+  later: number | null;
+}
+
 // Entries by their hashes, and the text of those that may be lines of the package's own:
 // what these mean depends on the number that they stand at.
 export class Entries extends HashList {
   private readonly own: { at: number; line: Buffer }[] = [];
-  private read: { logId: string; lines: { at: number; erased: Erased | null; later: number | null }[] } | undefined;
+  private read: { logId: string; lines: OwnLine[] } | undefined;
 
   static of(lines: readonly Buffer[]): Entries {
     const out = new Entries();
@@ -102,11 +113,12 @@ export class Entries extends HashList {
 
   // What each of those lines says for this log. Read once: a check asks for every place that
   // the files may begin at.
-  private lines(logId: string): { at: number; erased: Erased | null; later: number | null }[] {
+  private lines(logId: string): OwnLine[] {
     if (this.read?.logId !== logId || this.read.lines.length !== this.own.length) {
-      const one = ({ at, line }: { at: number; line: Buffer }) => {
+      const one = ({ at, line }: { at: number; line: Buffer }): OwnLine => {
         const erased = readErased(line, logId);
-        return { at, erased, later: erased === null ? fromLaterVersion(line, logId) : null };
+        const notice = erased === null ? readNotice(line, logId) : null;
+        return { at, erased, notice, later: erased === null && notice === null ? fromLaterVersion(line, logId) : null };
       };
       this.read = { logId, lines: this.own.map(one) };
     }
@@ -118,24 +130,32 @@ export class Entries extends HashList {
     return this.lines(logId).flatMap(({ erased }) => (erased === null ? [] : [erased]));
   }
 
-  // The erased entries among these, when the first is entry `first` of the log.
-  erased(first: number, logId: string): Map<number, Erased> {
-    const out = new Map<number, Erased>();
-    for (const { at, erased: e, later } of this.lines(logId)) {
-      if (e?.entry === first + at) out.set(e.entry, e);
-      else if (later === first + at) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: entry ${first + at} is a line of a kind that this version doesn't know, signed with the log's key. A newer version of the package made it: update the package.`);
+  // The erased entries among these, when the first is entry `first` of the log, and the first
+  // line at its own number that this version can't read.
+  marks(first: number, logId: string): { erased: Map<number, Erased>; later?: number } {
+    const erased = new Map<number, Erased>();
+    let later: number | undefined;
+    for (const { at, erased: e, later: n } of this.lines(logId)) {
+      if (e?.entry === first + at) erased.set(e.entry, e);
+      else if (n === first + at) later ??= n;
     }
-    return out;
+    return { erased, ...(later === undefined ? {} : { later }) };
+  }
+
+  // The same for a writer, who can't go on behind such a line.
+  erased(first: number, logId: string): Map<number, Erased> {
+    const { erased, later } = this.marks(first, logId);
+    if (later !== undefined) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${unknownKind(later)} Update the package.`);
+    return erased;
   }
 
   // The erasures announced among these, each with the number of the entry that does so.
   notices(first: number, logId: string): (Announced & { by: number })[] {
-    return this.own.flatMap(({ at, line }) => (readNotice(line, logId) ?? []).map((a) => ({ ...a, by: first + at })));
+    return this.lines(logId).flatMap(({ at, notice }) => (notice ?? []).map((a) => ({ ...a, by: first + at })));
   }
 
   // As they are kept beside the log: an erased entry by the leaf that it states.
-  kept(first: number, logId: string): HashList {
-    const gone = this.own.length === 0 ? NONE : this.erased(first, logId);
+  kept(first: number, logId: string, gone: Leaves = this.own.length === 0 ? NONE : this.erased(first, logId)): HashList {
     if (gone.size === 0) return this;
     const out = Buffer.from(this.bytes);
     for (const [n, { leaf }] of gone) leaf.copy(out, (n - first) * HASH);
@@ -159,6 +179,8 @@ export interface FileEntries {
   first?: Buffer | undefined; // the first entry
   // Entries that may close the log, with their place among these, from 0.
   closing: { at: number; entry: Buffer }[];
+  // Why the file couldn't be read to its end. These are the entries before that place.
+  fault?: WitnessLogError;
 }
 
 class Reading {
@@ -256,17 +278,27 @@ export async function* piecesOf(path: string, limits: boolean): AsyncGenerator<B
   }
 }
 
-// The same as entriesOf for whoever checks such a file.
-export async function readLog(path: string, closed: boolean, limits: boolean): Promise<FileEntries> {
+// The same as entriesOf for whoever checks such a file. What stops it is part of the answer.
+export async function readGiven(path: string, closed: boolean, limits: boolean): Promise<FileEntries> {
   const r = new Reading();
-  // Text that differs from line to line takes more than a byte an entry, packed.
-  const most = limits && path.endsWith(".gz") ? 1_000_000 + (statSync(path, { throwIfNoEntry: false })?.size ?? 0) : Infinity;
-  for await (const c of piecesOf(path, limits)) {
-    r.push(c);
-    if (r.count > most) throw new TooMuch(`${quoted(path)} unpacks to more than ${most} entries, too many for a file of its size`);
-    if (limits && r.waiting > MAX_ENTRY) throw new TooMuch(`${quoted(path)} has a line of more than 64 MB`);
+  try {
+    // Text that differs from line to line takes more than a byte an entry, packed.
+    const most = limits && path.endsWith(".gz") ? 1_000_000 + (statSync(path, { throwIfNoEntry: false })?.size ?? 0) : Infinity;
+    for await (const c of piecesOf(path, limits)) {
+      r.push(c);
+      if (r.count > most) throw new TooMuch(`${quoted(path)} unpacks to more than ${most} entries, too many for a file of its size`);
+      if (limits && r.waiting > MAX_ENTRY) throw new TooMuch(`${quoted(path)} has a line of more than 64 MB`);
+    }
+  } catch (e) {
+    return { ...r.end(false), unfinished: Buffer.alloc(0), fault: cantRead(path, e) };
   }
   return r.end(closed);
+}
+
+export async function readLog(path: string, closed: boolean, limits: boolean): Promise<FileEntries> {
+  const f = await readGiven(path, closed, limits);
+  if (f.fault !== undefined) throw f.fault;
+  return f;
 }
 
 // The entries of a file, or none when it can't be read: that is said where it matters.

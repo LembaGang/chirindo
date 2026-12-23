@@ -93,8 +93,10 @@ const EXTRA = 50_000;
 // line, so more than one start can fit a receipt. The answer is the first that fits
 // all of them, else the one under which most of the entries are unchanged. Null when none
 // fits any: then nothing shows where the entries belong.
-// `leaves` gives those that are known without the entry, once its number is.
-export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints: readonly FileStart[], receipts: readonly WitnessReceipt[], leaves: (first: number) => Leaves = () => NONE): PartResult | null {
+// `leaves` gives those that are known without the entry, once its number is. `stops` gives the
+// number from which on nothing can be compared for another reason. Without `fromOne` entry 1 is
+// left out: the caller has tried it.
+export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints: readonly FileStart[], receipts: readonly WitnessReceipt[], leaves: (first: number) => Leaves = () => NONE, stops: (first: number) => number | undefined = () => undefined, fromOne = true): PartResult | null {
   const salted = (at: number): Buffer | null => {
     const salt = salts.salt(at);
     return leaves(at).get(at)?.leaf ?? (salt === null ? null : sealedLeaf(salt, hashes[0]!));
@@ -102,23 +104,23 @@ export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints:
   if (hashes.length === 0 || receipts.length === 0) return null;
   const sorted = [...receipts].sort((a, b) => Number(a["count"]) - Number(b["count"]));
   const top = Number(sorted.at(-1)!["count"]);
-  const one = salted(1);
+  const one = fromOne ? salted(1) : null;
   const told = new Map(hints.map((h) => [[h.first, h.firstLeaf.toString("hex"), ...h.before.map((b) => b.toString("hex"))].join(), h]));
   const starts = [...(one === null ? [] : [{ first: 1, before: [], firstLeaf: one }]), ...told.values()].sort((a, b) => a.first - b.first);
   const work = { left: 2 * hashes.length + EXTRA };
   const unchanged = (r: PartResult): number => r.through - r.first + 1;
   let best: PartResult | null = null;
   for (const start of starts) {
-    if (work.left <= 0) break;
+    if (work.left-- <= 0) break;
     if (salted(start.first)?.equals(start.firstLeaf) !== true) continue;
-    const r = compareFrom(hashes, salts, start, sorted, leaves(start.first), start.first === 1 ? { left: Infinity } : work);
+    const r = compareFrom(hashes, salts, start, sorted, leaves(start.first), start.first === 1 ? { left: Infinity } : work, stops(start.first));
     if (r?.through === top) return r;
     if (r !== null && (best === null || unchanged(r) > unchanged(best))) best = r;
   }
   return best;
 }
 
-function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, before }: FileStart, sorted: readonly WitnessReceipt[], leaves: Leaves, work: { left: number }): PartResult | null {
+function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, before }: FileStart, sorted: readonly WitnessReceipt[], leaves: Leaves, work: { left: number }, stop?: number): PartResult | null {
   const tree = new PartialTree(first - 1, before);
   const entries = first - 1 + hashes.length;
   const out: PartResult = { first, through: first - 1, entries };
@@ -140,6 +142,7 @@ function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, befo
   if (ok) {
     let i = 0;
     for (const salt of salts.walk(first, entries)) {
+      if (tree.size + 1 === stop) break;
       const known = leaves.get(tree.size + 1);
       if (salt === null && known === undefined) {
         out.noKey = tree.size + 1;

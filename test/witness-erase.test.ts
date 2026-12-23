@@ -544,7 +544,7 @@ describe("who might misuse it", () => {
     const at = join(dir, "x.log");
     copyFileSync(log, at);
     copyFileSync(proofFileFor(log), `${at}.witness`);
-    expect(await run(["check", at], { id: logId })).toMatchObject({ code: 4, err: expect.stringContaining("update the package") });
+    expect(await run(["check", at], { id: logId })).toMatchObject({ code: 4, first: expect.stringMatching(/Entries 1 to 2 were compared: unchanged\. Update the package, and ask the owner\.$/) });
   });
 
   it("an owner who erases before a receipt covers the entry gets nothing signed for it", async () => {

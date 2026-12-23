@@ -5,9 +5,9 @@
 
 import type { KeyObject } from "node:crypto";
 import { jcs } from "../vendor/recorder/index.js";
-import { READING_KEY_TYPE, SALT_LEVELS, SaltSource, checkReadingKeyLine, logIdOf, readingKeyLine, type LogHeader, type SaltNode } from "./seal.js";
+import { HEADER_TYPE, READING_KEY_TYPE, SALT_LEVELS, SaltSource, checkReadingKeyLine, logIdOf, readingKeyLine, type LogHeader, type SaltNode } from "./seal.js";
 import { HEX32, TAGGED, allStrings, decimal, keyHex, readLine, sha256, signatureHolds, signatureOver, thumbprint } from "./signed.js";
-import { SUCCESSOR_TYPE } from "./successor.js";
+import { PREDECESSOR_TYPE, SUCCESSOR_TYPE } from "./successor.js";
 import { tagged, untag } from "./tree.js";
 
 export const ERASED_TYPE = "witness.erased/1";
@@ -76,11 +76,18 @@ export function readNotice(line: Buffer, logId: string): Announced[] | null {
   return out;
 }
 
+// The types of docs/spec/witness-log-1.md. A line of one of these is read, or it is an entry
+// like all the rest.
+const KNOWN: readonly unknown[] = [
+  SUCCESSOR_TYPE, PREDECESSOR_TYPE, ERASED_TYPE, NOTICE_TYPE, HEADER_TYPE, READING_KEY_TYPE,
+  "witness.checkpoint/1", "witness.action/1", "witness.anchor/1", "witness.anchor-proof/1", "witness.key-handover/1", "witness.file/1",
+];
+
 // The entry that a line of a kind that a later version made is for: this log's key signed it
-// for that place, and its type is none of those that have an effect here. Null for any other.
+// for that place, and its type is none of those that are known here. Null for any other.
 export function fromLaterVersion(line: Buffer, logId: string): number | null {
   const v = readLine(line, "witness.");
-  if (v === null || v["type"] === SUCCESSOR_TYPE || v["type"] === ERASED_TYPE || v["log_id"] !== logId || !(decimal(v["entry"], EVERY) >= 1)) return null;
+  if (v === null || KNOWN.includes(v["type"]) || v["log_id"] !== logId || !(decimal(v["entry"], EVERY) >= 1)) return null;
   return signedBy(v, logId) ? Number(v["entry"]) : null;
 }
 

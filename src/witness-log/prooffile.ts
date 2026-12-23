@@ -47,26 +47,40 @@ const MAX_FILE = 256 << 20;
 const MAX_LINE = 1 << 20;
 const MAX_LINES = 1_000_000;
 
+// Told of a line that can't be used, or that the rest isn't read. Reading goes on when it returns.
+type OnFault = (e: WitnessLogError) => void;
+const stop: OnFault = (e) => {
+  throw e;
+};
+
 // The lines of a file that somebody handed over, each with its number, and whether it ends
 // with a newline. One at a time: many small lines take many times the file's size in memory.
-function* linesOf(path: string, limits: boolean): Generator<{ text: string; line: number; ended: boolean }> {
+function* linesOf(path: string, limits: boolean, bad: OnFault = stop): Generator<{ text: string; line: number; ended: boolean }> {
   const name = quoted(path);
   const fd = openSync(path, "r");
   try {
-    if (limits && fstatSync(fd).size > MAX_FILE) throw new TooMuch(`${name} holds more than 256 MB`);
     let rest = Buffer.alloc(0);
     let line = 0;
+    let size = 0;
+    let over = false; // in a line that is too long, up to its end
+    if (limits && fstatSync(fd).size > MAX_FILE) bad(new TooMuch(`${name} holds more than 256 MB`));
     for (const c of chunksOf(fd)) {
+      if (limits && (size += c.length) > MAX_FILE) return;
       const all = Buffer.concat([rest, c]);
       let at = 0;
       for (let nl = all.indexOf(10); nl >= 0; nl = all.indexOf(10, at)) {
-        if (++line > MAX_LINES && limits) throw new TooMuch(`${name} holds more than a million lines`);
-        if (limits && nl - at > MAX_LINE) throw new TooMuch(`${name} has more than 1 MB in line ${line}`);
-        yield { text: all.toString("utf8", at, nl), line, ended: true };
+        if (++line > MAX_LINES && limits) return bad(new TooMuch(`${name} holds more than a million lines`));
+        if (limits && !over && nl - at > MAX_LINE) bad(new TooMuch(`${name} has more than 1 MB in line ${line}`));
+        else if (!over) yield { text: all.toString("utf8", at, nl), line, ended: true };
+        over = false;
         at = nl + 1;
       }
-      rest = all.subarray(at);
-      if (limits && rest.length > MAX_LINE) throw new TooMuch(`${name} has more than 1 MB in line ${line + 1}`);
+      rest = over ? Buffer.alloc(0) : all.subarray(at);
+      if (limits && rest.length > MAX_LINE) {
+        bad(new TooMuch(`${name} has more than 1 MB in line ${line + 1}`));
+        over = true;
+        rest = Buffer.alloc(0);
+      }
     }
     if (rest.length > 0) yield { text: rest.toString("utf8"), line: line + 1, ended: false };
   } finally {
@@ -87,8 +101,9 @@ export function proofFileLimit(path: string): TooMuch | null {
 
 // Reads a proof file, one that somebody handed over (`given`), or the one beside a log, which
 // a program may be writing at this moment: there the last line may be half written. `limits`:
-// it may be a stranger's.
-export function readEvidence(path: string, given: boolean, limits = true): Evidence {
+// it may be a stranger's. A check gives `bad`: a line that can't be used is then told, and all
+// the others count.
+export function readEvidence(path: string, given: boolean, limits = true, bad: OnFault = stop): Evidence {
   const out: Evidence = { receipts: [], proofs: [], handovers: [], statements: [], files: [], keys: [], erased: new Map(), keysThrough: 0 };
   const name = quoted(path);
   const have = new Set<unknown>();
@@ -98,13 +113,13 @@ export function readEvidence(path: string, given: boolean, limits = true): Evide
     have.add(sig);
     out.receipts.push(r as WitnessReceipt);
   };
-  for (const { text, line, ended } of linesOf(path, limits)) {
-    if (text.trim() === "") continue;
+  const read = (text: string, line: number, ended: boolean): void => {
+    if (text.trim() === "") return;
     let v: unknown;
     try {
       v = JSON.parse(text);
     } catch {
-      if (!ended && !given) continue;
+      if (!ended && !given) return;
       throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} is damaged${ended ? "" : ": the file was cut short"}. ${given ? "Ask for it again." : `If this is your own log, move the file away and run chirindo witness on the log: it is made again.`}`);
     }
     if (!isObject(v)) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} is not JSON of the kind this file holds.`);
@@ -155,14 +170,21 @@ export function readEvidence(path: string, given: boolean, limits = true): Evide
       }
       default: // a kind that this version doesn't know
     }
+  };
+  for (const { text, line, ended } of linesOf(path, limits, bad)) {
+    try {
+      read(text, line, ended);
+    } catch (e) {
+      bad(e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} can't be read (${quoted((e as Error).message)}).`));
+    }
   }
   return out;
 }
 
 // The one beside a log. Null when there is none.
-export function evidenceBeside(log: string, limits = false): Evidence | null {
+export function evidenceBeside(log: string, limits = false, bad?: OnFault): Evidence | null {
   const path = proofFileFor(log);
-  return existsSync(path) ? readEvidence(path, false, limits) : null;
+  return existsSync(path) ? readEvidence(path, false, limits, bad) : null;
 }
 
 // The log that a proof file belongs to, from its first line; undefined without a file.

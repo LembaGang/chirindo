@@ -408,8 +408,8 @@ describe("the answer names what matters, and accuses nobody without a reason", (
     w.rows = rs;
     const flags = { id: l.id, "reading-key": l.readingKey.toString("hex") };
     expect(await check(put(fresh(), "agent.log", textOf(l), [l.header, ...rs]), flags)).toMatchObject({ code: 0, first: "UNCHANGED: entries 1 to 2 are what the witness saw." });
-    expect(await check(put(fresh(), "agent.log", textOf(l)), flags)).toMatchObject({ code: 6, err: expect.stringMatching(/isn't|is not the reading key of .*, or the log has a recovery key too.*--reading-key --whole/) });
-    expect(await check(put(fresh(), "agent.log", textOf(l), [l.header, ...rs]), { ...flags, "reading-key": rnd(2) + "0".repeat(63) })).toMatchObject({ code: 6, err: expect.stringContaining("is not the reading key of") });
+    expect(await check(put(fresh(), "agent.log", textOf(l)), flags)).toMatchObject({ code: 6, first: expect.stringMatching(/isn't|is not the reading key of .*, or the log has a recovery key too.*--reading-key --whole/) });
+    expect(await check(put(fresh(), "agent.log", textOf(l), [l.header, ...rs]), { ...flags, "reading-key": rnd(2) + "0".repeat(63) })).toMatchObject({ code: 6, first: expect.stringContaining("is not the reading key of") });
   });
 
   it("somebody with the log's key got ahead of its owner: the reader is told that this may be so, and what to ask", async () => {
@@ -446,8 +446,8 @@ describe("the answer names what matters, and accuses nobody without a reason", (
       expect((await check(right, { id: l.id })).code).toBe(5);
       for (const wrong of [[path, a, b, c], [a, b, c, path], [b, c, a, path], [a, b, path], [b, a, path, c]]) {
         const r = await check(wrong, { id: l.id });
-        expect(r, wrong.join()).toMatchObject({ code: 2, err: expect.stringMatching(/^NOT CHECKED: the files look to be in the wrong order: /) });
-        expect(r.err.trim().endsWith(`oldest first, so: ${right.filter((p) => wrong.includes(p)).join(" ")}`), r.err).toBe(true);
+        expect(r, wrong.join()).toMatchObject({ code: 2, first: expect.stringMatching(/^NOT CHECKED: the files look to be in the wrong order: /) });
+        expect(r.first.endsWith(`oldest first, so: ${right.filter((p) => wrong.includes(p)).join(" ")}`), r.first).toBe(true);
       }
       writeFileSync(b, text(1).replace("e10", "X"));
       expect((await check(right, { id: l.id })).code).toBe(10);
@@ -521,13 +521,14 @@ describe("limits", () => {
       const piece = gzipSync(Buffer.alloc(32 << 20, line));
       writeFileSync(`${path}.1.gz`, Buffer.concat(Array.from({ length: times }, () => piece)));
       const from = performance.now();
-      expect(await check([`${path}.1.gz`, path], { id: l.id })).toMatchObject({ code: 4, first: expect.stringContaining(why) });
+      // The part that was read says something else than the witness saw, and that comes first.
+      expect(await check([`${path}.1.gz`, path], { id: l.id })).toMatchObject({ code: 10, out: expect.stringContaining(why) });
       expect(performance.now() - from).toBeLessThan(20_000);
     };
     await packed(Buffer.from("x".repeat(9999) + "\n"), 33, "unpacks to more than 1 GB");
     await packed(Buffer.from("x\n"), 33, "entries, too many for a file of its size");
     writeFileSync(`${path}.1.gz`, gzipSync(Buffer.alloc(65 << 20, "x")));
-    expect(await check([`${path}.1.gz`, path], { id: l.id })).toMatchObject({ code: 4, first: expect.stringContaining("has a line of more than 64 MB") });
+    expect(await check([`${path}.1.gz`, path], { id: l.id })).toMatchObject({ code: 4, first: expect.stringMatching(/has a line of more than 64 MB.*No entry before that could be compared/) });
   }, 90_000);
 
   it("a list longer than its newest count allows", async () => {

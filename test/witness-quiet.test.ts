@@ -46,7 +46,7 @@ it("without the log: exit 0 while receipts come, 9 when none came for longer, an
   later(23.9);
   expect((await ask()).code).toBe(0);
   later(8);
-  expect(await ask()).toMatchObject({ code: 9, first: `QUIET: no new entry was put on record for 31 hours: the newest receipt is from ${seen}. Either nothing was logged, or the program that gets the receipts stopped.` });
+  expect(await ask()).toMatchObject({ code: 9, first: `QUIET: no new entry was put on record for 31 hours: the newest receipt is from ${seen}. Either nothing was logged, or the program that gets the receipts stopped, or it got none: a free limit was used up, or the witness couldn't be reached.` });
   const json = JSON.parse((await ask("24h", { json: true })).out) as object;
   expect(json).toMatchObject({ exit: 9, quiet: true, verdict: "QUIET", coveredThrough: 3, lastSeen: seen });
   for (const f of ["receipts", "firstSeen", "missing"]) expect(json).not.toHaveProperty(f); // one receipt can't tell

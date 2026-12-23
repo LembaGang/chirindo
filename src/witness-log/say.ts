@@ -1,7 +1,7 @@
 // How a check's answer is put together: what comes from outside is printed by `quoted`
 // alone, and `conclude` alone chooses the first line, the verdict and the exit code.
 
-import { worst } from "./state.js";
+import { EXIT, WitnessLogError, worst } from "./state.js";
 
 // Control and format characters, what breaks a line or turns its direction, half a pair.
 const ODD = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
@@ -29,6 +29,20 @@ export function inCommand(name: string): string {
 
 // What an answer that ended early begins with, when it doesn't say so itself.
 export const refusal = (text: string): string => (/^NOT [A-Z]/.test(text) ? text : `NOT CHECKED: ${text}`);
+
+// The words for an error, also for one of the file system.
+export function errorText(e: unknown): string {
+  if (e instanceof WitnessLogError) return e.message;
+  const { code, path, message } = e as NodeJS.ErrnoException;
+  if (typeof code !== "string" || path === undefined) return `chirindo witness: ${message}`;
+  return `Can't use ${quoted(path)}: ${code}.${code === "EACCES" ? " This user may not read it or write there. To follow a log that another user writes, link it into a folder of your own (ln -s <log> .) and name the link: the key and the proof file then stand there." : ""}`;
+}
+
+// An error as a finding, so that it ends one part of an answer and not what else there is to say.
+export function refused(e: unknown): Finding {
+  const first = refusal(errorText(e));
+  return { exit: e instanceof WitnessLogError ? e.exit : EXIT.usage, verdict: /^NOT [A-Z]+/.exec(first)![0], first };
+}
 
 export interface Finding<V extends string = string> {
   exit: number;

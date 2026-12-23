@@ -442,7 +442,7 @@ describe("the receipt for one entry", () => {
     expect((await run(["verify", f], { entry: log })).out).toContain("VALID: this entry was number 2");
     expect((await run(["verify", f], { entry: lines(1, 2).trim() })).out).toContain("VALID: this entry was number 2");
     writeFileSync(e, lines(3, 7));
-    expect((await run(["verify", f], { entry: e })).err).toContain("NOT FOUND");
+    expect((await run(["verify", f], { entry: e })).out).toContain("NOT FOUND");
     expect((await run(["receipt", log, "4"])).code).toBe(2);
   });
 });
@@ -1113,7 +1113,7 @@ describe("the whole log, when the witness is gone", () => {
     for (const c of [["check", log], [log]]) {
       const r = await run(c);
       expect(r.code).toBe(4);
-      expect(r.err).toMatch(/is damaged.*[Mm]ove the file away and run chirindo witness/);
+      expect(r.out + r.err).toMatch(/is damaged.*[Mm]ove the file away and run chirindo witness/);
     }
     rmSync(proofFileFor(log));
     expect((await run([log])).out).toContain("WITNESSED: 2 entries");

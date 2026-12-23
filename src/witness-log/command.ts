@@ -20,7 +20,7 @@ import { olderFiles } from "./older.js";
 import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLimit, proofFileLogId, readEvidence } from "./prooffile.js";
 import { ProofKeeper, usableProofs } from "./proofs.js";
 import { checkActionReceipt, checkStatement, countOf, fetchAnchor, receiptFault, type ActionReceipt } from "./receipt.js";
-import { conclude, inCommand, quoted, refusal, type Finding } from "./say.js";
+import { conclude, errorText, inCommand, quoted, refusal, refused, type Finding } from "./say.js";
 import { logIdOf, sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
 import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mustAgree, mustBeALog, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
@@ -30,12 +30,12 @@ import { tagged } from "./tree.js";
 
 export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin", "offline", "sealed", "whole", "lost-key", "overtaken", "yes", "no-limits"] as const;
 
-export const EXIT_TABLE = `Exit codes, for every command. When several apply, the first of 10, 11, 12, 4, 6, 3, 9, 5, 8, 7 counts, and the first line of the answer is about that one:
+export const EXIT_TABLE = `Exit codes, for every command. When several apply, the first of 10, 11, 12, 2, 4, 6, 3, 9, 5, 8, 7 counts, and the first line of the answer is about that one:
    0  fine: every entry given is covered by a receipt and unchanged, and the witness signed for no more
    2  usage: something given that can't be used as it is, or the files named in the wrong order
    3  the witness (or with --bitcoin a block explorer) wasn't reached, or didn't say whether its signing key was replaced
    4  a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, what entry 1 says of an earlier log is false, or --before names a log that this one doesn't go on from
-   5  unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names
+   5  unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names, or an entry that the log says was erased is still there
    6  the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for
    7  --offline: fine, but the witness wasn't asked
    8  fine, but a Bitcoin proof is overdue (older than 48 hours)
@@ -264,8 +264,7 @@ export async function runWitnessCli(args: WitnessCliArgs, given: WitnessCliIo = 
     return await run(args, io);
   } catch (e) {
     if (e instanceof WitnessLogError) return failed(e.exit, e.message);
-    const { code, path } = e as NodeJS.ErrnoException;
-    return failed(EXIT.usage, typeof code === "string" && path !== undefined ? `Can't use ${quoted(path)}: ${code}.${code === "EACCES" ? " This user may not read it or write there. To follow a log that another user writes, link it into a folder of your own (ln -s <log> .) and name the link: the key and the proof file then stand there." : ""}` : `chirindo witness: ${(e as Error).message}`);
+    return failed(EXIT.usage, errorText(e));
   }
 }
 
@@ -762,7 +761,12 @@ async function check(paths: string[], o: CheckFlags, w: WitnessOptions, io: Witn
   const r = paths.length === 0 ? await checkSilence({ id: o.id!, maxAgeMs: o.maxAgeMs!, witness: w, onWait: waiting(io) }) : await checkFiles({ ...q, paths, witness: w, onWait: waiting(io) });
   if (json) io.out(jsonText({ ...checkFacts(r), text: r.text }));
   else io.out(r.text + "\n" + ((r.verdict === "UNCHANGED" || r.verdict === "ERASED") && o.id === undefined ? "Checked under the ID kept beside the log. If you were given an ID earlier, check with --id.\n" : ""));
-  const older = r.exit !== EXIT.ok && o.id === undefined && o.from === undefined && paths.length === 1 ? olderFiles(paths[0]!) : [];
+  let older: string[] = [];
+  try {
+    if (r.exit !== EXIT.ok && o.id === undefined && o.from === undefined && paths.length === 1) older = olderFiles(paths[0]!);
+  } catch {
+    /* only a hint, and the answer is out */
+  }
   if (older.length > 0) io.err(`This log was rotated, and its older files belong to it. All of it: chirindo witness check ${[...older, paths[0]!].map(inCommand).join(" ")}${flagsFor(r.witness)}\n`);
   return r.exit;
 }
@@ -772,28 +776,35 @@ async function check(paths: string[], o: CheckFlags, w: WitnessOptions, io: Witn
 async function batches(path: string | undefined, json: boolean, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
   const dir = path === undefined ? undefined : stateDirFor(path);
   if (dir !== undefined && !hasState(dir)) throw new WitnessLogError(EXIT.usage, "This log has no witness yet, so nothing is kept beside it. Without a log: chirindo witness batches");
-  const ev = path === undefined ? null : evidenceBeside(path);
+  // What can't be used of what was kept is said, and the rest is looked for all the same.
+  const found: Finding[] = [];
+  const bad = (e: unknown): void => void (found.length > 0 || found.push(refused(e)));
+  const ev = path === undefined ? null : evidenceBeside(path, false, bad);
   const witness = witnessNamed(w, dir === undefined ? undefined : loadIdentity(dir).witness);
   void witness.history; // says so when there is no key to check with
   await witness.ask(undefined, undefined, (ms) => waiting(io)(ms, null));
-  witness.learn(ev?.handovers ?? []);
-  const known: Strings[] = dir === undefined || ev === null ? [] : [...keptStatements(dir), ...ev.statements, ...usableProofs(ev.proofs, ev.receipts, witness).good.map((g) => g.statement)];
-  for (const s of known) {
+  const conflict = witness.learnGiven(ev?.handovers ?? []);
+  if (conflict !== null) bad(conflict);
+  const kept: Strings[] = dir === undefined || ev === null ? [] : [...keptStatements(dir), ...ev.statements, ...usableProofs(ev.proofs, ev.receipts, witness).good.map((g) => g.statement)];
+  const known = kept.filter((s) => {
     try {
       checkStatement(s, witness);
+      return true;
     } catch (e) {
-      throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: a statement kept beside the log can't be used: ${(e as Error).message}.`);
+      bad(new WitnessLogError(EXIT.unreadable, `NOT CHECKED: a statement kept beside the log can't be used: ${(e as Error).message}.`));
+      return false;
     }
-  }
+  });
   const r = await checkBatches(witness, { known, onWait: (ms, at) => io.err(`The witness asks to wait ${Math.round(ms / 1000)} s. Checked up to batch ${at} so far.\n`) });
-  const { text, twoHistories, ...facts } = r;
-  if (json) io.out(jsonText({ ...facts, witness: witness.name, witness_key: witness.key, ...(twoHistories === undefined ? {} : { two_histories: twoHistories }), text }));
+  const { twoHistories, ...facts } = r;
+  const { exit, verdict, text } = found.length === 0 ? r : conclude([{ exit: r.exit, verdict: r.verdict, first: r.text }, ...found]);
+  if (json) io.out(jsonText({ ...facts, exit, verdict, witness: witness.name, witness_key: witness.key, ...(twoHistories === undefined ? {} : { two_histories: twoHistories }), text }));
   else {
     io.out(text + "\n");
-    if (known.length > 0 && r.exit === EXIT.ok) io.out("Every statement kept beside this log is in it.\n");
+    if (known.length > 0 && exit === EXIT.ok) io.out("Every statement kept beside this log is in it.\n");
     if (twoHistories !== undefined) io.out(twoHistories.map((s) => jsonText(s)).join(""));
   }
-  return r.exit;
+  return exit;
 }
 
 // The entry's bytes: given as text, from a file that holds just it, or found in the
@@ -844,7 +855,8 @@ async function verify(path: string, o: { entry: string | undefined; receipts: st
     }
     doc = wrapped.receipt;
   }
-  const inLog = o.entry === undefined ? undefined : await entryFrom(o.entry, doc as { leaf_hash?: unknown } | null, !o.noLimits);
+  const found: Finding[] = [];
+  const inLog = o.entry === undefined ? undefined : await entryFrom(o.entry, doc as { leaf_hash?: unknown } | null, !o.noLimits).catch((e: unknown) => void found.push(refused(e)));
   if (inLog) entry = inLog;
   const witness = witnessNamed(w);
   const says = (doc as { witness_receipt?: Record<string, unknown> } | null)?.witness_receipt?.["witness"];
@@ -854,34 +866,51 @@ async function verify(path: string, o: { entry: string | undefined; receipts: st
   void witness.history;
   if (!o.offline) await witness.ask(undefined, undefined, (ms) => waiting(io)(ms, null));
   if (o.receipts !== undefined) {
-    const ev = readEvidence(o.receipts, true, !o.noLimits);
+    const bad: unknown[] = [];
+    const ev = readEvidence(o.receipts, true, !o.noLimits, (e) => void bad.push(e));
     const of = (doc as { log_id?: unknown } | null)?.log_id;
-    if (ev.header === undefined || logIdOf(ev.header) !== of) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: ${quoted(o.receipts)} ${ev.header === undefined ? "is no log's proof file" : "is the proof file of another log than this receipt's"}. Leave out --receipts, or give the one of ${quoted(of)}.`);
-    witness.learn(ev.handovers);
+    if (ev.header === undefined || logIdOf(ev.header) !== of) bad.push(new WitnessLogError(EXIT.usage, `NOT CHECKED: ${quoted(o.receipts)} ${ev.header === undefined ? "is no log's proof file" : "is the proof file of another log than this receipt's"}. Leave out --receipts, or give the one of ${quoted(of)}.`));
+    else {
+      const conflict = witness.learnGiven(ev.handovers);
+      if (conflict !== null) bad.push(conflict);
+    }
+    if (bad.length > 0) found.push(refused(bad.at(-1)));
   }
   // After a theft of the witness's key, the batches up to its last genuine one decide.
   const stolen = witness.history.eras.find((e) => e.end?.reason === "key_stolen")?.end;
   const batch = (doc as { anchor?: { batch?: Strings } } | null)?.anchor?.batch;
   const batches = stolen !== undefined && batch !== undefined && !o.offline ? await batchesAfter(witness, batch, stolen.lastBatch) : [];
+  const say = (facts: object, notes: readonly string[] = []): number => {
+    const { exit, verdict, text: all } = conclude(found, notes);
+    io.out(o.json ? jsonText({ verdict, exit, ...facts, text: all }) : `${all}\n`);
+    return exit;
+  };
   let r;
   try {
     r = checkActionReceipt(doc, witness, entry, batches);
   } catch (e) {
-    return unusable(e);
+    if (found.length === 0) return unusable(e);
+    found.push({ exit: EXIT.unreadable, verdict: "NOT VALID", first: `NOT VALID: ${(e as Error).message}.` });
+    return say({});
   }
+  // The entry given couldn't be looked at, and this isn't about any other.
+  if (inLog === undefined && o.entry !== undefined) return say({});
   const verdict = r.entryChecked ? "VALID" : "SEALED";
   const first = r.entryChecked
     ? `VALID: this entry was number ${r.entry} in log ${r.logId}. The witness signed for it on ${r.receivedAt}.`
-    : `SEALED: the entry could not be compared, so this says neither that it is right nor that it is wrong. The receipt itself is signed by the witness: some entry was number ${r.entry} in log ${r.logId} by ${r.receivedAt}. ${entry === undefined ? "To check the entry, add --entry <its line, or the log>, or ask for a receipt that holds it." : "This receipt holds no salt, and without it an entry can't be compared: ask for one that holds the entry."}`;
-  const found: Finding[] = [];
-  const base = (exit: number, more = ""): void => void found.push({ exit, verdict, first: first + more });
+    : `SEALED: the entry could not be compared, so this says neither that it is right nor that it is wrong. The receipt itself is signed by the witness: some entry was number ${r.entry} in log ${r.logId} by ${r.receivedAt}. ${(doc as { salt?: unknown }).salt === undefined ? `This receipt holds no salt, and without it ${inLog === null ? "nothing can be compared" : "an entry can't be compared: ask for a receipt that holds the entry"}.` : "To check the entry, add --entry <its line, or the log>."}`;
+  let tail = "";
+  const exits: number[] = [];
   const notes = r.entryChecked ? [`The entry, in its writer's words: ${quoted(r.entry_text)}`, "Compare the log ID with the one you were given: anybody can start a log."] : [];
   if (inLog === null) notes.push(`The log's owner has erased this entry in the log since${r.entryChecked ? ". This receipt still shows what it said" : ""}.`);
   if (o.bitcoin) {
     const btc = await compareWithBitcoin(r.anchor, r.receivedAt, r.receivedAt);
     if (btc.exit === EXIT.unreadable || btc.exit === EXIT.unreachable) found.push({ exit: btc.exit, verdict: "NOT CHECKED", first: `NOT CHECKED: ${btc.text}` });
     else notes.push(btc.text);
-    if (btc.exit === EXIT.overdue) base(btc.exit, " Its Bitcoin proof is OVERDUE.");
+    if (btc.exit === EXIT.overdue) {
+      exits.push(btc.exit);
+      tail += " Its Bitcoin proof is OVERDUE.";
+    }
   } else if (r.anchor !== undefined && r.anchor.claims.length > 0) {
     notes.push(`It also claims Bitcoin block ${r.anchor.claims[0]!.height}, merkle root ${r.anchor.claims[0]!.merkleRoot}. Add --bitcoin to compare, or look the block up yourself.`);
   } else notes.push("It holds no Bitcoin block yet, so it rests on the witness's signature.");
@@ -893,14 +922,11 @@ async function verify(path: string, o: { entry: string | undefined; receipts: st
   if (r.extends === 0 && r.count > 1) notes.push(`The first ${r.count} entries were first seen then; earlier changes wouldn't show.`);
   for (const h of witness.history.applied) notes.push(`The witness changed its signing key from ${h["from_key_id"]} to ${h["to_key_id"]} on ${h["effective_at"]} (${h["reason"]!.replace("_", " ")}); this receipt still counts.`);
   if (o.offline) {
-    base(EXIT.offline, " The witness was NOT asked.");
+    exits.push(EXIT.offline);
+    tail += " The witness was NOT asked.";
     notes.push("Not asked whether the witness's signing key has been replaced since.");
   } else if (!witness.asked) found.push({ exit: EXIT.unreachable, verdict: "NOT CHECKED", first: `NOT CHECKED: ${keyUnknown(witness)}. To check without it: --offline.` });
-  base(r.entryChecked ? EXIT.ok : EXIT.waiting);
-  const { exit, verdict: said, text: all } = conclude(found, notes);
-  if (o.json) {
-    const { anchor, entry_text, ...facts } = r;
-    io.out(jsonText({ verdict: said, exit, ...facts, ...(entry_text === undefined ? {} : { entry_text }), ...(anchor === undefined ? {} : { bitcoin_blocks: anchor.claims }), text: all }));
-  } else io.out(all + "\n");
-  return exit;
+  for (const exit of [...exits, r.entryChecked ? EXIT.ok : EXIT.waiting]) found.push({ exit, verdict, first: first + tail });
+  const { anchor, entry_text, ...facts } = r;
+  return say({ ...facts, ...(entry_text === undefined ? {} : { entry_text }), ...(anchor === undefined ? {} : { bitcoin_blocks: anchor.claims }) }, notes);
 }

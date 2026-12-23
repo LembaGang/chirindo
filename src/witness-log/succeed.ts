@@ -154,7 +154,7 @@ async function close(o: Succeed, nextId: string, recovery: KeyObject | undefined
 async function lastFit(o: Succeed): Promise<{ fit: WitnessReceipt; left: number; first: number }> {
   const dir = stateDirFor(o.old);
   const r = await checkFiles({ paths: [o.old], chosen: chooseWitness(o.witness) ?? (hasState(dir) ? loadIdentity(dir).witness : HEADLESS_ORACLE), onWait: waiting(o) });
-  if (r.exit === EXIT.unreachable) throw new WitnessLogError(r.exit, r.text);
+  if (r.exit === EXIT.unreachable || r.incomplete === true) throw new WitnessLogError(r.exit, r.text);
   if (r.lastFit === undefined) throw new WitnessLogError(worstOf(r.exit), `NOT DONE: no receipt fits ${quoted(o.old)} as it is here, so there is nothing to go on from.\n${r.text}`);
   const { lastFit: fit } = r;
   const further = Math.max(...(await listed(o, r)).map(countOf));
