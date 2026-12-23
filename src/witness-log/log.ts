@@ -538,9 +538,9 @@ export class LogWriter {
     for (const f of paths) if (beside.entries({ path: f }) === null) yield* entriesOf(f, true); // says why
     const place = beside.placeOf(paths, now);
     const fresh = paths.slice(place ?? 0);
-    const agreed = readings.some((r) => r.fresh.length === fresh.length && r.fresh.every((f, i) => f.path === fresh[i]));
-    if (!agreed) this.checkOrder(older);
-    if (this.place.file === this.id && !agreed && fresh.length > 0 && this.same(now) === this.segment.length) throw new WitnessLogError(EXIT.usage, `NOT DONE: the log's file is still the one that was read last, so nothing came between that ${quoted(basename(fresh[0]!))} could hold. Nothing was sent. Run it without --rotated.`);
+    const agreed = readings.find((r) => r.fresh.length === fresh.length && r.fresh.every((f, i) => f.path === fresh[i]));
+    if (agreed === undefined) this.checkOrder(older);
+    if (this.place.file === this.id && agreed === undefined && fresh.length > 0 && this.same(now) === this.segment.length) throw new WitnessLogError(EXIT.usage, `NOT DONE: the log's file is still the one that was read last, so nothing came between that ${quoted(basename(fresh[0]!))} could hold. Nothing was sent. Run it without --rotated.`);
     if (place == null) {
       const known = paths.map((f) => ({ f, on: beside.onRecordAs(f) })).filter((x) => x.on !== null);
       if (known.length === 0) return yield* this.goOnWith(paths, now); // says how it differs
@@ -549,11 +549,16 @@ export class LogWriter {
       throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(basename(f))} says what is on record as ${on!.from === on!.to ? `entry ${on!.from}` : `entries ${on!.from} to ${on!.to}`}${on!.late ? ", and lines that were added to it later, which can't be put on record any more" : ""}. ${place === null ? `It isn't certain whether it is that file or a later one. ${all}` : "Leave it out, and name those that came after it, oldest first."} Nothing was sent.`);
     }
     const last = beside.files.find((f) => f.path === (fresh[0] ?? paths.at(-1)));
-    const left = agreed || last === undefined ? [] : beside.files.filter((f) => surelyOurs(f) && later(f, last) && !paths.includes(f.path) && beside.entries(f)?.length !== 0).sort(byAge);
+    const left = last === undefined ? [] : this.leftOut(beside, last, [...paths, ...(agreed?.known ?? []).map((f) => f.path)]);
     if (left.length > 0) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${left.map((f) => quoted(basename(f.path))).join(", ")} came in between and ${left.length === 1 ? "wasn't" : "weren't"} named. Give every older file, oldest first. If ${left.length === 1 ? "it isn't" : "they aren't"} part of the record, move ${left.length === 1 ? "it" : "them"} to another folder first.`);
     if (place > 0) this.onNotice(`${paths.slice(0, place).map((f) => quoted(basename(f))).join(", ")} ${place === 1 ? "is" : "are"} on record already, and nothing was added from ${place === 1 ? "it" : "them"}.`);
     if (fresh.length > 0) return yield* this.goOnWith(fresh, now);
     yield* this.add(now.slice(this.same(now)));
+  }
+
+  // Files whose names say that they came after this one, and that aren't among `but`.
+  private leftOut(beside: Beside, last: Rotated, but: readonly string[]): Rotated[] {
+    return beside.files.filter((f) => surelyOurs(f) && later(f, last) && !but.includes(f.path) && beside.entries(f)?.length !== 0).sort(byAge);
   }
 
   // Asks whoever runs the log which of these is so. Each command brings about just what it is for.
@@ -563,10 +568,12 @@ export class LogWriter {
     const log = `chirindo witness ${inCommand(this.path)}`;
     const command = (r: Reading): string | undefined =>
       [r.fresh, [...r.known, ...r.fresh]].map((l) => l.map((f) => f.path)).filter((l) => beside.placeOf(l, now) === l.length - r.fresh.length).map((l) => `${log} ${l.map((f) => `--rotated ${inCommand(join(dirname(this.path), shown(f)))}`).join(" ")}`)[0];
+    // Never left out by a command alone: whoever forgot one would lose what it holds.
+    const others = (r: Reading): string => this.leftOut(beside, r.fresh[0]!, [...r.fresh, ...r.known].map((f) => f.path)).map((f) => quoted(shown(f.path))).join(", ");
     const all = [...new Map([...beside.files.filter((f) => surelyOurs(f) || f.name.number < 0), ...readings.flatMap((r) => r.fresh)].map((f) => [f.path, f])).values()].sort(byAge).map((f) => quoted(shown(f.path))).join(", ");
     const aside = `move ${all} to another folder, not one beside the log, and run: ${log}`;
     const head = `NOT DONE: the log was rotated ${when}, and it isn't certain which files belong to it: ${names}. A wrong one would spoil its record, so nothing was sent.`;
-    const only = readings.length === 1 ? command(readings[0]!) : undefined;
+    const only = readings.length === 1 && others(readings[0]!) === "" ? command(readings[0]!) : undefined;
     if (only !== undefined) {
       const edited = now !== null && !readings[0]!.byId && this.segment.length > 0 && this.looksEdited(now) ? ` If ${quoted(basename(this.path))} was changed instead, and ${names} is a copy from before, put that copy back in its place.` : "";
       throw new WitnessLogError(EXIT.usage, `${head} Name those that do, oldest first, once: ${only}${edited !== "" ? edited : this.segment.length === 0 ? `\nIf none does: ${aside}` : ""}`);
@@ -574,8 +581,9 @@ export class LogWriter {
     const from = this.place.start + 1;
     const lines = readings.map((r) => {
       if (r.fresh.length === 0) return `If nothing was rotated, and the log was only moved, copied or saved anew: ${aside}`;
-      const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${from} on`;
-      return `If ${those}: ${command(r) ?? "that can't be told apart from what is on record. Bring the older files back beside the log, from entry 1 on, and run this again."}`;
+      const out = others(r);
+      const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${from} on${out === "" ? "" : `, and ${out} nothing of them`}`;
+      return `If ${those}: ${out === "" || command(r) === undefined ? "" : `move ${out} to another folder, not one beside the log, and run: `}${command(r) ?? "that can't be told apart from what is on record. Bring the older files back beside the log, from entry 1 on, and run this again."}`;
     });
     throw new WitnessLogError(EXIT.usage, `${head} Run once what is true:\n${lines.join("\n")}`);
   }

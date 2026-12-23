@@ -426,6 +426,10 @@ describe("which files belong to a log, after a gap", () => {
     const r = await run([log]);
     expect(r.code).toBe(2);
     expect(said(r.err)).toEqual(expect.arrayContaining([[`${log}.2`], [`${log}.2`, `${log}.1`]]));
+    expect(r.err).toContain(`If "agent.log.2" holds the log's entries from number 1 on, and "agent.log.1" nothing of them: move "agent.log.1" to another folder, not one beside the log, and run: `);
+    // Without that it is a file that somebody forgot.
+    expect(await run([log], {}, [`${log}.2`])).toMatchObject({ code: 2, err: expect.stringContaining('"agent.log.1" came in between') });
+    renameSync(`${log}.1`, join(root, "moved-away"));
     expect((await run([log], {}, [`${log}.2`])).out).toContain("WITNESSED: 2 entries");
     expect(await checks(id, [`${log}.2`])).toBe(0);
   });
