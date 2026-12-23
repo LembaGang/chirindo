@@ -166,8 +166,8 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
       return EXIT.ok;
     }
     case "mcp":
-      if (pos.length !== 1) usage("mcp takes one log");
-      return await runWitnessMcp(pos[0]!, witness);
+      if (pos.length > 1) usage("mcp takes one log");
+      return await runWitnessMcp(pos[0] || undefined, witness);
   }
   if (pos.length !== 1) usage(pos.length === 0 ? "name the log" : "one log at a time");
   str("rotated");
