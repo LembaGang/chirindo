@@ -82,7 +82,7 @@ async function finished(gone: number[], more: string[]): Promise<void> {
 }
 const replacing = (file: string) => (what: string, [, to]: unknown[]): boolean => what === "renameSync" && to === file;
 
-it.each([0, 1, 2, 3, 4])("lines that another program adds just before the file is replaced stay, stopped %i writes later or not at all", async (k) => {
+it.each([0, 1, 2, 3, 4, 5])("lines that another program adds just before the file is replaced stay, stopped %i writes later or not at all", async (k) => {
   const isIt = replacing(log);
   const late = ['{"late":1}', '{"late":1}', '{"late":2}']; // two that say the same
   let left = Infinity;
@@ -96,6 +96,23 @@ it.each([0, 1, 2, 3, 4])("lines that another program adds just before the file i
   rmSync(join(stateDirFor(log), "lock"), { force: true });
   appendFileSync(log, '{"later":1}\n');
   await finished([6], [...late, '{"later":1}']);
+});
+
+it.each([0, 1, 2, 3, 4, 5, 9])("the same lines added before and after the file is replaced are all kept, stopped %i writes later or not at all", async (k) => {
+  const isIt = replacing(log);
+  let left = Infinity;
+  disk.before = (what, args) => {
+    if (left-- <= 0) throw new Error("power cut");
+    if (isIt(what, args)) appendFileSync(log, "alive\nalive\n");
+  };
+  disk.after = (what, args) => {
+    if (!isIt(what, args)) return;
+    appendFileSync(log, "alive\nalive\nalive\n");
+    left = k;
+  };
+  await erase(6);
+  rmSync(join(stateDirFor(log), "lock"), { force: true });
+  await finished([6], Array<string>(5).fill("alive"));
 });
 
 it("so they do when the disk is full in the middle of them", async () => {

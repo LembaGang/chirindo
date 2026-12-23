@@ -9,7 +9,7 @@ import { basename } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { spans } from "./check.js";
 import { erasedLine, hashOfLine, readNotice, type Erased } from "./erased.js";
-import { addLate, asideName, fileId, readable, rotatedFiles, withEntries } from "./files.js";
+import { asideName, endAside, fileId, readable, rotatedFiles, withEntries } from "./files.js";
 import { LogWriter, Pump, explain, sentence } from "./log.js";
 import { EXIT, SECRET_ENV, WitnessLogError, hasState, loadIdentity, readErasing, stateDirFor, takeLock, writeErasing, writeOver } from "./state.js";
 import { inCommand, quoted } from "./say.js";
@@ -174,8 +174,8 @@ export async function erase(o: Erase): Promise<number> {
         named = held.filter((h) => fstatSync(h).nlink > 0);
         if (t.current) {
           try {
-            linkSync(file, asideName(file, size, bytes.length));
-            aside = asideName(file, size, bytes.length);
+            linkSync(file, asideName(file, size));
+            aside = asideName(file, size);
           } catch {
             /* a disk without second names */
           }
@@ -197,8 +197,7 @@ export async function erase(o: Erase): Promise<number> {
       let waits = 0;
       do await new Promise((r) => setTimeout(r, LATE_MS));
       while (aside !== null && writerOf(aside) !== null && ++waits < MAX_LATE_WAITS);
-      addLate(file, readFileSync(fd), bytes.length); // from where it was read to
-      if (aside !== null) rmSync(aside);
+      endAside(file, readFileSync(fd), aside === null ? null : { path: aside, read: size }); // from where it was read to
     } finally {
       [fd, ...held].forEach((f) => closeSync(f));
     }

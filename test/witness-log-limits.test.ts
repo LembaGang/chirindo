@@ -11,7 +11,7 @@ import { LogWriter, Pump, openWitnessedLog, paceFor } from "../src/witness-log/l
 import { checkActionReceipt } from "../src/witness-log/receipt.js";
 import { KnownWitness } from "../src/witness-log/known.js";
 import { HEADLESS_ORACLE } from "../src/witness-log/pins.js";
-import { chooseWitness, loadIdentity, readQuota, stateDirFor, writeQuota } from "../src/witness-log/state.js";
+import { chooseWitness, loadIdentity, readQuota, stateDirFor, takeTurn, writeQuota } from "../src/witness-log/state.js";
 import { CLI_ENTRY, TSX_LOADER_URL } from "./helpers.js";
 import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
 import { createServer } from "node:http";
@@ -535,4 +535,35 @@ it("the receipt for one entry holds the salt of that entry, and neither the read
   const id = loadIdentity(stateDirFor(log));
   expect(r.salt).toBe(id.salts.salt(2)!.toString("hex"));
   for (const secret of [id.salts.whole!, id.salts.salt(1)!, id.salts.salt(3)!]) expect(JSON.stringify(r)).not.toContain(secret.toString("hex"));
+});
+
+describe("the command as a process", () => {
+  const start = (args: string[], out: "pipe" | number) => spawn(process.execPath, ["--import", TSX_LOADER_URL, CLI_ENTRY, "witness", ...args], { stdio: ["ignore", out, out] });
+  const code = (p: ReturnType<typeof start>) => new Promise<number | null>((done) => p.on("close", done));
+
+  it("nobody reads its answer: the exit code is the verdict's, and never 0 when the answer is lost", async () => {
+    const own = ["--witness", w.url, "--witness-key", w.opts.key];
+    await receipts(3);
+    writeFileSync(log, lines(3).replace("49.00", "48.00"));
+    for (const more of [[], ["--json"]]) {
+      const p = start(["check", log, ...own, ...more], "pipe");
+      p.stdout!.destroy();
+      p.stderr!.destroy();
+      expect(await code(p)).toBe(10);
+    }
+    if (process.platform !== "linux") return;
+    const full = openSync("/dev/full", "w");
+    expect(await code(start(["check", log, ...own], full))).toBe(10);
+    writeFileSync(log, lines(3));
+    expect(await code(start(["id", log], full))).toBe(4);
+    closeSync(full);
+  }, 60_000);
+
+  it("record says at once that an entry waits for the next receipt, when none may be asked for yet", async () => {
+    await receipts(1);
+    while (takeTurn(stateDirFor(log), 40, 180_000) === 0);
+    const began = Date.now();
+    expect(await code(start(["record", log, '{"n":2}'], "pipe"))).toBe(5);
+    expect(Date.now() - began).toBeLessThan(8_000);
+  }, 30_000);
 });

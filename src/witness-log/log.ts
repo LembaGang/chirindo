@@ -1617,7 +1617,11 @@ export class Pump {
     this.closed = true;
     this.wake?.();
     const deadline = setTimeout(() => this.stop.abort(), timeoutMs);
-    if (this.loop !== null) await Promise.race([this.loop, sleep(timeoutMs)]);
+    if (this.loop !== null) {
+      let timer: NodeJS.Timeout | undefined; // cleared, or a process with nothing else to do waits for it
+      await Promise.race([this.loop, new Promise((r) => (timer = setTimeout(r, timeoutMs)))]);
+      clearTimeout(timer);
+    }
     if (this.loop === null && this.fatal === undefined && this.log.tree.size > this.log.covered && !this.stop.signal.aborted) {
       const r = await this.once(Math.min(timeoutMs, WITNESS_POST_TIMEOUT_MS));
       if (r !== null) this.failed(typeof r === "number" ? { ok: false, error: "pacing", waitMs: r } : r);
