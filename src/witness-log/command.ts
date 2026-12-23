@@ -14,7 +14,7 @@ import { KnownWitness } from "./known.js";
 import { LogWriter, POLL_MS, Pump, TakenOver, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
 import { HEADLESS_ORACLE } from "./pins.js";
-import { evidenceBeside, lastReceipts, proofFileFor, proofFileLogId, readEvidence } from "./prooffile.js";
+import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLogId, readEvidence } from "./prooffile.js";
 import { ProofKeeper, usableProofs } from "./proofs.js";
 import { checkActionReceipt, checkStatement, countOf, fetchAnchor, readBlocks, receiptFault, type ActionReceipt, type AnchorCheck } from "./receipt.js";
 import { keysFor, readingKeyLine, sealedLeaf } from "./seal.js";
@@ -103,9 +103,9 @@ The log's proof file (<log>.witness) is found beside the last file.
 ${EXIT_TABLE}`,
   evidence: `chirindo witness evidence <log>
 
-The log's proof file, with a Bitcoin proof for the newest receipt when there is one by now, and the command that checks it. With the log and this file, the log can be checked without the witness.
+Brings the log's proof file up to date, with a Bitcoin proof for the newest receipt when there is one by now, and prints what to hand over and the command that checks it. With the log and this file, the log can be checked without the witness.
 
-  --out <file>   write a copy there. An earlier one of this log there is replaced`,
+  --out <file>   leave the file beside the log as it is and write a copy there. An earlier one of this log there is replaced`,
   verify: `chirindo witness verify <receipt.json>
 
 Checks one entry's receipt without the log. - reads it from standard input. It asks the witness only whether its signing key has been replaced since.
@@ -582,8 +582,9 @@ function olderFiles(path: string): string[] {
 const PROOF = "witness.anchor-proof/1";
 
 // The proof file as it stands, with a Bitcoin proof for the newest receipt if there is one.
-async function evidence(path: string, out: string | undefined, io: WitnessCliIo): Promise<number> {
+async function evidence(path: string, copy: string | undefined, io: WitnessCliIo): Promise<number> {
   const dir = stateDirFor(path);
+  const out = copy ?? proofFileFor(path);
   if (!hasState(dir) && !existsSync(proofFileFor(path))) throw new WitnessLogError(EXIT.usage, "This log has no witness yet. Start with: chirindo witness <log>");
   const { logId } = loadIdentity(dir);
   const witness = witnessOf(path);
@@ -593,24 +594,31 @@ async function evidence(path: string, out: string | undefined, io: WitnessCliIo)
   if (ev === null || receipts.length === 0) throw new WitnessLogError(EXIT.waiting, `This log has no receipt yet. Run: chirindo witness ${path}`);
   const last = receipts.reduce((a, b) => (countOf(b) > countOf(a) ? b : a));
   const a = await fetchAnchor(witness, last);
-  // The proof file itself belongs to the process that holds the log.
-  const itself = out !== undefined && resolve(out) === proofFileFor(path);
-  const now = !itself && a.kind === "proof" && a.check.claims.length > 0;
+  const itself = resolve(out) === proofFileFor(path);
   const { good } = usableProofs(ev.proofs, receipts, witness);
-  const through = now ? countOf(last) : good.length > 0 ? countOf(good.at(-1)!.receipt) : 0;
   const has = good.some((g) => g.receipt["signature"] === last["signature"]);
+  let fresh = a.kind === "proof" && a.check.claims.length > 0 ? a.proof : null;
+  // The proof file itself belongs to the process that holds the log: it saves its own.
+  if (itself && fresh !== null && !has) {
+    const lock = tryLock(dir);
+    if (lock === null) fresh = null;
+    else {
+      new ProofFile(dir, loadIdentity(dir)).addProof(fresh);
+      lock.release();
+    }
+  }
+  const through = fresh !== null ? countOf(last) : good.length > 0 ? countOf(good.at(-1)!.receipt) : 0;
   const raw = readFileSync(proofFileFor(path), "utf8");
-  const text = raw.slice(0, raw.lastIndexOf("\n") + 1) + (now && !has ? JSON.stringify({ type: PROOF, ...a.proof }) + "\n" : "");
+  const text = raw.slice(0, raw.lastIndexOf("\n") + 1) + (fresh !== null && !has ? JSON.stringify({ type: PROOF, ...fresh }) + "\n" : "");
   if (ev.keysThrough < countOf(last)) throw new WitnessLogError(EXIT.unreadable, `${proofFileFor(path)} lacks reading keys for some of the entries it has receipts for. Move it away and run chirindo witness ${path}: it is then made again.`);
-  if (out === undefined) io.out(text);
-  else if (!itself) writeOut(out, text, logId);
+  if (!itself) writeOut(out, text, logId);
   const files = [...olderFiles(path), path];
   const { start, starts } = readPlace(dir, loadIdentity(dir));
   const gone = starts.length + 1 - files.length;
   io.err(
-    `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? "; the file gets them as they come" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
-      `Hand over together: ${[...files, itself ? basename(out!) : (out ?? "this file")].join(", ")}, and the log ID.${start > 0 && gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them first.` : ""}\n` +
-      `Whoever has them checks with: chirindo witness check ${files.join(" ")} --id ${logId}${out === undefined || itself ? "" : ` --receipts ${out}`} --bitcoin${flagsFor(witness)}\nWithout the witness: add --offline (exit 7: no fault found).\n`,
+    `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? ": run this again tomorrow" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
+      `Hand over together: ${[...files, itself ? `${path}.witness` : out].join(", ")}, and the log ID.${start > 0 && gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them first.` : ""}\n` +
+      `Whoever has them checks with: chirindo witness check ${files.join(" ")} --id ${logId}${itself ? "" : ` --receipts ${out}`} --bitcoin${flagsFor(witness)}\nWithout the witness: add --offline (exit 7: no fault found).\n`,
   );
   return EXIT.ok;
 }

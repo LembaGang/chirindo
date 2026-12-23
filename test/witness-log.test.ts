@@ -995,6 +995,18 @@ describe("the whole log, when the witness is gone", () => {
     await q.step(t0 + 20 * HOUR);
     expect(asked()).toBe(3); // the fourth entry's, and then nothing is left to ask
   });
+  it("evidence adds the newest one to the proof file, once, and prints the command that checks it", async () => {
+    const { w } = await withBitcoin(() => true);
+    writeFileSync(log, lines(3));
+    await run([log], {}, { witness: w });
+    for (let i = 0; i < 2; i++) {
+      const r = await run(["evidence", log], {}, { witness: w });
+      expect(r).toMatchObject({ code: 0, out: "" });
+      expect(r.err).toContain("1 receipt(s) for entries 1 to 3. Bitcoin proofs cover all of them.");
+      expect(r.err).toMatch(/checks with: chirindo witness check \S*agent\.log --id \S+ --bitcoin/);
+      expect(proofsOf()).toHaveLength(1);
+    }
+  });
   it("both --follow and a log opened from code save it as they go", async () => {
     const { w } = await withBitcoin(() => true);
     for (const how of ["code", "follow"]) {
@@ -1232,7 +1244,7 @@ describe("as tools an agent can call", () => {
     const ev = (await ask(10, "tools/call", { name: "make_evidence" })).result;
     expect(ev.isError).toBeUndefined();
     expect(ev.structuredContent).toEqual({ file: proofFileFor(log), name: "agent.log.witness", log_id: await idOf() });
-    expect(ev.content[0].text).toMatch(/Hand over together: .*agent\.log, agent\.log\.witness, and the log ID\./);
+    expect(ev.content[0].text).toMatch(/Hand over together: .*agent\.log, .*agent\.log\.witness, and the log ID\./);
     expect((await ask(9, "tools/call", { name: "record_action", arguments: { action: { order: 12345678901234567890 } } })).result.content[0].text).toContain("too large");
     expect((await ask(6, "tools/call", { name: "get_receipt", arguments: { entry: 9 } })).result.isError).toBe(true);
     expect((await ask(7, "tools/call", { name: "nope" })).error.code).toBe(-32602);

@@ -37,6 +37,7 @@ export async function succeed(o: Succeed): Promise<number> {
   await nobodyWrites(old);
 
   let last: WitnessReceipt;
+  let left = 0;
   let nextId: string;
   if (how === "closed") {
     if (!hasState(stateDirFor(old))) throw new WitnessLogError(EXIT.usage, `${old} has no private folder here, so its key can't sign the end of it. If the key is lost: chirindo witness successor --lost-key ${old} <new log>`);
@@ -44,7 +45,7 @@ export async function succeed(o: Succeed): Promise<number> {
     last = await close(o, nextId);
   } else {
     if (how === "key_lost" && hasState(stateDirFor(old))) throw new WitnessLogError(EXIT.usage, `NOT DONE: the key of ${old} is still here (${stateDirFor(old)}), so the old log can name its successor itself, which a check can confirm: chirindo witness successor ${old} ${next}`);
-    last = await lastFit(o);
+    ({ fit: last, left } = await lastFit(o));
     nextId = await idFor(o);
   }
 
@@ -59,7 +60,7 @@ export async function succeed(o: Succeed): Promise<number> {
     log.close();
   }
   o.say(
-    `${how === "closed" ? `CLOSED: ${old} ends with its entry ${countOf(last)}, which names the new log and has its receipt.` : `${old} ended at its entry ${countOf(last)}, the last that its receipts vouch for.`}\n` +
+    `${how === "closed" ? `CLOSED: ${old} ends with its entry ${countOf(last)}, which names the new log and has its receipt.` : `${old} ended at its entry ${countOf(last)}, the last that its receipts vouch for.${left > 0 ? ` ${left} later ${left === 1 ? "entry has" : "entries have"} no receipt of this log: if ${left === 1 ? "it matters, add it" : "they matter, add them"} to the new one.` : ""}`}\n` +
       `${next} goes on from it: its entry 1 says so.${how === "closed" ? "" : " Nothing signed by the old log confirms that, and a check says so."}\n` +
       `New log ID: ${nextId}\nGive it to everyone who has the old one, today. Write to ${next} from now on, and keep both logs and both proof files.\n` +
       `Check the two together with: chirindo witness check ${next} --before ${old}`,
@@ -95,15 +96,15 @@ async function close(o: Succeed, nextId: string): Promise<WitnessReceipt> {
   }
 }
 
-// The last receipt that the old log's file still fits.
-async function lastFit(o: Succeed): Promise<WitnessReceipt> {
+// The last receipt that the old log's file still fits, and how many entries come after it.
+async function lastFit(o: Succeed): Promise<{ fit: WitnessReceipt; left: number }> {
   const r = await checkFiles({ paths: [o.old], witness: o.witness });
   if (r.exit === EXIT.unreachable) throw new WitnessLogError(r.exit, r.text);
   if (r.lastFit === undefined) throw new WitnessLogError(worstOf(r.exit), `NOT DONE: no receipt fits ${o.old} as it is here, so there is nothing to go on from.\n${r.text}`);
   const { lastFit: fit } = r;
   const further = Math.max(...(await listed(o, r)).map(countOf));
   if (o.how === "overtaken" && further <= countOf(fit)) throw new WitnessLogError(EXIT.usage, `NOT DONE: the record under the old ID has nothing after entry ${countOf(fit)}, so nobody got ahead of this log. To end it: chirindo witness successor ${o.old} ${o.next}`);
-  return fit;
+  return { fit, left: r.entries - countOf(fit) };
 }
 
 const worstOf = (exit: number): number => (exit === EXIT.ok ? EXIT.unreadable : exit);

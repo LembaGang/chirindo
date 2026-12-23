@@ -109,9 +109,10 @@ describe("a log that ends and goes on in another", () => {
     // While the key is there, the old log can speak for itself.
     expect(await run(["successor", log, next()], { "lost-key": true })).toMatchObject({ code: 2, first: expect.stringMatching(/^NOT DONE: the key of .* is still here/) });
     rmSync(stateDirFor(log), { recursive: true });
+    add(1, 4);
     expect(await run([log])).toMatchObject({ code: 4, first: expect.stringContaining("successor --lost-key") });
     const r = await run(["successor", log, next()], { "lost-key": true });
-    expect(r).toMatchObject({ code: 0, first: `${log} ended at its entry 3, the last that its receipts vouch for.` });
+    expect(r).toMatchObject({ code: 0, first: `${log} ended at its entry 3, the last that its receipts vouch for. 1 later entry has no receipt of this log: if it matters, add it to the new one.` });
     const both = await run(["check", next()], { before: log });
     expect(both.out).toContain(a);
     expect(both.out).toMatch(/not confirmed|nothing .*confirms|NOT CONFIRMED/i);
@@ -129,7 +130,7 @@ describe("a log that ends and goes on in another", () => {
     add(2, 3);
     expect((await run([log])).code).not.toBe(0);
     const r = await run(["successor", log, next()], { overtaken: true });
-    expect(r).toMatchObject({ code: 0, first: `${log} ended at its entry 2, the last that its receipts vouch for.` });
+    expect(r).toMatchObject({ code: 0, first: `${log} ended at its entry 2, the last that its receipts vouch for. 2 later entries have no receipt of this log: if they matter, add them to the new one.` });
   });
 });
 
@@ -164,6 +165,11 @@ describe("the witness changes its key", () => {
     expect(kept().handovers).toHaveLength(1);
     const r = await run(["check", log]);
     expect(r).toMatchObject({ code: 0, first: "UNCHANGED: entries 1 to 3 are what the witness saw." });
+    const proofs = readFileSync(proofFileFor(log), "utf8");
+    const e = await run(["evidence", log]);
+    expect(e).toMatchObject({ code: 0, out: "" });
+    expect(e.err).toContain(`Hand over together: ${log}, ${proofFileFor(log)}, and the log ID.`);
+    expect(readFileSync(proofFileFor(log), "utf8")).toBe(proofs);
     // The proof file holds the change, so nobody has to be asked.
     expect((await run(["check", log], { offline: true })).code).toBe(7);
     // Without it, offline, the second receipt is under a key that isn't known here.

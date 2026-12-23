@@ -202,8 +202,8 @@ the proof file keeps both signed statements. Somebody who was only ever shown on
 compare the hash of the newest batch with somebody else's.
 
 **If the witness is ever gone.** The proof file is enough. While `--follow`, `mcp` or `openWitnessedLog` runs, Bitcoin proofs are
-added to it, about one every few hours; each covers every entry up to its number. `evidence` fetches the newest and
-prints the command for whoever checks:
+added to it, about one every few hours; each covers every entry up to its number. `evidence` adds the newest, says what to
+hand over and prints the command for whoever checks:
 
 ```
 chirindo witness evidence agent.log
