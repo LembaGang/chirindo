@@ -135,7 +135,7 @@ exit codes of every command. When several apply, the first of 10, 11, 4, 6, 3, 5
 | 3 | the witness (or with `--bitcoin` a block explorer) wasn't reached |
 | 4 | a file, a receipt or a key can't be used, a receipt is missing, or the witness contradicts itself |
 | 5 | unchanged as far as compared, but some entries have no receipt yet or weren't given |
-| 6 | the log's reading key is missing, or isn't this log's |
+| 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | `--offline`: fine, but the witness wasn't asked |
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
 | 10 | CHANGED (`batches`: the witness's own record is broken) |

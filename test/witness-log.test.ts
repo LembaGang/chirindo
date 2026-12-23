@@ -541,6 +541,15 @@ describe("recording from code", () => {
     await l.close();
     expect(receiptsOf()).toHaveLength(3);
   }, 20_000);
+  it("whoever can wait for the next turn gets the receipt, and isn't told no", async () => {
+    await (await openWitnessedLog(log, { witness: opts, burst: 1, refillSeconds: 60 })).close();
+    writeFileSync(join(stateDirFor(log), "pace.json"), JSON.stringify({ turns: 0, at: Date.now() - 59_000 }) + "\n");
+    const l = await openWitnessedLog(log, { witness: opts, burst: 1, refillSeconds: 60 });
+    const [soon, later] = await Promise.all([l.record("a", { timeoutMs: 200 }), l.record("b", { timeoutMs: 8_000 })]);
+    expect(soon.receipt).toBeNull();
+    expect(later.receipt).not.toBeNull();
+    await l.close();
+  }, 20_000);
   it("--follow says when entries wait because the log is busy", async () => {
     writeFileSync(log, lines(1));
     await run([log]);

@@ -186,14 +186,18 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   const uncovered = place.notCovered;
   const open = beyond ? 0 : uncovered;
   const older = first > 1 ? ` ${Range(1, first - 1)} ${first === 2 ? "is" : "are"} not in the files you gave and ${first === 2 ? "was" : "were"} not compared.` : "";
+  // Entries that are here and that the witness signed for, without the key to compare them.
+  const unread = beyond ? uncovered : 0;
   const lines = [
     ...faults,
-    open > 0
+    unread > 0
+      ? `UNCHANGED only through entry ${last} of ${entries + (got.openTail ? 1 : 0)}. ${s(unread, "entry", "entries")} here NOT COMPARED: the witness has signed for ${range(1, top)}, and the reading keys given end at entry ${last}. Take ${unread === 1 ? "it" : "them"} as unproven until the log's owner hands over the whole proof file.${older}`
+      : open > 0
       ? `UNCHANGED through entry ${last} of ${entries + (got.openTail ? 1 : 0)}${first > 1 ? `, from entry ${first} on` : ""}. ${s(open, "entry", "entries")} NOT COVERED: ${offline ? "no receipt given covers" : "nobody outside vouches for"} ${open === 1 ? "it" : "them"}.${older}`
       : `UNCHANGED: ${range(first, last)}${first > 1 ? `.${older}` : ` ${first === last ? "is" : "are"} what the witness saw.`}`,
     `${Range(first, last)} ${first === last ? "was" : "were"} on record by ${whole}. ${s(all.length, "receipt")}.`,
   ];
-  if (beyond) lines.push(`The record goes on to entry ${top}. Ask the owner for the rest.`);
+  if (beyond && unread === 0) lines.push(`The record goes on to entry ${top}. Ask the owner for the rest.`);
   const early = countOf(all[0]!) > 0 ? firstSeenNote(all[0]!) : undefined;
   if (early !== undefined && first === 1) lines.push(early);
   lines.push(historyLine(history, all));
@@ -218,7 +222,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
     lines.push((result.anchorFor.entries < last ? `For ${range(1, result.anchorFor.entries)}: ` : "") + anchorLine(result.anchor));
     if (overdue) lines.push(`Bitcoin: OVERDUE. The receipt is from ${whole}, more than 48 hours ago, and no block confirms it yet. The receipt itself is not in doubt: ask the witness why.`);
   }
-  result.exit = worst(faulty, uncovered > 0 || beyond || first > 1 ? EXIT.waiting : EXIT.ok, overdue ? EXIT.overdue : EXIT.ok, offline ? EXIT.offline : EXIT.ok);
+  result.exit = worst(faulty, unread > 0 ? EXIT.readingKey : EXIT.ok, uncovered > 0 || beyond || first > 1 ? EXIT.waiting : EXIT.ok, overdue ? EXIT.overdue : EXIT.ok, offline ? EXIT.offline : EXIT.ok);
   result.text = lines.join("\n");
   return result;
 }

@@ -1172,7 +1172,7 @@ export class Pump {
   private readonly stop = new AbortController();
   private readonly since = Date.now();
   private asked = false;
-  private readonly waiters = new Set<{ entry: number; done: (ok: boolean) => void }>();
+  private readonly waiters = new Set<{ entry: number; until: number; done: (ok: boolean) => void }>();
   // Why the last request brought no receipt.
   private last: CoverResult | undefined;
   private toldAt = 0;
@@ -1229,6 +1229,7 @@ export class Pump {
     return new Promise((resolve) => {
       const w = {
         entry,
+        until: Date.now() + timeoutMs,
         done: (ok: boolean) => {
           clearTimeout(timer);
           this.waiters.delete(w);
@@ -1269,7 +1270,8 @@ export class Pump {
       if (r === null) return;
       if (typeof r === "number") {
         this.failed({ ok: false, error: "pacing", waitMs: r });
-        this.release();
+        // Whoever can wait until then goes on waiting.
+        for (const w of [...this.waiters]) if (w.until < Date.now() + r) w.done(false);
         this.o.onPaced?.(r);
         await this.pause("pacing", r);
         continue;

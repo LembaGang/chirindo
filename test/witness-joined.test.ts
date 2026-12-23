@@ -3,8 +3,8 @@
 // (docs/spec/witness-log-1.md). Keys are made per run.
 
 import { spawn } from "node:child_process";
-import { createPrivateKey, generateKeyPairSync, type KeyObject } from "node:crypto";
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,7 +18,9 @@ import { makeHandover, type HandoverReason } from "../src/witness-log/handover.j
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { proofFileFor, readEvidence } from "../src/witness-log/prooffile.js";
 import { keyHash, keyHex, type Strings } from "../src/witness-log/signed.js";
-import { stateDirFor } from "../src/witness-log/state.js";
+import { loadIdentity, stateDirFor } from "../src/witness-log/state.js";
+import { buildCheckpointFromHead } from "../src/checkpoint.js";
+import { publicKeyBase64Url } from "../src/vendor/recorder/index.js";
 import type { WitnessReceipt } from "../src/witness.js";
 
 const WIT = "witness.test";
@@ -242,6 +244,34 @@ describe("what `check` says", () => {
     // An edit in the first range has nothing before it that fits.
     writeFileSync(log, good.replace('"1.00"', '"1.50"'));
     expect((JSON.parse((await run(["check", log], { json: true })).out) as typeof j).changed).toMatchObject({ from: 1, through: 4 });
+  });
+  it("an extra record signed with the log's own key for the same count is refused, and the honest log goes on", async () => {
+    add(3, 1);
+    await run([log]);
+    const { kid, sessionId, privateKey } = loadIdentity(stateDirFor(log));
+    const other = buildCheckpointFromHead({ sessionId, count: 3, lastEntryHash: `sha256:${"ab".repeat(32)}` }, { kid, privateKey });
+    const res = await fetch(`${rw.url}/v1/witness/checkpoints`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ checkpoint: other, public_key_jwk: { kty: "OKP", crv: "Ed25519", x: publicKeyBase64Url(createPublicKey(privateKey)) } }) });
+    expect(res.status).toBe(409);
+    add(1, 4);
+    expect((await run([log])).code).toBe(0);
+    expect(await run(["check", log], { id: await id() })).toMatchObject({ code: 0, first: "UNCHANGED: entries 1 to 4 are what the witness saw." });
+  });
+  it("says which entries it couldn't compare when their key and receipt were cut from the proof file", async () => {
+    add(2, 1);
+    await run([log]);
+    add(1, 3);
+    await run([log]);
+    const i = await id();
+    const other = join(dir, "auditor");
+    mkdirSync(other);
+    const copy = join(other, "agent.log");
+    writeFileSync(copy, readFileSync(log, "utf8").replace("3.00", "300.00"));
+    copyFileSync(proofFileFor(log), proofFileFor(copy));
+    edit(proofFileFor(copy), (o) => o["through"] !== "3" && o["count"] !== "3");
+    const r = await run(["check", copy], { id: i });
+    expect(r).toMatchObject({ code: 6, first: expect.stringMatching(/^UNCHANGED only through entry 2 of 3\. 1 entry here NOT COMPARED: the witness has signed for entries 1 to 3/) });
+    expect(r.out).not.toContain("The record goes on");
+    expect((await run(["check", copy], { id: i, json: true })).out).toContain('"exit":6');
   });
   it("names a receipt that was left out, by the hash that a later one gives", async () => {
     for (const n of [1, 2, 3]) {
