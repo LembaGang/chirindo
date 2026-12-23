@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { collectReceiptsFromWitness, type WitnessReceipt } from "../witness.js";
-import { checkFiles } from "./check.js";
+import { checkFiles, flagsFor } from "./check.js";
 import { entriesOf } from "./files.js";
 import { LogWriter, Pump, appendLine, explain, needKey, sentence } from "./log.js";
 import type { KeyObject } from "node:crypto";
@@ -15,6 +15,7 @@ import { inCommand, quoted } from "./say.js";
 import { countOf } from "./receipt.js";
 import { EXIT, WitnessLogError, chooseWitness, hasState, loadIdentity, readClosed, readRecoveryKey, stateDirFor, takeLock, writeClosed, type WitnessOptions } from "./state.js";
 import { atOnce } from "./store.js";
+import { olderFiles } from "./older.js";
 import type { LogHeader } from "./seal.js";
 import { predecessorLine, readPredecessor, readSuccessor, successorLine, type Predecessor } from "./successor.js";
 
@@ -47,6 +48,7 @@ export async function succeed(o: Succeed): Promise<number> {
 
   let last: WitnessReceipt;
   let left = 0;
+  let begins = 1;
   let nextId: string;
   if (how === "closed") {
     if (!hasState(stateDirFor(old))) throw new WitnessLogError(EXIT.usage, `${quoted(old)} has no private folder here, so its key can't sign the end of it. If the key is lost: chirindo witness successor --lost-key ${inCommand(old)} <new log>`);
@@ -55,12 +57,14 @@ export async function succeed(o: Succeed): Promise<number> {
   } else {
     if (how === "key_lost" && hasState(stateDirFor(old)) && header?.recovery_key_sha256 === "") throw new WitnessLogError(EXIT.usage, `NOT DONE: the key of ${quoted(old)} is still here (${quoted(stateDirFor(old))}), so the old log can name its successor itself: chirindo witness successor ${inCommand(old)} ${inCommand(next)}`);
     const f = await lastFit(o);
-    ({ fit: last, left } = f);
+    ({ fit: last, left, first: begins } = f);
     nextId = await idFor(o);
     // After every receipt, since the log's own key is gone or in two hands: spec section 7.
     if (key !== undefined && header !== undefined) signEnd(old, f.first, header, nextId, key);
   }
 
+  const older = olderFiles(old);
+  const alone = loadIdentity(stateDirFor(next)).header.recovery_key_sha256 !== "" ? "" : `\nThe new log has no recovery key, and it can't get one any more. For one in the log after it, name a file somewhere else when you end this one: --recovery-key <file>.`;
   const line = predecessorLine(how, last);
   if (claim !== null && !readFileSync(next).subarray(0, line.length).equals(Buffer.from(line))) throw new WitnessLogError(EXIT.usage, `${quoted(next)} names another log, or another state of ${quoted(old)}, as the one before it. Choose a new file.`);
   const log = await LogWriter.open({ path: next, make: true, witness: o.witness, expect: nextId, onNotice: o.notice });
@@ -75,7 +79,9 @@ export async function succeed(o: Succeed): Promise<number> {
     `${how === "closed" ? `CLOSED: ${quoted(old)} ends with its entry ${countOf(last)}, which names the new log and has its receipt.` : `${quoted(old)} ended at its entry ${countOf(last)}, the last that its receipts vouch for.${left > 0 ? ` ${left} later ${left === 1 ? "entry has" : "entries have"} no receipt of this log: if ${left === 1 ? "it matters, add it" : "they matter, add them"} to the new one.` : ""}`}\n` +
       `${quoted(next)} goes on from it: its entry 1 says so.${key !== undefined ? " The old log's last entry, signed with its recovery key, confirms that." : how === "closed" ? " The old log had no recovery key, so a check says that anybody with a copy of its key could have done this." : " Nothing signed by the old log confirms that, and a check says so."}\n` +
       `New log ID: ${nextId}\nGive it to everyone who has the old one, today. Write to ${quoted(next)} from now on, and keep both logs and both proof files.\n` +
-      `Check the two together with: chirindo witness check ${inCommand(next)} --before ${inCommand(old)}`,
+      `Check the two together with: chirindo witness check ${inCommand(next)} ${[...older, old].map((f) => `--before ${inCommand(f)}`).join(" ")}${flagsFor(log.witness)}` +
+      (begins > 1 && older.length === 0 ? "\nName the old log's older files too, each with --before, oldest first and before that one." : "") +
+      alone,
   );
   return EXIT.ok;
 }

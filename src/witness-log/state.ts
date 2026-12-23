@@ -422,7 +422,7 @@ export interface Place {
   // Files seen at the log's path since, oldest first: the current one isn't read to its
   // end yet.
   next: string[];
-  // Where the files before the current one start, oldest first; the last 50.
+  // Where the files before the current one start, oldest first; the last thousand.
   starts: number[];
   // How far the log, the receipts and the hashes beside them were found to agree. It
   // counts only with a MAC under the log's own key: whoever edits the log and this file
@@ -453,7 +453,7 @@ export function readPlace(dir: string, id?: Identity): Place {
 }
 
 export function writePlace(dir: string, id: Identity, p: Place): void {
-  const o = { segment_start: p.start, file: p.file, next: p.next, starts: p.starts.slice(-50), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll };
+  const o = { segment_start: p.start, file: p.file, next: p.next, starts: p.starts.slice(-1000), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll };
   replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n", true);
 }
 

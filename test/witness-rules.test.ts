@@ -116,8 +116,8 @@ describe("nothing handed over makes a verdict better", () => {
       if (got.code === 11 && (same === null || l.entries.slice(Number(same[1]) - 1, Number(same[2] ?? same[1])).every((e, i) => e.toString() === text[i]))) continue;
       // The one exception: the part of the log from entry k on, which the proof file points to
       // and the receipts bear out as far as they go. The first line says what is missing.
-      const m = /(?:Entry 1 is|Entries 1 to (\d+) are) not in the files you gave and w/.exec(got.first);
-      if (got.code !== 5 || m === null || !l.entries.slice(Number(m[1] ?? 1), counts.at(-1)).every((e, i) => i >= text.length || e.toString() === text[i])) throw new Error(`${about}\n${base.out}\n${got.out}\n${jsonl(rows).replace(/(sha256:.{6}|"[0-9a-f]{6})[0-9a-f]+/g, "$1")}\n${given}`);
+      const m = /(?:Entry 1 is|Entries 1 to (\d+) are) not in the files you gave \./.exec(got.first);
+      if (got.code !== 11 || m === null || !l.entries.slice(Number(m[1] ?? 1), counts.at(-1)).every((e, i) => i >= text.length || e.toString() === text[i])) throw new Error(`${about}\n${base.out}\n${got.out}\n${jsonl(rows).replace(/(sha256:.{6}|"[0-9a-f]{6})[0-9a-f]+/g, "$1")}\n${given}`);
     }
     expect([...seen.keys()].length).toBeGreaterThan(8);
   }, 120_000);
@@ -128,8 +128,8 @@ describe("nothing handed over makes a verdict better", () => {
     w.rows = rs;
     const path = put(fresh(), "agent.log", "same\nCHANGED\nsame\nd\n", [...proofRows(l, rs), fileLine(l.tree, 3, "agent.log")]);
     const r = await check(path, { id: l.id });
-    expect(r.code).toBe(5);
-    expect(r.first).toMatch(/^UNCHANGED through entry 3 of 6, from entry 3 on\. 3 entries NOT COVERED: .* Entries 1 to 2 are not in the files you gave and were not compared\.$/);
+    expect(r.code).toBe(11);
+    expect(r.first).toBe("SHORTER: entry 3 is unchanged. Entries 1 to 2 are not in the files you gave. 3 entries after 3 NOT COVERED.");
   });
 
   it("an erasure that nothing announces is a change, also when the last keys were left out", async () => {
@@ -202,7 +202,7 @@ describe("nothing handed over makes a verdict better", () => {
     // Anybody can make one: it carries the signature of the key that it leads to.
     const junk = (hex: string, id: string): Strings => {
       const k = newKey();
-      return makeHandover({ witness: WITNESS, previous: null, from: { id, hex }, toId: `x${rnd(1e9)}`, reason: "key_lost", effectiveAt: ago(1), lastBatch: null, next: keyHash(keyHex(k)) }, k);
+      return makeHandover({ witness: WITNESS, previous: null, from: { id, hex }, toId: `x${rnd(1e9)}`, reason: "key_lost", effectiveAt: ago(1), lastBatch: null, next: keyHash(keyHex(newKey())) }, k);
     };
     for (const [id, rows] of [["w1", Array.from({ length: 1000 }, () => junk("00".repeat(32), "x"))], ["evil", [junk(from.hex, "evil")]]] as const) {
       const forged = receipt(l, 1, null, { id, key: signer.key }, ago(400 * 1440));
@@ -385,13 +385,13 @@ describe("limits", () => {
     const path = put(fresh(), "agent.log", "a\n", proofRows(l, w.rows as WitnessReceipt[]));
     const good = readFileSync(`${path}.witness`, "utf8");
     writeFileSync(`${path}.witness`, `${good}{"type":"x","y":"${"z".repeat(1 << 20)}"}\n`);
-    await quick(path, { id: l.id }, /has more than 1 MB in line \d+, which is more than a check reads/);
+    await quick(path, { id: l.id }, /has more than 1 MB in line \d+\. .*: --no-limits\.$/);
     writeFileSync(`${path}.witness`, good + "{}\n".repeat(1_000_001));
-    await quick(path, { id: l.id }, /holds more than a million lines/);
+    await quick(path, { id: l.id }, /holds more than a million lines\. .*--no-limits/);
     const fd = openSync(`${path}.witness`, "w");
     writeSync(fd, "\n", 256 * 1024 * 1024 + 1); // a hole: it takes no room
     closeSync(fd);
-    await quick(path, { id: l.id }, /^NOT CHECKED: ".*agent\.log\.witness" holds more than 256 MB, which is more than a check reads/);
+    await quick(path, { id: l.id }, /^NOT CHECKED: ".*agent\.log\.witness" holds more than 256 MB\. .*--no-limits/);
   });
 
   it("a packed file that unpacks to more than 1 GB, and an entry of more than 64 MB", async () => {

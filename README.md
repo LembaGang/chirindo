@@ -137,13 +137,13 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 
 | 2 | usage |
 | 3 | the witness (or with `--bitcoin` a block explorer) wasn't reached, or didn't say whether its signing key was replaced |
 | 4 | a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, or what entry 1 says of an earlier log is false |
-| 5 | unchanged as far as compared, but some entries have no receipt yet or weren't given, or nothing confirms the earlier log that entry 1 names |
+| 5 | unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names |
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | `--offline`: fine, but the witness wasn't asked |
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
 | 9 | QUIET: `check --max-age`, and the newest receipt is older than that |
 | 10 | CHANGED (`batches`: the witness's own record is broken) |
-| 11 | SHORTER: the witness signed for more entries than are here |
+| 11 | SHORTER: the witness signed for entries that are not here |
 | 12 | ERASED: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
 - **CHANGED** names the first range that no longer fits: `Entries 1 to 11 fit the receipt of 09:14. Something in entries 12
@@ -151,13 +151,15 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 
 - **SHORTER**: `entries 1 to 3 are unchanged, and the witness signed for 5, the last on 09:21.` An older copy and one whose end was cut
   off look the same: ask for the rest. `--through 3` looks at entries 1 to 3 alone, if that is what you want to know.
 - **NOT COVERED**: `UNCHANGED through entry 3 of 60. 57 entries NOT COVERED: nobody outside vouches for them.`
-- **The newer files of a rotated log** can be checked by themselves. The answer says which entries weren't compared, exit 5.
+- **Only the newer files of a rotated log**: `SHORTER: entries 501 to 900 are unchanged. Entries 1 to 500 are not in the files you gave.` Name all of its
+  files, oldest first; what `evidence` prints does. `--from 501` looks from entry 501 on, if that is what you want to know.
 - **ERASED** counts and names the entries whose content the log's owner took out, and says when that came on record.
 - **NOT CHECKED** is never a verdict on the log.
 
 What was handed over with the log can make the answer worse, or name a cause, and not better. `check` asks Headless Oracle's witness, or the
 one that you name yourself, and never one that a file beside the log names. With `--id` the private folder isn't read at all. Names, entries and
-other text from outside stand in quotes.
+other text from outside stand in quotes. A file so large that a check would take very long (a proof file over 256 MB, a packed log over 1 GB, a line over 64 MB)
+ends as NOT CHECKED. If you expect it: `--no-limits`. `evidence` tells the log's owner when that is needed.
 
 `--json` gives the same as fields.
 
@@ -240,7 +242,8 @@ the new ID to whoever has the old one.
 **Ending a log.** `chirindo witness successor agent.log agent-2.log` writes a last entry that names the new log, signed, and a
 first entry in the new one that names the old. Stop every program that writes the old log first. `chirindo witness check
 agent-2.log --before agent.log` follows the two; what is wrong with the old log counts in full. The link reads NOT CONFIRMED (exit 5) unless the old log was
-closed with its recovery key: whoever had a copy of the log's own key could have closed it too. An entry added after the end reads CHANGED.
+closed with its recovery key: whoever had a copy of the log's own key could have closed it too. An entry added after the end reads CHANGED. If the old log was rotated, name each
+of its files with `--before`, oldest first.
 
 <a id="the-recovery-key"></a>**The recovery key.** Whoever gets a copy of the folder `.witness/` has the log's key. They can't change what has a receipt, but they can get ahead of
 you, or end the log and point to one of their own. So a check takes a new log for the old one's successor only when the old log's **recovery key** says so. `--recovery-key <file>`
@@ -302,7 +305,7 @@ log asks for at most 40 receipts at once and then one every three minutes. Headl
 gives each log an allowance of its own for that, 600 new receipts a day, without an account. There are also limits for logs that are new that
 day and a safety limit for all free callers together. A log
 that is busier still gets every entry covered, but an entry can wait up to three minutes, and
-`require` refuses in the meantime. When a limit is used up, the program says which, until when, and that the entry is safe in the log: the next receipt
+`require` refuses in the meantime. The addresses of one network share a limit too (IPv6), and logs that the witness has known for a week or more keep a part of the day's total. When a limit is used up, the program says which, until when, and that the entry is safe in the log: the next receipt
 covers it. If your agent must not stop for that, don't use `require`. An [Evidence plan key](#witness-accounts-v05-optional) in
 `CHIRINDO_WITNESS_ACCOUNT_KEY`
 has a quota of its own, and the pace follows it: a fifth of the day's quota at once and the rest over the day. The key
@@ -310,7 +313,8 @@ is sent only to Headless Oracle's address, or to a witness that you name on the 
 in code. If only a log's folder names another witness, the key is held back and the program says so.
 
 **A full disk.** Nothing half written stays in the proof file. A program that uses `openWitnessedLog`, and `--follow`, say so once and go on by themselves when there is room; an entry that was
-written meanwhile gets its receipt then.
+written meanwhile gets its receipt then. In the log itself part of a line can be left when the disk fills up in the middle of it. The program doesn't cut it off, since other programs may
+have written behind it: `record` says that the entry was not recorded, and the part stays as an entry of its own.
 
 **Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. While the log is
 watched, the renamed file is read on until it has been quiet for five seconds, wherever it was moved, and no other

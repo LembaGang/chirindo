@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { findDuplicateMember } from "../vendor/recorder/index.js";
 import type { WitnessReceipt } from "../witness.js";
 import { ERASED_TYPE, keyLines, readErased, type Erased } from "./erased.js";
-import { chunksOf } from "./files.js";
+import { TooMuch, chunksOf } from "./files.js";
 import { FILE_TYPE, readFileLine, type FileStart } from "./partial.js";
 import { countOf } from "./receipt.js";
 import { inCommand, quoted } from "./say.js";
@@ -49,25 +49,24 @@ const MAX_LINES = 1_000_000;
 
 // The lines of a file that somebody handed over, each with its number, and whether it ends
 // with a newline. One at a time: many small lines take many times the file's size in memory.
-function* linesOf(path: string): Generator<{ text: string; line: number; ended: boolean }> {
+function* linesOf(path: string, limits: boolean): Generator<{ text: string; line: number; ended: boolean }> {
   const name = quoted(path);
-  const much = (what: string): WitnessLogError => new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} ${what}, which is more than a check reads.`);
   const fd = openSync(path, "r");
   try {
-    if (fstatSync(fd).size > MAX_FILE) throw much("holds more than 256 MB");
+    if (limits && fstatSync(fd).size > MAX_FILE) throw new TooMuch(`${name} holds more than 256 MB`);
     let rest = Buffer.alloc(0);
     let line = 0;
     for (const c of chunksOf(fd)) {
       const all = Buffer.concat([rest, c]);
       let at = 0;
       for (let nl = all.indexOf(10); nl >= 0; nl = all.indexOf(10, at)) {
-        if (++line > MAX_LINES) throw much("holds more than a million lines");
-        if (nl - at > MAX_LINE) throw much(`has more than 1 MB in line ${line}`);
+        if (++line > MAX_LINES && limits) throw new TooMuch(`${name} holds more than a million lines`);
+        if (limits && nl - at > MAX_LINE) throw new TooMuch(`${name} has more than 1 MB in line ${line}`);
         yield { text: all.toString("utf8", at, nl), line, ended: true };
         at = nl + 1;
       }
       rest = all.subarray(at);
-      if (rest.length > MAX_LINE) throw much(`has more than 1 MB in line ${line + 1}`);
+      if (limits && rest.length > MAX_LINE) throw new TooMuch(`${name} has more than 1 MB in line ${line + 1}`);
     }
     if (rest.length > 0) yield { text: rest.toString("utf8"), line: line + 1, ended: false };
   } finally {
@@ -75,9 +74,21 @@ function* linesOf(path: string): Generator<{ text: string; line: number; ended: 
   }
 }
 
+// Whether a check stops at a proof file for its size, and at what.
+export function proofFileLimit(path: string): TooMuch | null {
+  try {
+    for (const _ of linesOf(path, true));
+    return null;
+  } catch (e) {
+    if (e instanceof TooMuch) return e;
+    throw e;
+  }
+}
+
 // Reads a proof file, one that somebody handed over (`given`), or the one beside a log, which
-// a program may be writing at this moment: there the last line may be half written.
-export function readEvidence(path: string, given: boolean): Evidence {
+// a program may be writing at this moment: there the last line may be half written. `limits`:
+// it may be a stranger's.
+export function readEvidence(path: string, given: boolean, limits = true): Evidence {
   const out: Evidence = { receipts: [], proofs: [], handovers: [], statements: [], files: [], keys: [], erased: new Map(), keysThrough: 0 };
   const name = quoted(path);
   const have = new Set<unknown>();
@@ -87,7 +98,7 @@ export function readEvidence(path: string, given: boolean): Evidence {
     have.add(sig);
     out.receipts.push(r as WitnessReceipt);
   };
-  for (const { text, line, ended } of linesOf(path)) {
+  for (const { text, line, ended } of linesOf(path, limits)) {
     if (text.trim() === "") continue;
     let v: unknown;
     try {
@@ -149,9 +160,9 @@ export function readEvidence(path: string, given: boolean): Evidence {
 }
 
 // The one beside a log. Null when there is none.
-export function evidenceBeside(log: string): Evidence | null {
+export function evidenceBeside(log: string, limits = false): Evidence | null {
   const path = proofFileFor(log);
-  return existsSync(path) ? readEvidence(path, false) : null;
+  return existsSync(path) ? readEvidence(path, false, limits) : null;
 }
 
 // The log that a proof file belongs to, from its first line; undefined without a file.

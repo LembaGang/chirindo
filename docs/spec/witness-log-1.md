@@ -341,7 +341,7 @@ statement from the first one on, oldest first. `keys` is for reading only and mu
   "to_key_id": "...", "to_key": "<64 hex>",
   "algorithm": "ed25519",
   "reason": "planned" | "key_lost" | "key_stolen",
-  "effective_at": "<time>",                 later than in the statement before
+  "effective_at": "<time>",                 later than in the statement before; with milliseconds, as 2027-03-10T00:00:00.000Z
   "last_batch": "412",                      the newest batch when the key was changed, whichever key signed it
   "last_batch_sha256": "sha256:<hex>",      its hash; "0" and "" when there was no batch at all
   "next_key_sha256": "sha256:<hex>",        the pledge for the key after `to_key`
@@ -353,8 +353,8 @@ Key IDs match `^[A-Za-z0-9_.-]{1,64}$`.
 
 **Which statements apply.** Start from the last pinned key and the pledge. A statement applies if it is well formed, its signatures
 verify, `sequence` is the number of keys known so far, `from_key` and `from_key_id` are the last known key's, the hash of `to_key` is the
-pledge, neither `to_key` nor `to_key_id` was used before, and `previous_handover_sha256`, `effective_at` and `last_batch` go on from the
-statement before. Then `to_key` is the last known key and `next_key_sha256` the pledge. Go on until none applies. Statements that don't
+pledge, neither `to_key` nor `to_key_id` was used before, `next_key_sha256` isn't the hash of a key that is or was in use, and `previous_handover_sha256`, `effective_at` and `last_batch` go on from the
+statement before. (test/fixtures/witness-handover-vectors.json of the repository holds 62 cases with their answers.) Then `to_key` is the last known key and `next_key_sha256` the pledge. Go on until none applies. Statements that don't
 apply have no effect.
 
 **Conflict.** If two different statements apply at the same place, accept neither. Stop, say "two conflicting key changes: update the
@@ -465,7 +465,8 @@ short and stops. Any other line that can't be read, or that names a member twice
 5. If all fit, the entries up to the highest count are **unchanged** since the `received_at` of the first receipt that covers them. Entries after
    that have no receipt: say how many. If the witness signed for more entries than are given, the log is **shorter**, whatever the keys at
    hand cover: say up to which entry it is unchanged, how many the witness signed for, and when. An older copy and one whose end was cut off
-   look the same. Only the checker's own user may ask for entries 1 to N alone. If a root doesn't fit, an entry
+   look the same. When only newer files of the log are given (section 9), it is shorter too. Only the checker's own user may ask for a part alone: for entries 1 to N, or for those from N on. The
+   owner's tool names all files in what it prints, oldest first, and says so when it can't find them. If a root doesn't fit, an entry
    after the last count that fits and up to this one was **changed**, removed, added or moved, or stood in another order. Name that range and the
    time of both receipts. Whoever holds a receipt for one of these entries, with the entry in it, can still show what it said (section 3).
 6. If the first receipt covers n entries, n > 1, say that they were first seen then and that earlier changes wouldn't show. Name the largest
@@ -488,7 +489,8 @@ control characters and marks that reorder text shown as escapes, and cut at 200 
 
 **Limits.** So that a small file can't stop a check: a proof file over 256 MB, over 1,000,000 lines or with a line over 1 MB; an entry over
 64 MB; a packed file that unpacks to more than 1 GB, or to more entries than 1,000,000 and one for each packed byte; and a list from the
-witness that is longer than its newest count allows. The answer is then "not checked", exit 4, with the reason.
+witness that is longer than its newest count allows. The answer is then "not checked", exit 4, with the reason. The limits on files protect whoever checks a
+stranger's; only the checker's own user can lift them, and the owner's tool says when a log is over one.
 
 **Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 12, 4, 6, 3,
 9, 5, 8, 7 counts:
@@ -499,13 +501,13 @@ witness that is longer than its newest count allows. The answer is then "not che
 | 2 | usage |
 | 3 | the witness wasn't reached, or didn't say whether its signing key was replaced |
 | 4 | a file, a receipt or a key can't be used; a receipt is missing; the witness contradicts itself; what entry 1 says of an earlier log is false |
-| 5 | unchanged as far as compared, but some entries have no receipt yet or weren't given, or nothing confirms the earlier log that entry 1 names |
+| 5 | unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names |
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | offline: fine, but the witness wasn't asked |
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
 | 9 | quiet: the newest receipt is older than the caller allows |
 | 10 | changed |
-| 11 | shorter: the witness signed for more entries than are here |
+| 11 | shorter: the witness signed for entries that are not here |
 | 12 | erased: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
 Offline, the answer must say that the witness was not asked, and that newer receipts than the last one in the file would not show. A tool must
@@ -596,8 +598,8 @@ The complete subtrees over m entries have the sizes of the one-bits of m, larges
 `first`. Start the tree from `before`, add the leaves of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order,
 up to the first that doesn't fit. Several starts can fit a receipt, since files often begin with the same line. Take the lowest start that fits all of
 them; if there is none, the one under which most of the entries are unchanged. A start counts as one that fits when the receipt for `first`-1 entries fits
-`before`, even if the first entries given are then found changed. If that isn't entry 1, the answer is about these entries alone: "entries 501 to 900 are unchanged. Entries 1 to 500
-are not in the files you gave and were not compared", exit 5, and the first line says so. A start counts only when a receipt fits with at least one
+`before`, even if the first entries given are then found changed. If that isn't entry 1, the log is shorter, exit 11: "entries 501 to 900 are unchanged. Entries 1 to 500
+are not in the files you gave." The line is unsigned, so it never makes a failure milder than that. A start counts only when a receipt fits with at least one
 entry given in it, or when it leaves fewer entries in doubt. If no start does, the answer from entry 1 stands: changed, or shorter. The checker
 may then say which number the proof file gives the first entry, and that nothing signed shows it. Lines of this kind that say the same are
 tried once, and the work for all of them together is limited.
@@ -605,7 +607,7 @@ tried once, and the work for all of them together is limited.
 **Why the line needs no signature.** A receipt fixes the root, and with it, unless two inputs with one SHA-256 are found, both children of
 every node down to the leaves. So a root fits only with the true `before` and the true leaves. A false line can hide a good result. It can't make one.
 What it can do: when an entry says the same as an earlier one, a line can point to the later one, and a change after the earlier one is then among
-the entries that were "not covered" or "not compared". The first line says which those are.
+the entries that aren't in the files given. The first line says which those are, and the exit code is no pass.
 
 ## 10. Several logs from one secret
 

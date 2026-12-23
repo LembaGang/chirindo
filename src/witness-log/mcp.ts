@@ -11,6 +11,7 @@ import { basename } from "node:path";
 import { checkFiles } from "./check.js";
 import { checkFacts, runWitnessCli } from "./command.js";
 import { openWitnessedLog, sentence, type WitnessedLog } from "./log.js";
+import { olderFiles } from "./older.js";
 import { proofFileFor } from "./prooffile.js";
 import { refusal } from "./say.js";
 import { EXIT, type WitnessOptions } from "./state.js";
@@ -211,7 +212,7 @@ async function call(name: string, args: Record<string, unknown>, log: WitnessedL
     const exit = await runWitnessCli({ positional: ["evidence", path], flags: new Map([["out", file]]) }, { out: () => {}, err: (t) => void (said += t), stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
     return { text: said.trim(), data: exit === EXIT.ok ? { file, name: basename(file), log_id: log.logId } : {}, bad: exit !== EXIT.ok };
   }
-  const r = await checkFiles({ paths: [path], witness });
+  const r = await checkFiles({ paths: [...olderFiles(path), path], witness });
   return { text: r.text, data: checkFacts(r), bad: r.exit !== EXIT.ok };
 }
 

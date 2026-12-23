@@ -371,8 +371,12 @@ export class LogWriter {
       if (this.receipts.length === 0) {
         this.starting = true;
         yield* this.tree.replace(new HashList()); // nothing vouched for what a stopped process left
-        for (const f of older) yield* this.add((yield* entriesOf(f, true)).hashes);
-        this.place.start = this.tree.size;
+        this.place.start = 0;
+        this.place.starts = [];
+        for (const f of older) {
+          yield* this.add((yield* entriesOf(f, true)).hashes);
+          this.endFile();
+        }
       }
       yield* this.goOnIn(now);
     } else {
@@ -400,7 +404,11 @@ export class LogWriter {
   // are what the receipts say.
   private *repair(older: readonly string[]): Work<void> {
     const read = new Entries();
-    for (const f of older) read.append((yield* entriesOf(f, true)).hashes);
+    const starts: number[] = [];
+    for (const f of older) {
+      starts.push(read.length);
+      read.append((yield* entriesOf(f, true)).hashes);
+    }
     const start = read.length;
     read.append(yield* this.whole());
     const all = this.asKept(read, 1);
@@ -413,7 +421,7 @@ export class LogWriter {
     yield* this.tree.replace(all);
     for (const r of this.receipts) this.fits(r);
     this.standOn();
-    this.place = { ...this.place, start, file: this.id, next: [], comparedAll: Date.now() };
+    this.place = { ...this.place, start, ...(older.length > 0 ? { starts } : {}), file: this.id, next: [], comparedAll: Date.now() };
     this.save();
   }
 
@@ -1286,7 +1294,13 @@ export function appendLine(path: string, line: Buffer): number {
     const open = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
     const bytes = Buffer.concat([Buffer.from(open ? "\n" : ""), line, Buffer.from("\n")]);
     let at = 0;
-    while (at < bytes.length) at += writeSync(fd, bytes, at);
+    try {
+      while (at < bytes.length) at += writeSync(fd, bytes, at);
+    } catch (e) {
+      // It isn't cut off again: another program may have written behind it since.
+      const half = at === 0 ? "" : " Part of its line stands at the end of the file and stays there: it counts as an entry of its own once a line follows it, and the next entry begins on a new line.";
+      throw new Error(`NOT RECORDED: the entry could not be written to ${quoted(path)} (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}).${half}`);
+    }
     fsyncSync(fd);
     return bytes.length;
   } finally {
@@ -1308,8 +1322,11 @@ const LIMITS: Record<string, string> = {
   all_free: "the free limit for everybody together is used up",
   log_key: "today's free allowance for this log is used up",
   address: "today's free allowance for this network address is used up",
+  network: "today's free allowance for the network that this address belongs to is used up, by its addresses together",
   new_keys_per_address: "this network address has started as many new free logs as it may today",
+  new_keys_per_network: "the network that this address belongs to has started as many new free logs as it may today",
   new_keys: "the free limit for logs that are new today is used up",
+  recent_keys: "the free limit for logs that the witness has known for only a few days is used up. The rest of the day's is kept for older logs",
 };
 
 // Why there is no receipt, until when, and what can be done about it.

@@ -160,3 +160,26 @@ it("--follow says so once and goes on when there is room; one that never ran end
   expect(await run([other], { follow: true })).toMatchObject({ code: 2, text: expect.stringContaining("ENOSPC") });
   expect(existsSync(proofFileFor(other))).toBe(false);
 }, 30_000);
+
+it("part of a line left in the log itself stays an entry of its own, and the program says that nothing was recorded", async () => {
+  const l = await openWitnessedLog(log, { witness: w, onNotice: () => {} });
+  await l.record(1);
+  // Half of it is written, then the disk is full.
+  let half = false;
+  disk.full = (what, a) => {
+    if (what !== "writeSync" || a.length !== 3) return false;
+    if (!half) writeFileSync(log, readFileSync(log, "utf8") + String(a[1]).slice(0, 20));
+    return (half = true);
+  };
+  await expect(l.record(2)).rejects.toThrow(/^NOT RECORDED: the entry could not be written to ".*agent\.log" \(ENOSPC\)\./);
+  disk.full = null;
+  const three = await l.record(3);
+  expect(three).toMatchObject({ entry: 3 });
+  await l.close();
+  const [one, part, last, ...more] = readFileSync(log, "utf8").trimEnd().split("\n");
+  expect(more).toEqual([]);
+  expect(part).toHaveLength(20);
+  expect(JSON.parse(one!).action).toBe(1);
+  expect(last).toBe(three.line);
+  expect((await run(["check", log])).code).toBe(0);
+});

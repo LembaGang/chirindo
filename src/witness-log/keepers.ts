@@ -303,7 +303,7 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   const read: ReturnType<typeof readEntry>[] = [];
   for (const [i, path] of q.paths.entries()) {
     const s = new EntrySplitter();
-    for await (const c of piecesOf(path)) for (const e of s.push(c)) read.push(readEntry(e));
+    for await (const c of piecesOf(path, q.noLimits !== true)) for (const e of s.push(c)) read.push(readEntry(e));
     if (i < q.paths.length - 1 || w.coveredThrough === read.length + 1) for (const e of s.end()) read.push(readEntry(e));
   }
   for (const r of read) for (const p of r.held) take(p);

@@ -275,8 +275,9 @@ describe("rotated files", () => {
     [2, 5, 9].forEach((n, i) => nothingLeftOf(n, entry(n), salts[i]!, before[i]!));
     expect(statSync(`${log}.1`).mtimeMs).toBeCloseTo(mtimeMs, 0);
     expect(await auditor(files)).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what 3 of 12 entries said (entries 2, 5, 9). The other entries, 1 to 12, are what the witness saw." });
-    expect(await auditor(files.slice(1))).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what 2 of 8 entries said (entries 5, 9). The other entries, 5 to 12, are what the witness saw. Entries 1 to 4 are not in the files you gave and were not compared." });
-    expect(await auditor(files.slice(2))).toMatchObject({ code: 12, first: expect.stringContaining("removed what entry 9 said") });
+    expect(await auditor(files.slice(1))).toMatchObject({ code: 11, first: "SHORTER: entries 5 to 12 are unchanged, but for entries 5, 9, which the log's owner erased. Entries 1 to 4 are not in the files you gave.", out: expect.stringContaining("\nApart from that: ERASED: the log's owner removed what 2 of 8 entries said (entries 5, 9). The other entries, 5 to 12, are what the witness saw.\n") });
+    expect(await auditor(files.slice(2))).toMatchObject({ code: 11, out: expect.stringContaining("removed what entry 9 said") });
+    expect(await auditor(files.slice(1), { from: "5" })).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what 2 of 8 entries said (entries 5, 9). The other entries, 5 to 12, are what the witness saw." });
     // An edit beside an erased entry shows in each of these views.
     for (let k = 0; k < 3; k++) {
       const p = files[2]!;

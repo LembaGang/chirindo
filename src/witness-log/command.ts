@@ -8,15 +8,16 @@ import type { WitnessReceipt } from "../witness.js";
 import { GATE_VERSION } from "../version.js";
 import { batchesAfter, checkBatches, keptStatements } from "./batches.js";
 import { compareWithBitcoin } from "./bitcoin.js";
-import { checkFiles, checkSilence, isPinned, unusable, witnessNamed, type FilesResult } from "./check.js";
+import { checkFiles, checkSilence, flagsFor, unusable, witnessNamed, type FilesResult } from "./check.js";
 import { erase } from "./erase.js";
 import { REASONS, keyLines, readErased } from "./erased.js";
-import { EntrySplitter, entriesOf, piecesOf, readLog, rotatedFiles } from "./files.js";
+import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness } from "./known.js";
 import { LogWriter, POLL_MS, Pump, Reopen, TakenOver, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
-import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLogId, readEvidence } from "./prooffile.js";
+import { olderFiles } from "./older.js";
+import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLimit, proofFileLogId, readEvidence } from "./prooffile.js";
 import { ProofKeeper, usableProofs } from "./proofs.js";
 import { checkActionReceipt, checkStatement, countOf, fetchAnchor, receiptFault, type ActionReceipt } from "./receipt.js";
 import { conclude, inCommand, quoted, refusal, type Finding } from "./say.js";
@@ -27,20 +28,20 @@ import { atOnce, keptContents, keptEntries } from "./store.js";
 import { succeed } from "./succeed.js";
 import { tagged } from "./tree.js";
 
-export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin", "offline", "sealed", "whole", "lost-key", "overtaken", "yes"] as const;
+export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin", "offline", "sealed", "whole", "lost-key", "overtaken", "yes", "no-limits"] as const;
 
 export const EXIT_TABLE = `Exit codes, for every command. When several apply, the first of 10, 11, 12, 4, 6, 3, 9, 5, 8, 7 counts, and the first line of the answer is about that one:
    0  fine: every entry given is covered by a receipt and unchanged, and the witness signed for no more
    2  usage
    3  the witness (or with --bitcoin a block explorer) wasn't reached, or didn't say whether its signing key was replaced
    4  a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, or what entry 1 says of an earlier log is false
-   5  unchanged as far as compared, but some entries have no receipt yet or weren't given, or nothing confirms the earlier log that entry 1 names
+   5  unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names
    6  the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for
    7  --offline: fine, but the witness wasn't asked
    8  fine, but a Bitcoin proof is overdue (older than 48 hours)
    9  QUIET: check --max-age, and the newest receipt is older than that
   10  CHANGED (batches: the witness's own record is broken)
-  11  SHORTER: the witness signed for more entries than are here
+  11  SHORTER: the witness signed for entries that are not here
   12  ERASED: the log's owner took the content of some entries out. The others are unchanged as far as compared
 `;
 
@@ -51,7 +52,7 @@ export const WITNESS_USAGE = `chirindo witness: an outside, signed receipt for e
   chirindo witness id <log>                  the log ID, to give to a customer, insurer or auditor on the first day [--recovery-key <file elsewhere>]
   chirindo witness record <log> <entry>      add one entry (JSON or text, - reads it from standard input), get its receipt
   chirindo witness receipt <log> <number>    the receipt for one entry, with the entry in it, as a file to hand over [--out <file>] [--sealed]
-  chirindo witness check <log>...            compare a log with what the witness saw [--id <log ID>] [--receipts <file>] [--through <number>] [--offline] [--bitcoin]
+  chirindo witness check <log>...            compare a log with what the witness saw [--id <log ID>] [--receipts <file>] [--from <number>] [--through <number>] [--offline] [--bitcoin]
   chirindo witness verify <receipt.json>     check a receipt for one entry [--entry <its line, or the log>] [--bitcoin] [--offline]
   chirindo witness evidence <log>            the log's proof file with the newest Bitcoin proof [--out <file>]
   chirindo witness successor <log> <new log> end a log and go on in a new one that names it [--lost-key | --overtaken] [--recovery-key <file>]
@@ -99,15 +100,17 @@ The entry itself is in it. It says nothing about the other entries but how many 
   --sealed       leave the entry and its salt out: nobody can tell from it, or guess, what the entry says`,
   check: `chirindo witness check <log>...
 
-Compares a log with what the witness saw. Name all of a rotated log's files, oldest first; the newer ones alone are checked by themselves, and it says which entries were not compared.
+Compares a log with what the witness saw. Name all of a rotated log's files, oldest first. The newer ones alone are compared by themselves, and that reads SHORTER, exit 11, because entries are missing.
 The log's proof file (<log>.witness) is found beside the last file.
 
   --id <log ID>          the ID you were handed. Without it, the one kept beside the log
   --receipts <file>      the proof file, when it is somewhere else
   --reading-key <key>    the log's reading key, or the file that id --reading-key printed
-  --before <older log>   a log that this one goes on from, with its proof file beside it; once for each. What is wrong with it counts in full
+  --before <older log>   a log that this one goes on from, with its proof file beside it; once for each file, a rotated log's oldest first. What is wrong with it counts in full
+  --from <number>        when you have only the newer files: look from this entry on, and don't count it that the ones before aren't given
   --through <number>     look only at the entries up to this one, and don't count it when the witness signed for more
   --offline              don't ask the witness: go by the proof file alone
+  --no-limits            read files of any size. Without it a check stops at one that would take it too long, since it may be a stranger's
   --max-age <24h>        QUIET (exit 9) when the newest receipt is older than that: minutes (90m), hours (24h) or days (7d). With --id and no log it asks the witness for the newest receipt alone, and says how many entries that one covers and when it came: what a timer needs
   --bitcoin              also compare the Bitcoin block with two block explorers
   --json                 the answer as JSON
@@ -125,6 +128,7 @@ Checks one entry's receipt without the log. - reads it from standard input. It a
   --entry <line or file>   the entry itself, a file with it, or the log
   --receipts <file>        the log's proof file, for key changes of a witness that can't be asked
   --offline                ask nobody (exit 7 when all is fine)
+  --no-limits              as for check
   --bitcoin                also compare the Bitcoin block with two block explorers
   --json                   the answer as JSON`,
   successor: `chirindo witness successor <log> <new log>
@@ -152,7 +156,7 @@ Which entries two separate keepers vouch for: the witness, and TrustNotch. Name 
 
   --trustnotch <file>         TrustNotch's proofs; those inside the log's own entries are used too
   --trustnotch-account <id>   count only receipts for this account
-  --id, --receipts, --json    as for check`,
+  --id, --receipts, --no-limits, --json    as for check`,
   batches: `chirindo witness batches [<log>]
 
 Whether the witness's own record, which it ties to Bitcoin, is one unbroken chain. With a log, also whether it holds what was kept beside that log.
@@ -206,12 +210,12 @@ const ALLOWED: Record<string, readonly string[]> = {
   "": ["follow", "rotated", "id", "log-name", "recovery-key"],
   record: ["id", "log-name", "recovery-key"],
   receipt: ["out", "sealed"],
-  check: ["id", "receipts", "reading-key", "before", "through", "json", "bitcoin", "offline", "max-age"],
+  check: ["id", "receipts", "reading-key", "before", "from", "through", "no-limits", "json", "bitcoin", "offline", "max-age"],
   erase: ["reason", "rotated", "yes"],
   evidence: ["out"],
   successor: ["lost-key", "overtaken", "recovery-key"],
-  keepers: ["id", "receipts", "trustnotch", "trustnotch-account", "json"],
-  verify: ["entry", "receipts", "json", "bitcoin", "offline"],
+  keepers: ["id", "receipts", "trustnotch", "trustnotch-account", "no-limits", "json"],
+  verify: ["entry", "receipts", "no-limits", "json", "bitcoin", "offline"],
   batches: ["json"],
   id: ["reading-key", "whole", "log-name", "recovery-key"],
   mcp: ["log-name", "recovery-key"],
@@ -287,6 +291,7 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
   const json = on("json");
   const bitcoin = on("bitcoin");
   const offline = on("offline");
+  const noLimits = on("no-limits");
 
   switch (sub) {
     case "record":
@@ -295,11 +300,17 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
     case "receipt":
       if (pos.length !== 2 || !/^[1-9][0-9]{0,14}$/.test(pos[1]!)) usage("receipt takes a log and an entry number");
       return await receipt(pos[0]!, Number(pos[1]), str("out"), on("sealed"), io);
-    case "check":
+    case "check": {
       if (str("max-age") !== undefined && offline) usage("--max-age asks the witness, so it doesn't go with --offline");
       if (pos.length === 0 && (str("max-age") === undefined || str("id") === undefined)) usage("check takes the log, or all its files with the oldest first. Without a log: --id <log ID> --max-age 24h");
-      if (str("through") !== undefined && !/^[1-9][0-9]{0,11}$/.test(str("through")!)) usage("--through takes the number of an entry");
-      return await check(pos, { through: str("through") === undefined ? undefined : Number(str("through")), id: str("id"), maxAgeMs: str("max-age") === undefined ? undefined : ageOf(str("max-age")!), receipts: str("receipts"), readingKey: str("reading-key"), before: many("before"), json, bitcoin, offline }, witness, io);
+      const [from, through] = ["from", "through"].map((f) => {
+        const n = str(f);
+        if (n !== undefined && !/^[1-9][0-9]{0,11}$/.test(n)) usage(`--${f} takes the number of an entry`);
+        return n === undefined ? undefined : Number(n);
+      });
+      if (from !== undefined && through !== undefined && from > through) usage("--from is after --through");
+      return await check(pos, { from, through, noLimits, id: str("id"), maxAgeMs: str("max-age") === undefined ? undefined : ageOf(str("max-age")!), receipts: str("receipts"), readingKey: str("reading-key"), before: many("before"), json, bitcoin, offline }, witness, io);
+    }
     case "erase": {
       if (pos.length < 2 || !pos.slice(1).every((n) => /^[1-9][0-9]{0,11}$/.test(n))) usage("erase takes a log and the numbers of the entries");
       const reason = str("reason");
@@ -315,13 +326,13 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
       return await succeed({ old: pos[0]!, next: pos[1]!, how: on("lost-key") ? "key_lost" : on("overtaken") ? "overtaken" : "closed", witness, recovery: str("recovery-key"), say: (t) => io.out(t + "\n"), notice: (t) => io.err(t + "\n") });
     case "keepers": {
       if (pos.length === 0) usage("keepers takes the log, or all its files with the oldest first");
-      const { witness: seen, text, ...facts } = await checkKeepers({ paths: pos, id: str("id"), receipts: str("receipts"), witness, proofs: str("trustnotch"), account: str("trustnotch-account"), onWait: waiting(io) });
+      const { witness: seen, text, ...facts } = await checkKeepers({ paths: pos, id: str("id"), receipts: str("receipts"), witness, proofs: str("trustnotch"), account: str("trustnotch-account"), noLimits, onWait: waiting(io) });
       io.out(json ? jsonText({ ...facts, witness_verdict: seen.verdict, text }) : text + "\n");
       return facts.exit;
     }
     case "verify":
       if (pos.length !== 1) usage("verify takes one receipt file");
-      return await verify(pos[0]!, { entry: str("entry"), receipts: str("receipts"), json, bitcoin, offline }, witness, io);
+      return await verify(pos[0]!, { entry: str("entry"), receipts: str("receipts"), noLimits, json, bitcoin, offline }, witness, io);
     case "batches":
       if (pos.length > 1) usage("batches takes one log, or none");
       return await batches(pos[0], json, witness, io);
@@ -350,21 +361,17 @@ function ageOf(t: string): number {
 const entriesText = (n: number): string => (n === 1 ? "1 entry" : `${n} entries`);
 const all = (n: number): string => (n === 1 ? "the only entry" : `all ${n} entries`);
 
-// The flags someone needs who checks with another witness than the pinned one.
-function flagsFor(w: KnownWitness): string {
-  return isPinned(w) ? "" : ` --witness ${inCommand(w.url)} --witness-key ${w.key ?? "<its key>"} --witness-name ${inCommand(w.name)}${w.next === null ? "" : ` --witness-next-key ${w.next}`}`;
-}
-
 // An ID may begin with a dash.
 const idFlag = (logId: string): string => (logId.startsWith("-") ? `--id=${logId}` : `--id ${logId}`);
 
 function idText(log: LogWriter, shown: string, first: boolean): string {
   const name = basename(shown);
+  const files = [...(first ? olderFiles(shown) : []).map((f) => basename(f)), name];
   return (
     `Log ID: ${log.logId}\n` +
     (first
       ? `Give this ID to whoever may need to check the log (customer, insurer, auditor) today.\n` +
-        `Keep ${quoted(`${name}.witness`)} with the log, and hand both over together. Whoever has them checks with:\n  npx -y @headlessoracle/chirindo witness check ${inCommand(name)} ${idFlag(log.logId)}${flagsFor(log.witness)}\n` +
+        `Keep ${quoted(`${name}.witness`)} with the log, and hand both over together. Whoever has them checks with:\n  npx -y @headlessoracle/chirindo witness check ${files.map(inCommand).join(" ")} ${idFlag(log.logId)}${flagsFor(log.witness)}\n` +
         `Back up the folder ${quoted(relative(process.cwd(), log.dir) || log.dir)}: it holds the log's keys. Without it this record ends.\n`
       : "")
   );
@@ -618,26 +625,6 @@ function witnessOf(path: string): KnownWitness {
   return new KnownWitness(loadIdentity(stateDirFor(path)).witness, evidenceBeside(path)?.handovers);
 }
 
-// The log's older files, oldest first, as far as their names and contents still tell.
-function olderFiles(path: string): string[] {
-  const dir = stateDirFor(path);
-  const id = loadIdentity(dir);
-  const { logId } = id;
-  const { start, starts } = readPlace(dir, id);
-  const all = rotatedFiles(path);
-  return starts.flatMap((from, i) => {
-    const want = keptContents(dir, from, starts[i + 1] ?? start);
-    const f = all.find((x) => {
-      try {
-        return atOnce(entriesOf(x.path, true)).hashes.kept(from + 1, logId).bytes.equals(want.bytes);
-      } catch {
-        return false;
-      }
-    });
-    return f === undefined ? [] : [relative(process.cwd(), f.path)];
-  });
-}
-
 const PROOF = "witness.anchor-proof/1";
 
 // The proof file as it stands, with a Bitcoin proof for the newest receipt if there is one.
@@ -673,11 +660,15 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   if (!itself) writeOut(out, text, logId);
   const files = [...olderFiles(path), path];
   const { start, starts } = readPlace(dir, loadIdentity(dir));
+  const known = (starts[0] ?? start) === 0; // where every older file begins
   const gone = starts.length + 1 - files.length;
+  const large = [proofFileLimit(itself ? proofFileFor(path) : out)];
+  for (const f of files) large.push(await readLog(f, false, true).then(() => null, (e: unknown) => (e instanceof TooMuch ? e : null)));
   io.err(
     `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? ": run this again tomorrow" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
-      `Hand over together: ${[...files, itself ? `${path}.witness` : out].map(inCommand).join(", ")}, and the log ID.${start > 0 && gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them first.` : ""}\n` +
-      `Whoever has them checks with: chirindo witness check ${files.map(inCommand).join(" ")} ${idFlag(logId)}${itself ? "" : ` --receipts ${inCommand(out)}`} --bitcoin${flagsFor(witness)}\nWithout the witness: add --offline (exit 7: no fault found).\n`,
+      `Hand over together: ${[...files, itself ? `${path}.witness` : out].map(inCommand).join(", ")}, and the log ID.${!known ? " Older files of the log are missing in this list: name them first." : gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them too, oldest first.` : ""}\n` +
+      `Whoever has them checks with: chirindo witness check ${files.map(inCommand).join(" ")} ${idFlag(logId)}${itself ? "" : ` --receipts ${inCommand(out)}`} --bitcoin${flagsFor(witness)}\nWithout the witness: add --offline (exit 7: no fault found).\n` +
+      large.map((l) => (l === null ? "" : `${l.what}. A check stops there unless whoever checks adds --no-limits: tell them so.\n`)).join(""),
   );
   return EXIT.ok;
 }
@@ -686,7 +677,9 @@ const waiting = (io: WitnessCliIo) => (ms: number, got: number): void =>
   io.err(`The witness asks to wait ${Math.ceil(ms / 1000)} s before it lists more of this log's receipts. ${got} read so far; going on by itself.\n`);
 
 interface CheckFlags {
+  from: number | undefined;
   through: number | undefined;
+  noLimits: boolean;
   id: string | undefined;
   maxAgeMs: number | undefined;
   receipts: string | undefined;
@@ -715,6 +708,8 @@ async function check(paths: string[], o: CheckFlags, w: WitnessOptions, io: Witn
   const r = paths.length === 0 ? await checkSilence({ id: o.id!, maxAgeMs: o.maxAgeMs!, witness: w, onWait: waiting(io) }) : await checkFiles({ ...q, paths, witness: w, onWait: waiting(io) });
   if (json) io.out(jsonText({ ...checkFacts(r), text: r.text }));
   else io.out(r.text + "\n" + ((r.verdict === "UNCHANGED" || r.verdict === "ERASED") && o.id === undefined ? "Checked under the ID kept beside the log. If you were given an ID earlier, check with --id.\n" : ""));
+  const older = r.exit !== EXIT.ok && o.id === undefined && o.from === undefined && paths.length === 1 ? olderFiles(paths[0]!) : [];
+  if (older.length > 0) io.err(`This log was rotated, and its older files belong to it. All of it: chirindo witness check ${[...older, paths[0]!].map(inCommand).join(" ")}${flagsFor(r.witness)}\n`);
   return r.exit;
 }
 
@@ -750,26 +745,26 @@ async function batches(path: string | undefined, json: boolean, w: WitnessOption
 // The entry's bytes: given as text, from a file that holds just it, or found in the
 // log by what the receipt says of it (entry numbers run on across a log's files). Null when
 // the log says that its owner erased that entry.
-async function entryFrom(given: string, doc: { leaf_hash?: unknown; salt?: unknown; log_id?: unknown } | null): Promise<Buffer | null> {
+async function entryFrom(given: string, doc: { leaf_hash?: unknown; salt?: unknown; log_id?: unknown } | null, limits: boolean): Promise<Buffer | null> {
   const isErased = (l: Buffer): boolean => typeof doc?.log_id === "string" && tagged(readErased(l, doc.log_id)?.leaf ?? Buffer.alloc(0)) === doc.leaf_hash;
   if (!existsSync(given)) {
     if (/^\s*[{["]/.test(given)) return isErased(Buffer.from(given)) ? null : Buffer.from(given, "utf8");
     throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(given)}. --entry takes the entry's own line, a file with it, or the log.`);
   }
-  const { hashes, first } = await readLog(given, true);
+  const { hashes, first } = await readLog(given, true, limits);
   if (typeof doc?.log_id === "string" && hashes.erasedLines(doc.log_id).some((e) => tagged(e.leaf) === doc.leaf_hash)) return null;
   if (hashes.length === 1) return first!;
   const salt = typeof doc?.salt === "string" && /^[0-9a-f]{64}$/.test(doc.salt) ? Buffer.from(doc.salt, "hex") : undefined;
   if (salt === undefined) throw new WitnessLogError(EXIT.waiting, `NOT COMPARED: the receipt is sealed, so it can't be told which of the ${hashes.length} entries in ${quoted(given)} it is for. Ask for one that isn't, or check the whole log: chirindo witness check.`);
-  for (let i = 0; i < hashes.length; i++) if (tagged(sealedLeaf(salt, hashes.at(i))) === doc?.leaf_hash) return entryAt(given, i);
+  for (let i = 0; i < hashes.length; i++) if (tagged(sealedLeaf(salt, hashes.at(i))) === doc?.leaf_hash) return entryAt(given, i, limits);
   throw new WitnessLogError(EXIT.unreadable, `NOT FOUND: none of the ${hashes.length} entries in ${quoted(given)} is the one this receipt is for. It was changed or removed there, or it is in another of the log's files.`);
 }
 
 // The bytes of an entry of a file by its place from 0.
-async function entryAt(path: string, i: number): Promise<Buffer> {
+async function entryAt(path: string, i: number, limits: boolean): Promise<Buffer> {
   const s = new EntrySplitter();
   let left = i;
-  for await (const c of piecesOf(path)) {
+  for await (const c of piecesOf(path, limits)) {
     const some = s.push(c);
     if (left < some.length) return Buffer.from(some[left]!);
     left -= some.length;
@@ -777,7 +772,7 @@ async function entryAt(path: string, i: number): Promise<Buffer> {
   return s.end()[left]!;
 }
 
-async function verify(path: string, o: { entry: string | undefined; receipts: string | undefined; json: boolean; bitcoin: boolean; offline: boolean }, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
+async function verify(path: string, o: { entry: string | undefined; receipts: string | undefined; noLimits: boolean; json: boolean; bitcoin: boolean; offline: boolean }, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
   const text = path === "-" ? io.stdin().toString("utf8") : readFileSync(path, "utf8");
   let doc: unknown;
   try {
@@ -795,7 +790,7 @@ async function verify(path: string, o: { entry: string | undefined; receipts: st
     }
     doc = wrapped.receipt;
   }
-  const inLog = o.entry === undefined ? undefined : await entryFrom(o.entry, doc as { leaf_hash?: unknown } | null);
+  const inLog = o.entry === undefined ? undefined : await entryFrom(o.entry, doc as { leaf_hash?: unknown } | null, !o.noLimits);
   if (inLog) entry = inLog;
   const witness = witnessNamed(w);
   const says = (doc as { witness_receipt?: Record<string, unknown> } | null)?.witness_receipt?.["witness"];
@@ -804,7 +799,7 @@ async function verify(path: string, o: { entry: string | undefined; receipts: st
   }
   void witness.history;
   if (!o.offline) await witness.ask();
-  if (o.receipts !== undefined) witness.learn(readEvidence(o.receipts, true).handovers);
+  if (o.receipts !== undefined) witness.learn(readEvidence(o.receipts, true, !o.noLimits).handovers);
   // After a theft of the witness's key, the batches up to its last genuine one decide.
   const stolen = witness.history.eras.find((e) => e.end?.reason === "key_stolen")?.end;
   const batch = (doc as { anchor?: { batch?: Strings } } | null)?.anchor?.batch;

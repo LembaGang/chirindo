@@ -243,8 +243,11 @@ describe("a log kept in several files", () => {
     expect((await run(["check", log + ".1", log], { id })).code).toBe(0);
     for (const flags of [{ id }, {}]) {
       const own = await run(["check", log], flags);
-      expect(own.code).toBe(5);
-      expect(own.out).toMatch(/^UNCHANGED: entries 6 to 7\. Entries 1 to 5 are not in the files you gave and were not compared\./);
+      expect(own.code).toBe(11);
+      expect(own.out).toMatch(/^SHORTER: entries 6 to 7 are unchanged\. Entries 1 to 5 are not in the files you gave\./);
+      expect(await run(["check", log], { ...flags, from: "6" })).toMatchObject({ code: 0, out: expect.stringMatching(/^UNCHANGED: entries 6 to 7 are what the witness saw\.\n[^]*As --from 6 asked, that doesn't count\./) });
+      expect((await run(["check", log], { ...flags, from: "5" })).code).toBe(11); // entry 5 isn't here
+      expect((await run(["check", log + ".1", log], { ...flags, from: "6" })).code).toBe(0);
     }
     writeFileSync(log + ".1", lines(5).replace('"1.00"', '"9.00"'));
     expect((await run(["check", log + ".1", log], { id })).code).toBe(10);

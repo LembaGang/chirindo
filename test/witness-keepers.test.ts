@@ -204,7 +204,7 @@ describe("two keepers for one log", () => {
     await l.cover();
     l.close();
     const r = await checkKeepers({ paths: [log], witness: opts, account, keys });
-    expect(r).toMatchObject({ exit: 5, both: [3], notGiven: 2 });
+    expect(r).toMatchObject({ exit: 11, both: [3], notGiven: 2 });
     expect(r.text).toContain("TWO KEEPERS FOR SOME");
     expect(r.text).toContain("NOT CHECKED: entries 1 to 2 are in older files that were not given");
     const whole = await checkKeepers({ paths: [log + ".1", log], witness: opts, account, keys });

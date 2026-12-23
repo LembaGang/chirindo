@@ -14,6 +14,13 @@ import { atOnce, type Work } from "./store.js";
 import { SUCCESSOR_TYPE } from "./successor.js";
 import { HASH, HashList, contentHash } from "./tree.js";
 
+// A check stops at a file that would take it too long. Whoever checks can tell it not to.
+export class TooMuch extends WitnessLogError {
+  constructor(readonly what: string) {
+    super(EXIT.unreadable, `NOT CHECKED: ${what}. A check stops there, so that a stranger's file can't keep it busy. If you expect this one: --no-limits.`);
+  }
+}
+
 const CHUNK = 1 << 18;
 const MAX_UNPACKED = 1 << 30;
 // The longest entry that a check takes in.
@@ -218,7 +225,7 @@ export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
 
 // The bytes of a file that somebody handed over, a piece at a time and unpacked: a small
 // one can hold a great many.
-export async function* piecesOf(path: string): AsyncGenerator<Buffer, void> {
+export async function* piecesOf(path: string, limits: boolean): AsyncGenerator<Buffer, void> {
   let fd = -1;
   try {
     if (!statSync(path).isFile()) throw new Error("not a file");
@@ -227,7 +234,7 @@ export async function* piecesOf(path: string): AsyncGenerator<Buffer, void> {
       createReadStream(path).on("error", (e) => gz.destroy(e)).pipe(gz);
       let size = 0;
       for await (const c of gz as AsyncIterable<Buffer>) {
-        if ((size += c.length) > MAX_UNPACKED) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} unpacks to more than 1 GB. If you expect that, unpack it first.`);
+        if ((size += c.length) > MAX_UNPACKED && limits) throw new TooMuch(`${quoted(path)} unpacks to more than 1 GB`);
         yield c;
       }
     } else {
@@ -242,14 +249,14 @@ export async function* piecesOf(path: string): AsyncGenerator<Buffer, void> {
 }
 
 // The same as entriesOf for whoever checks such a file.
-export async function readLog(path: string, closed: boolean): Promise<FileEntries> {
+export async function readLog(path: string, closed: boolean, limits: boolean): Promise<FileEntries> {
   const r = new Reading();
   // Text that differs from line to line takes more than a byte an entry, packed.
-  const most = path.endsWith(".gz") ? 1_000_000 + (statSync(path, { throwIfNoEntry: false })?.size ?? 0) : Infinity;
-  for await (const c of piecesOf(path)) {
+  const most = limits && path.endsWith(".gz") ? 1_000_000 + (statSync(path, { throwIfNoEntry: false })?.size ?? 0) : Infinity;
+  for await (const c of piecesOf(path, limits)) {
     r.push(c);
-    if (r.count > most) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} unpacks to more than ${most} entries, too many for a file of its size. If you expect that, unpack it first.`);
-    if (r.waiting > MAX_ENTRY) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} has a line of more than 64 MB.`);
+    if (r.count > most) throw new TooMuch(`${quoted(path)} unpacks to more than ${most} entries, too many for a file of its size`);
+    if (limits && r.waiting > MAX_ENTRY) throw new TooMuch(`${quoted(path)} has a line of more than 64 MB`);
   }
   return r.end(closed);
 }
