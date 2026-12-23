@@ -113,7 +113,7 @@ file and a restart to go on.
 
 | | |
 |---|---|
-| `agent.log.witness` | **The proof file.** Hand it over with the log. Every receipt, the Bitcoin proofs, changes of the witness's key, and the keys with which the entries that have a receipt can be compared. It only grows. `check` finds it by itself |
+| `agent.log.witness` | **The proof file.** Hand it over with the log. Every receipt, the Bitcoin proofs, changes of the witness's key, and the keys with which the entries that have a receipt can be compared. It only grows, but for an [erasure](#taking-an-entrys-content-out). `check` finds it by itself |
 | `.witness/agent.log/` | **Private.** The log's signing key and reading key, and the hashes of its entries. Back it up. It ignores itself in git |
 
 See that a rotation or clean-up rule such as `agent.log*` leaves `agent.log.witness` alone.
@@ -126,7 +126,7 @@ written before. `--id <log ID>` refuses that: it goes on with this ID or not at 
 ### What a check says
 
 `check` reads the log and compares it with every receipt. A copy, the ID and the proof file are enough. These are the
-exit codes of every command. When several apply, the first of 10, 11, 4, 6, 3, 5, 8, 7 counts:
+exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 3, 9, 5, 8, 7 counts:
 
 | exit | |
 |---|---|
@@ -138,16 +138,59 @@ exit codes of every command. When several apply, the first of 10, 11, 4, 6, 3, 5
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | `--offline`: fine, but the witness wasn't asked |
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
+| 9 | QUIET: `check --max-age`, and the newest receipt is older than that |
 | 10 | CHANGED (`batches`: the witness's own record is broken) |
 | 11 | SHORTER: entries are missing |
+| 12 | ERASED: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
 - **CHANGED** names the first range that no longer fits: `Entries 1 to 11 fit the receipt of 09:14. Something in entries 12
   to 13 was changed, removed, added or moved after 09:21.` Whoever holds a receipt for one of those entries can show what it said.
 - **NOT COVERED**: `UNCHANGED through entry 3 of 60. 57 entries NOT COVERED: nobody outside vouches for them.`
 - **The newer files of a rotated log** can be checked by themselves. The answer says which entries weren't compared, exit 5.
+- **ERASED** counts and names the entries whose content the log's owner took out, and says when that came on record.
 - **NOT CHECKED** is never a verdict on the log.
 
 `--json` gives the same as fields.
+
+### Noticing that the receipts stopped
+
+A check of a log says nothing when the log simply stops. For that, whoever relies on the log lets a timer of their own ask the
+witness, with the log ID alone:
+
+```
+# crontab: every six hours, and a mail when it isn't 0
+0 */6 * * * npx -y @headlessoracle/chirindo witness check --id <log ID> --max-age 24h > /tmp/quiet.txt || mail -s "agent log" you@example.com < /tmp/quiet.txt
+```
+
+`QUIET: no new entry was put on record for 31 hours` is exit 9; exit 3 means that the witness couldn't be asked. It can't tell an agent that had nothing to do from
+one that is dead, or from a stopped `--follow`. So let something write an entry now and then, for example `chirindo witness record agent.log
+'{"heartbeat":true}'` once a day. Without the log it says only how many entries there were and when. We send no alerts.
+
+### Taking an entry's content out
+
+Sometimes what an entry said has to go: a customer's name, a password that was logged by mistake. Stop the program that writes the log and
+`--follow`, then:
+
+```
+chirindo witness erase agent.log 12          shows what would go
+chirindo witness erase agent.log 12 --yes    does it. There is no way back
+```
+
+The entry's line then says that it was erased, signed with the log's key, and a new entry of the log announces it. What the entry said is gone
+from the log's files, also from older ones that were rotated or gzipped, and everything beside them that a guess could be tested with is gone too. Every other entry can
+still be checked. This lets you remove the content; whether that is enough where you are is for you to find out.
+
+- **A check never passes over it.** It begins with `ERASED: the log's owner removed what entry 12 said`, counts and names every erased entry, says between
+  which two receipts the erasure came on record, and exits 12. An erasure that no later entry announces reads CHANGED.
+- **What it can't reach:** backups and copies of the log, of `agent.log.witness` and of the private folder; receipts for that entry that you gave out, which still
+  verify and show what it said; and what the disk keeps of deleted files. Whoever has an older `agent.log.witness` can still test guesses at the entry. If you sent
+  it to TrustNotch too, its proof holds a plain hash of it.
+- **Two things it refuses:** an entry that has no receipt yet, and the lines that end a log, name the one before it or announce erasures.
+- **With `CHIRINDO_LOG_SECRET`** whoever has the secret can make the erased keys again. Keep the private folder, stop using that secret and destroy it.
+- **Without the log's private folder** nobody can erase an entry so that the rest still checks.
+
+**If you plan ahead** you need none of this: keep personal details in a side file and only a salted hash of them in the log.
+[`examples/witness-details`](examples/witness-details/) does it. Forgetting them leaves the log UNCHANGED, exit 0.
 
 ### One entry's receipt
 
@@ -220,9 +263,8 @@ receipt: `--follow` and `check` say which entries have none. A log its owner sta
 handed over on day one. That the witness lists every receipt it signed, unless a later one names it.
 
 - **Which of several agents wrote a line.** All programs that write one log share its key. If it matters, give each agent a log of its own.
-- **Personal data.** A name in an entry can't be taken out later without the log reading CHANGED for ever. Keep such details somewhere
-  else, and put into the log only a hash of them together with a random value that is kept with them. Once both are erased, the hash
-  says nothing.
+- **What an erased entry said**, or whether there was a good reason to erase it. See [above](#taking-an-entrys-content-out), also for keeping personal details out of
+  the log from the start.
 
 ### Running it
 
