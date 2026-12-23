@@ -1,11 +1,13 @@
 # witness-log/1: an outside receipt for every entry of any log
 
-Status: draft, 22 December 2026. Built on [WITNESS_SPEC v0.5](../WITNESS_SPEC_v0.5.md);
-nothing in that wire format changes. Existing chains and receipts verify as before.
+Status: draft, 22 December 2026. Built on [WITNESS_SPEC v0.5](../WITNESS_SPEC_v0.5.md). For the
+checkpoints of a plain log it adds one member to the request and one to the receipt (section 2.1);
+every other checkpoint, and every existing chain and receipt, is as before.
 
 It says three things, so that every tool that witnesses a plain log does it the same way:
 
-1. how a log becomes one hash (sections 1 and 2),
+1. how a log becomes one hash (sections 1 and 2), and how a witness makes sure that each hash
+   extends the one before (section 2.1),
 2. what the receipt for a single entry looks like (section 3),
 3. how a witness ties its own receipts to Bitcoin (section 4).
 
@@ -34,8 +36,61 @@ A checkpoint of the first N entries is an ordinary `SignedCheckpoint` (WITNESS_S
 - `session_id` = `"wl1-"` + a random UUID. The prefix marks this rule; the session id is inside
   both signatures, so a receipt can't be read under another rule.
 
-The witness treats `last_entry_hash` as opaque, as it always has. The **log ID** is
+The witness never sees the entries, so it can't know what the hash was made from. The **log ID** is
 `<kid>/<session_id>`. It is given to whoever may need to check the log, on the first day.
+
+### 2.1 One history
+
+A witness signs a new checkpoint of a log only if it extends the last one it signed for that log ID.
+This holds for every `session_id` that starts with `wl1-`, from the first release on, and for no other.
+
+**The request.** The first checkpoint of a log is sent as always. Each later one carries a third member
+beside `checkpoint` and `public_key_jwk`. It is not signed; it proves itself:
+
+```
+"consistency": {
+  "from_count": 8,                    the count of the last checkpoint the witness signed for this log
+  "path": ["sha256:<hex>", ...]       RFC 6962 section 2.1.2 consistency proof from there to `count`,
+}                                     1 to 40 hashes, enough for 2^39 entries
+```
+
+**The check.** The witness verifies the path as RFC 9162 section 2.1.4.2 sets out, between the hash it
+stored for `from_count` and the new `last_entry_hash`. Comparing with the last checkpoint and storing the
+new one must be one step, so that two versions that arrive at once can't both be stored. A repeat of
+any stored checkpoint is answered with its stored receipt, with or without `consistency`.
+
+**The receipt** has one more signed member:
+
+- `extends_count`: the count of the checkpoint this one was shown to extend, as a decimal string, or
+  `"0"` for the first the witness signed for this log. It is always smaller than `count`.
+
+**A refusal** is `409` with `{ "error", "message", "latest" }`, where `latest` is the last receipt the
+witness signed for the log, or null when it holds none. Nothing is stored or counted against an allowance.
+
+| `error` | |
+|---|---|
+| `consistency_proof_required` | there is an earlier checkpoint and no `consistency` was sent |
+| `consistency_from_count_mismatch` | `from_count` isn't the last checkpoint's count |
+| `consistency_proof_invalid` | the path doesn't lead from the last hash to the new one: another version of the log |
+| `count_behind_latest` | the last checkpoint is for more entries: a rollback, or a copy that is behind |
+| `other_log_at_count` | the last checkpoint is for as many entries and another hash |
+
+A `consistency` that is malformed is `400 { "error": "bad_consistency" }`.
+
+**The writer** verifies `latest` like any receipt and compares it with its own tree. If it fits, an answer
+was lost: the writer keeps that receipt and sends a new proof from its count. If it doesn't, the writer
+stops. Then two versions of the log are being written, or its key was used elsewhere.
+
+**An older witness** refuses a third member with `400 bad_request` and gives receipts without
+`extends_count`. A writer sends a proof only once the last receipt for the log has `extends_count`, or
+after a `409`. With an older witness it goes on without one and says that this isn't covered.
+
+**What it shows.** Whoever trusts the witness can take a receipt with `extends_count` alone, offline,
+as part of one history: the witness signed no version of this log that leaves out, changes or
+reorders entries that it had signed for in another such receipt. **What it doesn't show:** that the
+witness kept to this. One that signs two versions can still show each to someone else. Comparing the
+whole log with all receipts for its ID, the kept ones included, is the check for that. And a receipt
+without `extends_count`, from before the witness had this rule, says nothing about it.
 
 ## 3. The receipt for one entry: `witness.action/1`
 
@@ -56,7 +111,8 @@ A verifier must:
 
 1. verify `witness_receipt` under the witness's pinned key, and require its `kid`, `session_id`
    and `type` to match `log_id` and `witness.checkpoint/1`, and its `fork` to be `"false"`: `"true"` is
-   the witness saying that it already held a different record of the same entries;
+   the witness saying that it already held a different record of the same entries. `extends_count`, when
+   present, must be a decimal number below `count`;
 2. require `session_id` to start with `wl1-` and `1 <= entry <= count`;
 3. recompute the root from `leaf_hash`, `entry - 1`, `count` and `path` as RFC 6962 (RFC 9162
    section 2.1.3.2) sets out, and require it to equal `last_entry_hash`;
@@ -64,10 +120,11 @@ A verifier must:
    receipt then shows only that some entry with that hash was number `entry`.
 
 It shows: the witness was shown, by `received_at`, a state of this log in which this exact entry was
-number `entry`. It does not show that the entry is true, that the log is the only one its owner keeps,
-or that no other state of this log was signed: whoever holds the log's key can have two versions
-signed at different counts. Checking the whole log against every receipt for its ID rules that out,
-because only one version can fit them all.
+number `entry`. With `extends_count` in the receipt it also shows that the witness checked this state
+against the one before (section 2.1). It does not show that the entry is true, that the log is the only
+one its owner keeps, or that the witness signed no other version: without `extends_count`, whoever holds
+the log's key can have two signed at different counts. Checking the whole log against every receipt for
+its ID rules that out for the receipts compared, because only one version can fit them all.
 
 **Neighbours.** A path contains the leaf hashes of other entries. Someone who can guess a whole
 neighbouring entry byte for byte can confirm the guess. Entries written by this package carry a
@@ -134,7 +191,8 @@ every receipt it issued, or that `received_at` is right to the second.
 witness receipt for the log or a `witness.anchor-proof/1` (which holds its receipt). A verifier checks every
 receipt in it as in section 3 step 1, compares the log with each, and may report a Bitcoin block for the
 entries up to the count of the receipt that the proof is for. It must say that the witness was not asked
-and that a receipt left out of the file would not show, and it must not do this unless told to: when
+and that a receipt left out of the file would not show (one from the middle does, when the next one's
+`extends_count` names it), and it must not do this unless told to: when
 the witness can't be reached, the answer is "not checked".
 
 ## 5. What stays uncovered
@@ -144,5 +202,7 @@ the witness can't be reached, the answer is "not checked".
   report which entries are still waiting.
 - Changes made before an entry's first receipt.
 - A second log, or a log started again under a new ID. That is why the ID is handed over on day one.
-- A stolen log key. Whoever holds it can put a false head on record, which makes an honest log read
-  as changed. It can't make a changed log read as unchanged.
+- A stolen log key. Whoever holds it can put a false head on record. The witness then refuses the honest
+  log, or, with an older witness, the honest log reads as changed. It can't make a changed log read as
+  unchanged.
+- A witness that signs two versions of a log against its own rule (section 2.1).

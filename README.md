@@ -388,6 +388,15 @@ checks offline. It holds the entry's number, so a missing entry leaves a visible
 an id, a time, a public key and a signature; plus, as with any request, your network address. With
 `--bitcoin`, two block explorers (blockstream.info and mempool.space) are asked about a block.
 
+**One history.** The witness signs a new receipt only if the log extends the last version it signed for.
+The program proves that with a few hashes (an RFC 6962 consistency proof, sent by itself each time), and
+the signed receipt says it: `extends_count` is how many entries the receipt before was for, `"0"` for the
+first. So nobody, the log's owner included, can have a second version signed under the same log ID, not even
+at another length, and whoever holds a single receipt can rely on that offline. The limit: it is the witness
+that promises it. It can't show that the witness itself never signed two versions; checking the whole log
+against all its receipts is for that. A witness from before this rule still works, and the program says
+that this isn't covered. Headless Oracle's follows it from the release that serves spec 0.7.
+
 **Bitcoin.** A witness that supports it ties its own receipts to Bitcoin in batches through
 OpenTimestamps. `check` and `verify` then name the block and, with `--bitcoin`, compare it and its
 time. That shows the receipt existed by then, whoever holds the witness's key now or later.
@@ -427,8 +436,9 @@ folder can be lost, because the log is written out whole each time (a database e
 `CHIRINDO_LOG_SECRET` (`openssl rand -hex 32`): the same secret and file name give the same log ID on
 any machine. One log, one place. Several jobs may export the same table when its rows are numbered in
 the order they commit, as in the Postgres example, since they then write the same log. Two different
-logs under one ID are a fork: the copy that notices stops at once, the other at its next start or within
-25 receipts, and the record can't be mended.
+logs under one ID are a fork: the witness signs only for the one that comes first, and the other stops
+with a plain message. (An older witness signs for both. Then the copy that notices stops at once and the
+other at its next start or within 25 receipts, and the record can't be mended.)
 
 **Two keepers.** A witness is one company with one key, ours included. When a log matters, let two
 keepers that have nothing to do with each other vouch for it: then neither can be leaned on, fail or
@@ -451,9 +461,9 @@ published; TrustNotch has no part in it.
 
 **What it doesn't show.** That an entry is true. What was never written to the log. Changes made
 before an entry had its receipt: `--follow` and `check` say which entries have none. A log its owner
-started again under a new ID, which is why the ID is handed over on day one. And one entry's receipt
-can't show that the witness never signed another version of the log; checking the whole log compares
-it with every receipt that the witness lists, though not with one it leaves out of its list.
+started again under a new ID, which is why the ID is handed over on day one. And that the witness itself
+kept to its rule and signed no other version of the log: checking the whole log compares it with every
+receipt that the witness lists, though not with one it leaves out of its list.
 
 The folder `.witness/` holds the log's private key, the entries' hashes and the receipts. Back it up;
 keep it out of git (it ignores itself). The format is
@@ -1554,7 +1564,8 @@ witness-serve` removes that dependence: it is a small reference witness,
 open source in this repository (`src/reference-witness/`), that anyone can
 run. It speaks the same protocol the chirindo witness client already uses
 (`POST` and `GET /v1/witness/checkpoints`, `GET /v5/keys`, WITNESS_SPEC v0.5
-sections 2 to 4), so a second party, such as the issuer's bank or its
+sections 2 to 4, and for witness logs the one-history rule of
+[`witness-log-1.md`](docs/spec/witness-log-1.md) section 2.1), so a second party, such as the issuer's bank or its
 auditor, can run one and the issuer can require both.
 
 Run it with one command:

@@ -55,4 +55,6 @@ No accounts, quotas or rate limits: put Cloudflare's own rate limiting in
 front of it if strangers can reach it. Two first submissions of different
 heads at the same count that arrive at the same moment can both be stored
 with `fork` "false"; verifiers detect forks by comparing receipts, not from
-the flag, exactly as with Headless Oracle's witness.
+the flag, exactly as with Headless Oracle's witness. A witness log (`wl1-` session) is the
+exception: only a checkpoint that extends the last one is stored, in one
+statement, so two versions can't both be (`docs/spec/witness-log-1.md` section 2.1).
