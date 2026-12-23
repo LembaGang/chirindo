@@ -15,6 +15,8 @@ npx -y @headlessoracle/chirindo@0.8.0 witness id agent.log
 
 Tell the user to send this ID today to whoever may need to check the log one day. A log can be started again under a new ID, and only somebody who has had the ID since the first day will notice.
 
+Ask the user before that first command whether they have a place that you can't read, such as a USB stick or another machine's disk. If so, add `--recovery-key <a file there>`: it makes a key that can later say which log goes on from this one if the log's own key is stolen or lost. It can only be made at the log's first use, and it must not lie beside the log.
+
 ## Keep the log
 
 One action at a time, from any language:

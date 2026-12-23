@@ -48,13 +48,13 @@ export const WITNESS_USAGE = `chirindo witness: an outside, signed receipt for e
 
   chirindo witness <log> --follow            watch the log; each new entry gets a receipt within seconds, or within about 3 minutes when the log is busy
   chirindo witness <log>                     one receipt that covers every entry so far
-  chirindo witness id <log>                  the log ID, to give to a customer, insurer or auditor on the first day
+  chirindo witness id <log>                  the log ID, to give to a customer, insurer or auditor on the first day [--recovery-key <file elsewhere>]
   chirindo witness record <log> <entry>      add one entry (JSON or text, - reads it from standard input), get its receipt
   chirindo witness receipt <log> <number>    the receipt for one entry, with the entry in it, as a file to hand over [--out <file>] [--sealed]
   chirindo witness check <log>...            compare a log with what the witness saw [--id <log ID>] [--receipts <file>] [--offline] [--bitcoin]
   chirindo witness verify <receipt.json>     check a receipt for one entry [--entry <its line, or the log>] [--bitcoin] [--offline]
   chirindo witness evidence <log>            the log's proof file with the newest Bitcoin proof [--out <file>]
-  chirindo witness successor <log> <new log> end a log and go on in a new one that names it [--lost-key | --overtaken]
+  chirindo witness successor <log> <new log> end a log and go on in a new one that names it [--lost-key | --overtaken] [--recovery-key <file>]
   chirindo witness erase <log> <number>...   take what these entries said out of the log; every other entry can still be checked [--reason <word>] [--yes]
   chirindo witness check --id <log ID> --max-age 24h   without the log: whether its receipts still come
   chirindo witness keepers <log>...          which entries two separate keepers vouch for: the witness, and TrustNotch [--trustnotch <proofs>]
@@ -70,6 +70,8 @@ Another witness: --witness <url> --witness-key <hex|jwk-file> [--witness-name <n
 
 ${EXIT_TABLE}`;
 
+const RECOVERY_HELP = `  --recovery-key <file>   at the log's first use only: makes a key that can later say which log goes on from this one, also when this log's own key is stolen or lost, and writes it to this file. Not in the log's folder: best on a disk that no agent can read`;
+
 // `chirindo witness <command> --help`. What isn't here is in WITNESS_USAGE.
 const HELP: Record<string, string> = {
   "": `chirindo witness <log>
@@ -80,13 +82,14 @@ With it: stays, and gets each new entry a receipt. A second one on the same log 
 
   --rotated <file>    an older file of the log that nothing watched; once for each, oldest first
   --id <log ID>       go on with this ID or not at all: never start another record
-  --log-name <name>   with ${SECRET_ENV}: this log's name under the secret, when it isn't the file's own. Two logs need two names`,
+  --log-name <name>   with ${SECRET_ENV}: this log's name under the secret, when it isn't the file's own. Two logs need two names
+${RECOVERY_HELP}`,
   record: `chirindo witness record <log> <entry>
 
 Adds one entry to the log, waits for its receipt and prints both as JSON. The log is made if it isn't there. The entry is JSON, kept as given, or plain text; - reads it from standard input. A time and a random value are added.
 Exit 5: the entry is in the log and has no receipt yet. Don't record it again; the next receipt covers it.
 
-  --id, --log-name   as for chirindo witness <log>`,
+  --id, --log-name, --recovery-key   as for chirindo witness <log>`,
   receipt: `chirindo witness receipt <log> <number>
 
 The receipt for one entry by its number, counted from 1: a file to hand to somebody, who checks it with: chirindo witness verify <file>
@@ -127,8 +130,11 @@ Checks one entry's receipt without the log. - reads it from standard input. It a
 
 Ends a log and goes on in a new one. The last entry of the old log names the new one, signed; the first entry of the new log names the old one. Stop every program that writes the old log first, and let it write the new one afterwards.
 
-  --lost-key    the old log's private folder is gone. Nothing signed can confirm the new log's claim, and a check says so
-  --overtaken   the witness holds another version of the old log (FORKED): a copy or a thief got ahead`,
+  --lost-key              the old log's private folder is gone, or the recovery key that would have to sign its end
+  --overtaken             the witness signed for something else than this file says (FORKED, CHANGED, SHORTER): the new log goes on from the last receipt that still fits
+  --recovery-key <file>   the old log's recovery key. It signs the end of the old log, and only that lets a check confirm the new one. The new log gets the same key. When the old log has none, the new one gets a new key in this file, which must be somewhere else
+
+Without a recovery key a check can't tell the owner from somebody who has a copy of the old log's key, and says so.`,
   erase: `chirindo witness erase <log> <number>...
 
 Takes what these entries said out of the log's files, and out of everything beside them that a guess could be tested with. Each entry's line then says that it was erased, signed with the log's key, and a new entry of the log announces it. A check names every erased entry and exits 12. All the others can still be checked.
@@ -155,14 +161,14 @@ Whether the witness's own record, which it ties to Bitcoin, is one unbroken chai
 
 Prints the log ID, and makes it when there is none: also for a log that isn't there yet. Give it to whoever may need to check the log later, on the first day.
 
-  --log-name <name>   as for chirindo witness <log>
+  --log-name, --recovery-key   as for chirindo witness <log>
   --reading-key       print what is needed to compare the entries that have a receipt, and no others: two lines to put into a file, for check --reading-key
   --whole             with it: the reading key itself, for every entry, those still to come included`,
   mcp: `chirindo witness mcp <log>
 
 An MCP server on standard input and output: tools with which an agent records its actions, gets their receipts, checks the log and makes the evidence file.
 
-  --log-name <name>   as for chirindo witness <log>`,
+  --log-name, --recovery-key   as for chirindo witness <log>`,
 };
 const HELP_END = `
 Another witness than Headless Oracle's: --witness <url> --witness-key <hex|jwk-file> [--witness-name <name>] [--witness-next-key sha256:<hash>]

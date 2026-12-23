@@ -51,6 +51,9 @@ three minutes when the log is busy. Needs version 0.8.0 or later.
    chirindo witness id agent.log
    ```
 
+   If you have a place that no agent can read, a USB stick for example, add `--recovery-key <a file there>`. It is [for the day when the
+   log's own key is stolen or lost](#the-recovery-key), and it can only be made now, at the log's first use.
+
 2. **Write entries.** Any program may add lines to the file; this command then gets them receipts until you stop it:
 
    ```
@@ -107,7 +110,7 @@ entry is in the log then too, so don't record it again:** keep `error.recorded.e
 `log.waitFor(entry)`, which gives the receipt as soon as there is one. `error.recorded.why` says why there is none, and
 `waitMs` how long that lasts when it is known. The entry is written whatever
 happens to receipts. If the log was changed, `record` rejects from then on, and it takes the original
-file and a restart to go on.
+file and a restart to go on. The message also names the way on [in a new log](#when-a-log-cant-go-on).
 
 ### What stands beside the log
 
@@ -120,7 +123,7 @@ See that a rotation or clean-up rule such as `agent.log*` leaves `agent.log.witn
 
 If the private folder is lost, the log ends there: the program says so and starts no other record. `chirindo witness
 successor --lost-key agent.log agent-2.log` goes on in a new log that names the old one, and what the old one has can
-still be checked. If both are lost, a new record begins, and it says in capitals that nothing vouches for what was
+still be checked. With a [recovery key](#the-recovery-key) you can also show that the new log is yours. If both are lost, a new record begins, and it says in capitals that nothing vouches for what was
 written before. `--id <log ID>` refuses that: it goes on with this ID or not at all.
 
 ### What a check says
@@ -223,12 +226,21 @@ limit: it is the witness that promises it. If it ever signs against its rule, an
 that the witness contradicts itself and prints both. A witness from before this rule still works, and the program says
 that this isn't covered.
 
-**When a copy or a thief gets ahead.** Then the witness refuses your log, and the program stops (`FORKED`). `chirindo witness
-successor --overtaken agent.log agent-2.log` goes on in a new log from the last receipt that yours fits.
+<a id="when-a-log-cant-go-on"></a>**When a log can't go on.** The program stops, and asks for no more receipts, when a copy or a thief got ahead under the log's ID (`FORKED`), or when
+the file isn't what was recorded any more (`CHANGED`, `SHORTER`). Put the right file back if you can. If you can't, leave the old log as it is and run `chirindo witness
+successor --overtaken agent.log agent-2.log`: the new log goes on from the last receipt that the old file still fits. When none fits, start a new log. Either way, give
+the new ID to whoever has the old one.
 
 **Ending a log.** `chirindo witness successor agent.log agent-2.log` writes a last entry that names the new log, signed, and a
 first entry in the new one that names the old. Stop every program that writes the old log first. `chirindo witness check
-agent-2.log --before agent.log` follows the two, and says whether the old log confirms it. An entry added after the end reads CHANGED.
+agent-2.log --before agent.log` follows the two. An entry added after the end reads CHANGED.
+
+<a id="the-recovery-key"></a>**The recovery key.** Whoever gets a copy of the folder `.witness/` has the log's key. They can't change what has a receipt, but they can get ahead of
+you, or end the log and point to one of their own. So a check takes a new log for the old one's successor only when the old log's **recovery key** says so. `--recovery-key <file>`
+at the log's first use makes that key and writes it to a file, which must not be in the log's folder. Move it to where no agent can read it. You need it for one thing:
+`chirindo witness successor agent.log agent-2.log --recovery-key <file>`, also with `--lost-key` or `--overtaken`. The new log gets the same key. It can't be added to a log that has begun, and
+isn't made by itself: a key that lies on the same machine would promise more than is true. A log from `CHIRINDO_LOG_SECRET` with a recovery key needs that file wherever its folder is made again.
+In code it is `openWitnessedLog(path, { recoveryKey: "<file>" })`.
 
 **When the witness changes its key.** This package knows the witness's key and the hash of its next one. A change is one signed
 statement that has to fit that hash. The program fetches such statements by itself, keeps them in the proof file, and says when a key was
@@ -283,12 +295,15 @@ log asks for at most 40 receipts at once and then one every three minutes. Headl
 gives each log an allowance of its own for that, 600 new receipts a day, without an account. There are also limits for logs that are new that
 day and a safety limit for all free callers together. A log
 that is busier still gets every entry covered, but an entry can wait up to three minutes, and
-`require` refuses in the meantime. When a limit is used up, the program says which, until when, and that the entry is safe in the log and will
-be covered then. If your agent must not stop for that, don't use `require`. An [Evidence plan key](#witness-accounts-v05-optional) in
+`require` refuses in the meantime. When a limit is used up, the program says which, until when, and that the entry is safe in the log: the next receipt
+covers it. If your agent must not stop for that, don't use `require`. An [Evidence plan key](#witness-accounts-v05-optional) in
 `CHIRINDO_WITNESS_ACCOUNT_KEY`
 has a quota of its own, and the pace follows it: a fifth of the day's quota at once and the rest over the day. The key
 is sent only to Headless Oracle's address, or to a witness that you name on the command line, in the environment or
 in code. If only a log's folder names another witness, the key is held back and the program says so.
+
+**A full disk.** Nothing half written stays in the proof file. A program that uses `openWitnessedLog`, and `--follow`, say so once and go on by themselves when there is room; an entry that was
+written meanwhile gets its receipt then.
 
 **Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. While the log is
 watched, the renamed file is read on until it has been quiet for five seconds, wherever it was moved, and no other
