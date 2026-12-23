@@ -30,7 +30,7 @@ export const EXIT_TABLE = `Exit codes, for every command. When several apply, th
    0  fine: every entry given is covered by a receipt and unchanged
    2  usage
    3  the witness (or with --bitcoin a block explorer) wasn't reached
-   4  a file, a receipt or a key can't be used
+   4  a file, a receipt or a key can't be used, a receipt is missing, or the witness contradicts itself
    5  unchanged as far as compared, but some entries have no receipt yet or weren't given
    6  the log's reading key is missing, or isn't this log's
    7  --offline: fine, but the witness wasn't asked

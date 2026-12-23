@@ -10,5 +10,6 @@ python3 verify_receipt.py receipt.json --witness <name> --key-id <ID> --key <64 
 
 Take the name, the ID and the key from somewhere you trust, not from whoever sent you the receipt.
 
-Without `cryptography` it checks everything but the signature, says so, and ends with 3 and not with 0. It checks one receipt under one
+It ends with 0 (VALID), 1 (INVALID) or 3 (no fault found, but something could not be checked: it says what). Without
+`cryptography` that is the signature; for a receipt made with `--sealed` it is the entry. It checks one receipt under one
 key. It doesn't ask the witness anything, doesn't follow a change of the witness's key, and doesn't compare a whole log.

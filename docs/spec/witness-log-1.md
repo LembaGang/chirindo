@@ -204,7 +204,8 @@ returns `{ "receipts": [...], "next_after"? }`, ordered by count. While `next_af
   "salt": "<64 hex>",               optional: salt(entry)
   "entry_text": "...",              optional: the entry itself, when it is valid UTF-8
   "witness_receipt": { ... },       a receipt (section 2.1) with count >= entry
-  "anchor": { ... } }               optional: section 4's witness.anchor-proof/1 for that receipt
+  "anchor": { ... },                optional: section 4's witness.anchor-proof/1 for that receipt
+  "note": "..." }                   optional: a sentence for people, not checked. A verifier must not rely on it
 ```
 
 The outer object is not signed; everything in it is checked against the signed `witness_receipt`. A verifier must:
@@ -432,8 +433,9 @@ grows. It holds no secret beyond the salts of the entries that it covers. Its li
 - batch statements (`witness.anchor/1`) that show two histories, both of them;
 - `witness.file/1` (section 9), at each rotation.
 
-A reader skips a line of a type that it doesn't know. A last line without a newline may be cut off and is skipped too. Any other line that
-can't be read is an error.
+A reader skips a line of a type that it doesn't know. A last line without a newline may be cut off: the owner's own tool cuts it away before it
+writes the next one, a checker that finds the file beside the log skips it, and a checker that was handed the file by name says that it was cut
+short and stops. Any other line that can't be read, or that names a member twice, is an error.
 
 **Checking a log** with its files, its ID and this file:
 
@@ -444,9 +446,28 @@ can't be read is an error.
 4. Compute the salts from the reading-key lines, the leaves of the entries given, and the root at the count of every receipt. Each must equal
    its `last_entry_hash`.
 5. If all fit, the entries up to the highest count are **unchanged** since the `received_at` of the first receipt that covers them. Entries after
-   that have no receipt: say how many. If the witness saw more entries than are given, the log is **shorter**. If a root doesn't fit, an entry
-   after the last count that fits and up to this one was **changed**, removed, added or moved, or stood in another order.
+   that have no receipt: say how many. If the witness saw more entries than are given and the reading keys at hand reach past the last one
+   given, the log is **shorter**. If they end there, the owner handed over a state of the log and the keys for exactly that: the entries given
+   are unchanged, and the answer says up to which entry the record goes on. If a root doesn't fit, an entry
+   after the last count that fits and up to this one was **changed**, removed, added or moved, or stood in another order. Name that range and the
+   time of both receipts. Whoever holds a receipt for one of these entries, with the entry in it, can still show what it said (section 3).
 6. If the first receipt covers n entries, n > 1, say that they were first seen then and that earlier changes wouldn't show.
+
+**Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 4, 6, 3, 5, 8, 7
+counts:
+
+| exit | |
+|---|---|
+| 0 | every entry given is covered by a receipt and unchanged |
+| 2 | usage |
+| 3 | the witness wasn't reached |
+| 4 | a file, a receipt or a key can't be used; a receipt is missing; the witness contradicts itself |
+| 5 | unchanged as far as compared, but some entries have no receipt yet or weren't given |
+| 6 | the log's reading key is missing, or isn't this log's |
+| 7 | offline: fine, but the witness wasn't asked |
+| 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
+| 10 | changed |
+| 11 | shorter: entries are missing |
 
 Offline, the answer must say that the witness was not asked, and that newer receipts than the last one in the file would not show. A tool must
 not work offline unless told to: when the witness can't be reached, the answer is "not checked".
@@ -468,7 +489,8 @@ The complete subtrees over m entries have the sizes of the one-bits of m, larges
 **Use.** Try entry 1 as the start, with nothing before it, and each such line whose `first_leaf` equals the leaf of the first entry given at number
 `first`. Start the tree from `before`, add the leaves of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order,
 up to the first that doesn't fit. Several starts can fit a receipt, since files often begin with the same line. Take the lowest start that fits all of
-them; if there is none, the one under which most of the entries are unchanged. If that isn't entry 1, the answer is about these entries alone: "entries 501 to 900 are unchanged. Entries 1 to 500
+them; if there is none, the one under which most of the entries are unchanged. A start counts as one that fits when the receipt for `first`-1 entries fits
+`before`, even if the first entries given are then found changed. If that isn't entry 1, the answer is about these entries alone: "entries 501 to 900 are unchanged. Entries 1 to 500
 are not in the files you gave and were not compared". If no start fits any receipt, the answer from entry 1 stands: changed, or shorter.
 
 **Why the line needs no signature.** A receipt fixes the root, and with it, unless two inputs with one SHA-256 are found, both children of

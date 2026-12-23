@@ -12,7 +12,10 @@ gets the receipts itself.
    [`chirindo-witness.service`](chirindo-witness.service) is right.
 2. Put in the log's path, twice, and the user that writes the log.
 3. `sudo cp chirindo-witness.service /etc/systemd/system/ && sudo systemctl enable --now chirindo-witness`
-4. `journalctl -u chirindo-witness` shows the log ID. Give it to whoever may need to check the log, today.
+4. `journalctl -u chirindo-witness`, or `chirindo witness id <log>`, shows the log ID. Give it to whoever may need to check the log, today.
+
+Let logrotate rename and not copy (`copytruncate` can lose lines), and see that its pattern leaves `agent.log.witness`
+alone: `/var/log/agent/agent.log`, not `/var/log/agent/*`.
 
 It starts again after a crash or a reboot. It does **not** start again when the log reads CHANGED or SHORTER, or
 when it isn't certain which rotated files belong to it: then a person has to look. Set an alert on a failed unit
@@ -22,8 +25,8 @@ when it isn't certain which rotated files belong to it: then a person has to loo
 
 [`Dockerfile`](Dockerfile) and [`compose.yaml`](compose.yaml): a container beside the agent's, on the same volume.
 
-- The volume must last. It holds the log and, in `.witness/`, the log's key. If the volume is lost, the record
-  can't go on under the same ID.
+- The volume must last. It holds the log, its proof file `agent.log.witness` and, in `.witness/`, the log's key. If the
+  volume is lost, the record can't go on under the same ID.
 - Both containers run under the same user number, and that user must own the volume's folder.
 - Compose starts the container again whatever it says. Watch for `exited with code 10` or `11`: CHANGED and SHORTER.
 

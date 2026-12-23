@@ -35,7 +35,7 @@
       "environmentVariables": [
         {
           "name": "CHIRINDO_LOG_SECRET",
-          "description": "Optional. The same secret and file name give the same log ID on any machine, for containers that can lose the .witness folder.",
+          "description": "Optional. The same secret and log name (the file's name) give the same log ID on any machine, for containers that can lose the .witness folder.",
           "isRequired": false,
           "isSecret": true
         },

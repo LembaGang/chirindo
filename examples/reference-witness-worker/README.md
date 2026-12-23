@@ -45,6 +45,11 @@ deployed from this repository; it is a template.
 4. Check it: `GET https://<your-worker>/v1/witness/spec` names the witness and
    its public key, and `GET /v5/keys` serves the key under its key id.
 
+**Changing the key.** Logs that are witnessed here follow a change of the key only by a signed statement
+(`witness.key-handover/1`, `docs/spec/witness-log-1.md` section 6). Put the list of them, oldest first, into the
+variable `WITNESS_HANDOVERS` as JSON, together with the new key as the secret. The Worker refuses to answer when
+the last of them doesn't name the key it holds. `GET /v1/witness/keys` serves the list.
+
 Inside this repository `worker.ts` imports the library by relative path. In
 your own project, install `@headlessoracle/chirindo` and import from
 `@headlessoracle/chirindo/reference-witness` instead.

@@ -7,11 +7,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { ed25519PrivateKeyFromSeed, jcs, jcsBytes, signEd25519 } from "../src/vendor/recorder/index.js";
+import { EXIT_TABLE } from "../src/witness-log/command.js";
 import { followHandovers, handoverFault, makeHandover } from "../src/witness-log/handover.js";
 import { oneHistory } from "../src/witness-log/history.js";
 import { comparePart, fileLine, readFileLine } from "../src/witness-log/partial.js";
 import { SaltSource, checkReadingKeyLine, entryHash, keysFromSecret, logIdOf, makeHeader, readingKeyLine, sealedLeaf, wholeTree } from "../src/witness-log/seal.js";
 import { keyHash, keyHex, objectHash, signatureHolds, thumbprint } from "../src/witness-log/signed.js";
+import { EXIT } from "../src/witness-log/state.js";
 import { predecessorLine, readSuccessor, successorLine } from "../src/witness-log/successor.js";
 import { LogTree, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
@@ -22,6 +24,20 @@ const v = JSON.parse(/```json\n([\s\S]*?)```/.exec(readFileSync(join(ROOT, "docs
 const seed = (n: number) => ed25519PrivateKeyFromSeed(Buffer.alloc(32, n));
 const R = Buffer.from(Array.from({ length: 32 }, (_, i) => i));
 const salts = new SaltSource([wholeTree(R)]);
+
+describe("the exit codes", () => {
+  it("are one table: the command's help, the README and the spec", () => {
+    const codes = Object.values(EXIT).sort((a, b) => a - b);
+    const inHelp = [...EXIT_TABLE.matchAll(/^ +(\d+)  \S/gm)].map((m) => Number(m[1]));
+    const inTable = (file: string) => {
+      const t = /\| exit \| \|\n\|---\|---\|\n((?:\| .*\n)+)/.exec(readFileSync(join(ROOT, file), "utf8"))![1]!;
+      return [...t.matchAll(/^\| (\d+) \|/gm)].map((m) => Number(m[1]));
+    };
+    expect(inHelp).toEqual(codes);
+    expect(inTable("README.md")).toEqual(codes);
+    expect(inTable("docs/spec/witness-log-1.md")).toEqual(codes);
+  });
+});
 
 describe("the vectors in the spec", () => {
   it("the design review's: header, ID, salts and a leaf", () => {

@@ -25,7 +25,8 @@
 //       same exit codes. Lets a stranger close the loop with ONLY chirindo
 //       installed.
 //
-//   chirindo witness <log> [--follow] | record | receipt | check | verify | id | mcp
+//   chirindo witness <log> [--follow] | id | record | receipt | check | verify | evidence |
+//                    successor | keepers | batches | mcp
 //       An outside signed receipt for every entry of any log file or database
 //       table (src/witness-log, docs/spec/witness-log-1.md).
 //
