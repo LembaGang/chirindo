@@ -111,7 +111,7 @@ describe("the tools", () => {
   it("without a log it starts and lists its tools, and every call says what to set", async () => {
     const s = start();
     const { tools } = (await s.ask("tools/list")).result as { tools: Reply[] };
-    expect(tools).toHaveLength(4);
+    expect(tools).toHaveLength(5);
     for (const t of tools) {
       const r = (await s.ask("tools/call", { name: t["name"], arguments: {} })).result;
       expect(r.isError).toBe(true);

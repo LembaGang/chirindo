@@ -2,8 +2,8 @@
 // them, and the time of the Bitcoin block they end in (docs/spec/witness-log-1.md
 // section 4). Keys are made per run; the witness is a list on loopback.
 
-import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,8 +14,11 @@ import { BATCHES_FILE, checkBatches, statementHash, type Signed } from "../src/w
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { ProofKeeper } from "../src/witness-log/proofs.js";
 import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
-import { chooseWitness, readReceipts, stateDirFor, writeProofState, type WitnessChoice } from "../src/witness-log/state.js";
-import { LogTree, leafHash, tagged } from "../src/witness-log/tree.js";
+import { KnownWitness } from "../src/witness-log/known.js";
+import { proofFileFor, type ProofFile, readEvidence } from "../src/witness-log/prooffile.js";
+import { chooseWitness, stateDirFor, writeProofState } from "../src/witness-log/state.js";
+import { sealedLeaf } from "../src/witness-log/seal.js";
+import { LogTree, contentHash, leafHash, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
 
 const sha = (b: Buffer) => createHash("sha256").update(b).digest();
@@ -42,7 +45,7 @@ let gets: number[]; // the `after` of every page asked for
 let refuse: () => boolean; // answer 429
 let down: boolean;
 let server: Server;
-let w: WitnessChoice;
+let w: KnownWitness;
 let root: string;
 let proofFor: (r: WitnessReceipt) => unknown;
 
@@ -74,7 +77,7 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  w = chooseWitness({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, key: KEY_HEX, name: WIT }, {})!;
+  w = new KnownWitness(chooseWitness({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, key: KEY_HEX, name: WIT }, {})!);
 });
 afterAll(() => {
   server.close();
@@ -173,10 +176,18 @@ describe("a log remembers the witness's batches", () => {
     const l = await LogWriter.open({ path: log, witness: { url: w.url, key: KEY_HEX, name: WIT } });
     await l.cover();
     l.close();
-    return readReceipts(stateDirFor(log)).at(-1)!;
+    return readEvidence(proofFileFor(log), false).receipts.at(-1)!;
   }
   const said: string[] = [];
-  const keeper = () => new ProofKeeper(stateDirFor(log), w, () => readReceipts(stateDirFor(log)), () => true, (t) => void said.push(t));
+  // The proof file as it stands on disk: grow() writes it through a log of its own.
+  const add = (o: object) => appendFileSync(proofFileFor(log), JSON.stringify(o) + "\n");
+  const file = {
+    get receipts() { return existsSync(proofFileFor(log)) ? readEvidence(proofFileFor(log), false).receipts : []; },
+    get proofs() { return existsSync(proofFileFor(log)) ? readEvidence(proofFileFor(log), false).proofs : []; },
+    addProof: add,
+    addStatements: (two: Signed[]) => two.forEach(add),
+  } as unknown as ProofFile;
+  const keeper = () => new ProofKeeper(stateDirFor(log), w, file, () => true, (t) => void said.push(t));
   // Gets the proof of the newest receipt, which the witness has put into batch n.
   async function prove(k: ProofKeeper, n: number, chain: readonly Signed[] = list): Promise<Signed> {
     const r = await grow();
@@ -223,6 +234,7 @@ describe("a log remembers the witness's batches", () => {
     expect(said).toHaveLength(1);
     expect(said[0]).toContain("TWO HISTORIES: batch 4 doesn't name the batch 3 that the witness signed");
     expect(saved().two_histories!.statements).toEqual([mine, list[3]]);
+    expect(readEvidence(proofFileFor(log), false).statements).toEqual([mine, list[3]]);
     const c = await run(["check", log]);
     expect(c.out).toContain("UNCHANGED");
     expect(c.out).toContain("WARNING, TWO HISTORIES");
@@ -293,10 +305,12 @@ describe("the time of the Bitcoin block", () => {
     const received = Date.parse("2026-12-20T12:00:00.000Z");
     const made = received + 5 * 60_000;
     const t = new LogTree();
-    t.add(leafHash(Buffer.from("x")));
-    const r = signed({ type: "witness.checkpoint/1", witness: WIT, received_at: new Date(received).toISOString(), kid, session_id: "wl1-a", count: "1", last_entry_hash: tagged(t.root()), checkpoint_ts: "", checkpoint_sha256: "", fork: "false", public_key_id: "key_2026_v1" });
+    const salt = randomBytes(32);
+    t.add(sealedLeaf(salt, contentHash(Buffer.from("x"))));
+    const session = `wl1-${"a".repeat(42)}A`;
+    const r = signed({ type: "witness.checkpoint/1", witness: WIT, received_at: new Date(received).toISOString(), kid, session_id: session, count: "1", last_entry_hash: tagged(t.root()), checkpoint_ts: "", checkpoint_sha256: "", fork: "false", public_key_id: "key_2026_v1" });
     const b = holding(r, 1, undefined, made);
-    const doc = { type: "witness.action/1", log_id: `${kid}/wl1-a`, entry: 1, leaf_hash: tagged(t.leaf(0)), path: [], witness_receipt: r, anchor: proof(r, b) };
+    const doc = { type: "witness.action/1", salt: salt.toString("hex"), entry_text: "x", log_id: `${kid}/${session}`, entry: 1, leaf_hash: tagged(t.leaf(0)), path: [], witness_receipt: r, anchor: proof(r, b) };
     writeFileSync(log + ".json", JSON.stringify(doc));
     const merkle = ots(sha(jcsBytes(b))).merkle;
     const at = async (ms: number) => {

@@ -1,29 +1,26 @@
 // What a witnessed log keeps beside itself, in <folder of the log>/.witness/<log name>/:
 //
-//   key.json         the log's own signing key and its witness. Private (0600).
+//   key.json         the log's own signing key, its reading key and its witness. Private (0600).
 //   leaves, tree     the hashes of the log's entries: see store.ts.
-//   receipts.ndjson  every signed witness receipt, one per line.
 //   state.json       which file is the log's current one, at which entry it starts, and
 //                    how far everything here was compared: see Place.
 //   stopped.json     why this log gets no more receipts, while that is so.
+//   closed.json      the log that this one goes on in.
 //   pace.json        how many receipts this log may still ask for right now.
 //   quota.json       how many a day the account's plan allows, as the witness says.
 //   lock             held by the one process that asks for receipts.
 //
+// The receipts are in the proof file, <log name>.witness beside the log: see prooffile.ts.
+//
 // Losing `leaves` (and `tree`, which is made from it) costs the receipts of single entries that are no longer in the
 // log file. Losing key.json ends the log ID: receipts already given still verify.
 
-import { createHash, createHmac, createPrivateKey, generateKeyPairSync, randomUUID, type Hash, type KeyObject } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, generateKeyPairSync, randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import {
-  appendFileSync,
-  closeSync,
   existsSync,
-  fstatSync,
   linkSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  readSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -33,29 +30,17 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import {
-  rfc7638Thumbprint,
-  publicKeyFromPrivate,
-} from "../vendor/recorder/index.js";
-import { OTEL_WITNESS_PINNED_HEX } from "../otel/checkpointer.js";
-import {
-  DEFAULT_WITNESS_KEY_ID,
-  DEFAULT_WITNESS_NAME,
-  checkWitnessBaseUrl,
-  parseWitnessKeyArg,
-  witnessPubFromRaw,
-  type WitnessPub,
-  type WitnessReceipt,
-} from "../witness.js";
+import { checkWitnessBaseUrl, parseWitnessKeyArg } from "../witness.js";
+import { HEADLESS_ORACLE, type PinnedWitness } from "./pins.js";
+import { SESSION_ID, checkHeader, checkLogName, keysFromSecret, logIdOf, makeHeader, readingKeyHash, sessionIdOf, type LogHeader } from "./seal.js";
+import { HEX32, TAGGED, keyHex, thumbprint } from "./signed.js";
 
-export const SESSION_PREFIX = "wl1-";
-export const HO_WITNESS_URL = "https://api.headlessoracle.com";
-// key_2026_v1, as served at /v5/keys. Pinned in one place.
-export { OTEL_WITNESS_PINNED_HEX as HO_WITNESS_KEY_HEX };
 export const URL_ENV = "CHIRINDO_WITNESS_URL";
 export const KEY_ENV = "CHIRINDO_WITNESS_KEY";
 export const NAME_ENV = "CHIRINDO_WITNESS_NAME";
+export const NEXT_ENV = "CHIRINDO_WITNESS_NEXT_KEY";
 export const SECRET_ENV = "CHIRINDO_LOG_SECRET";
+export const LOG_NAME_ENV = "CHIRINDO_LOG_NAME";
 
 // Every failure a person has to act on. `exit` is the command's exit code.
 export class WitnessLogError extends Error {
@@ -68,50 +53,40 @@ export class WitnessLogError extends Error {
   }
 }
 
-// `offline`: a check that found no fault but didn't ask the witness, so a receipt that
-// was left out would not show. 6 is taken for the log's reading key.
-export const EXIT = { ok: 0, usage: 2, unreachable: 3, unreadable: 4, waiting: 5, offline: 7, changed: 10, shorter: 11 } as const;
+// One table: usage texts, README and spec say the same.
+export const EXIT = { ok: 0, usage: 2, unreachable: 3, unreadable: 4, waiting: 5, readingKey: 6, offline: 7, overdue: 8, changed: 10, shorter: 11 } as const;
 
-export interface WitnessChoice {
-  url: string;
-  keyHex: string;
-  keyId: string;
-  name: string;
-}
+const WORST_FIRST = [EXIT.changed, EXIT.shorter, EXIT.usage, EXIT.unreadable, EXIT.readingKey, EXIT.unreachable, EXIT.waiting, EXIT.overdue, EXIT.offline] as const;
+export const worst = (...exits: readonly number[]): number => WORST_FIRST.find((e) => exits.includes(e)) ?? EXIT.ok;
+
+// A witness by its address and its keys.
+export type WitnessChoice = PinnedWitness;
 
 export interface WitnessOptions {
   url?: string | undefined;
   key?: string | undefined; // 64 hex characters or a JWK file
   name?: string | undefined;
+  // "sha256:" and the hash of the key it will use after this one.
+  next?: string | undefined;
 }
 
-export const HO_WITNESS: WitnessChoice = {
-  url: HO_WITNESS_URL,
-  keyHex: OTEL_WITNESS_PINNED_HEX,
-  keyId: DEFAULT_WITNESS_KEY_ID,
-  name: DEFAULT_WITNESS_NAME,
-};
-
-// Headless Oracle's witness with its key pinned, unless another is named. Another
-// witness always needs its key: without one, any server could vouch for a changed log.
+// Headless Oracle's witness with its keys pinned (undefined), unless another is named.
+// Another witness always needs its key: without one, any server could vouch for a changed log.
 export function chooseWitness(o: WitnessOptions = {}, env: NodeJS.ProcessEnv = process.env): WitnessChoice | undefined {
   const url = o.url ?? env[URL_ENV];
   const key = o.key ?? env[KEY_ENV];
   const name = o.name ?? env[NAME_ENV];
-  if (url === undefined && key === undefined && name === undefined) return undefined;
+  const next = o.next ?? env[NEXT_ENV];
+  if (url === undefined && key === undefined && name === undefined && next === undefined) return undefined;
   if (url === undefined) throw new WitnessLogError(EXIT.usage, "A witness key or name was given without the witness's address (--witness <url>).");
   if (key === undefined) throw new WitnessLogError(EXIT.usage, "Another witness needs its public key: --witness-key <64 hex characters or a JWK file>.");
+  if (next !== undefined && !TAGGED.test(next)) throw new WitnessLogError(EXIT.usage, "--witness-next-key takes sha256: and 64 hex characters, as the witness published it.");
   try {
     const parsed = parseWitnessKeyArg(key);
-    const base = checkWitnessBaseUrl(url);
-    return { url: base, keyHex: parsed.raw.toString("hex"), keyId: parsed.jwkKid ?? DEFAULT_WITNESS_KEY_ID, name: name ?? DEFAULT_WITNESS_NAME };
+    return { name: name ?? HEADLESS_ORACLE.name, url: checkWitnessBaseUrl(url), keys: [{ id: parsed.jwkKid ?? "", hex: parsed.raw.toString("hex") }], next: next ?? null };
   } catch (e) {
     throw new WitnessLogError(EXIT.usage, (e as Error).message);
   }
-}
-
-export function witnessPubOf(w: WitnessChoice): WitnessPub {
-  return { pubObj: witnessPubFromRaw(Buffer.from(w.keyHex, "hex")), hex: w.keyHex, id: w.keyId };
 }
 
 export interface LogId {
@@ -120,13 +95,20 @@ export interface LogId {
 }
 
 export function parseLogId(s: string): LogId {
-  const m = /^([A-Za-z0-9_-]{43})\/(wl1-[A-Za-z0-9_-]{1,120})$/.exec(s.trim());
-  if (m === null) throw new WitnessLogError(EXIT.usage, "That is not a log ID. It looks like <43 characters>/wl1-<letters and digits>.");
+  const m = /^([A-Za-z0-9_-]{43})\/([A-Za-z0-9_-]{1,128})$/.exec(s.trim());
+  if (m === null || !SESSION_ID.test(m[2]!)) throw new WitnessLogError(EXIT.usage, "That is not a log ID. It looks like <43 characters>/wl1-<43 characters>.");
   return { kid: m[1]!, sessionId: m[2]! };
 }
 
 export interface Identity extends LogId {
+  logId: string;
+  header: LogHeader;
   privateKey: KeyObject;
+  readingKey: Buffer;
+  // Its name under the secret in the environment, when it was made from one.
+  secretName?: string;
+  // The log that it goes on from, by its path.
+  before?: string;
   witness: WitnessChoice;
 }
 
@@ -155,75 +137,126 @@ export function hasState(dir: string): boolean {
 export function loadIdentity(dir: string): Identity {
   const path = file(dir, "key.json");
   const o = readJson(path);
-  const w = o["witness"] as Record<string, unknown> | undefined;
   try {
+    const header = checkHeader(o["header"]);
     const privateKey = createPrivateKey({ key: o["jwk"] as never, format: "jwk" });
-    const kid = rfc7638Thumbprint(publicKeyFromPrivate(privateKey));
-    const { sessionId } = parseLogId(`${kid}/${String(o["session_id"])}`);
-    if (typeof w !== "object" || w === null || !/^[0-9a-f]{64}$/.test(String(w["key"]))) throw new Error("no witness");
-    const witness = { url: checkWitnessBaseUrl(String(w["url"])), keyHex: String(w["key"]), keyId: String(w["key_id"]), name: String(w["name"]) };
-    return { kid, sessionId, privateKey, witness };
+    const readingKey = Buffer.from(String(o["reading_key"]), "hex");
+    if (thumbprint(keyHex(privateKey)) !== header.kid || !HEX32.test(String(o["reading_key"])) || readingKeyHash(readingKey) !== header.reading_key_sha256) throw new Error("its keys aren't the header's");
+    const witness = readWitness(o["witness"]);
+    return {
+      kid: header.kid, sessionId: sessionIdOf(header), logId: logIdOf(header), header, privateKey, readingKey, witness,
+      ...(typeof o["secret_name"] === "string" ? { secretName: o["secret_name"] } : {}),
+      ...(typeof o["before"] === "string" ? { before: o["before"] } : {}),
+    };
   } catch {
     throw new WitnessLogError(EXIT.unreadable, `${path} is damaged. Restore it from a backup; a new one would start a new record.`);
   }
 }
 
-// A log's key and session from a secret kept elsewhere (an environment variable, a
-// secret store), so that a container without a lasting disk goes on with the same
-// log after a restart. The name keeps two logs under one secret apart.
-function fromSecret(secret: string, name: string): { privateKey: KeyObject; sessionId: string } {
-  if (Buffer.byteLength(secret, "utf8") < 32) throw new WitnessLogError(EXIT.usage, `${SECRET_ENV} must be at least 32 random characters. Make one with: openssl rand -hex 32`);
-  const derive = (what: string) => createHmac("sha256", secret).update(`witness-log/1 ${what}\0${name}`, "utf8").digest();
-  // RFC 8410: the fixed PKCS#8 prefix of an Ed25519 key, then its 32-byte seed.
-  const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), derive("key")]);
-  const h = derive("session").toString("hex");
-  const uuid = `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
-  return { privateKey: createPrivateKey({ key: der, format: "der", type: "pkcs8" }), sessionId: SESSION_PREFIX + uuid };
+// Headless Oracle's keys are never kept beside a log: those of the version in use count.
+function readWitness(v: unknown): WitnessChoice {
+  const w = v as { name: string; url: string; keys?: { id: string; hex: string }[]; next?: string | null };
+  if (w.keys === undefined && w.name === HEADLESS_ORACLE.name && w.url === HEADLESS_ORACLE.url) return HEADLESS_ORACLE;
+  if (typeof w.name !== "string" || !Array.isArray(w.keys) || w.keys.length === 0 || !w.keys.every((k) => typeof k.id === "string" && HEX32.test(k.hex))) throw new Error("no witness");
+  return { name: w.name, url: checkWitnessBaseUrl(w.url), keys: w.keys, next: w.next ?? null };
 }
 
-// The identity kept in `dir`, or the one the secret in the environment gives.
-export function findIdentity(dir: string, choice?: WitnessChoice): Identity | undefined {
-  if (hasState(dir)) return loadIdentity(dir);
-  const secret = process.env[SECRET_ENV];
-  if (secret === undefined) return undefined;
-  const { privateKey, sessionId } = fromSecret(secret, basename(dir));
-  return { kid: rfc7638Thumbprint(publicKeyFromPrivate(privateKey)), sessionId, privateKey, witness: choice ?? HO_WITNESS };
+const samePlace = (a: WitnessChoice, b: WitnessChoice): boolean => a.url === b.url && a.name === b.name;
+
+export interface Start {
+  dir: string;
+  choice?: WitnessChoice | undefined;
+  secret?: string | undefined;
+  // The log's name under the secret, when it isn't the file's own.
+  name?: string | undefined;
+  // The only log ID that this may go on with or start.
+  expect?: string | undefined;
+  before?: string | undefined;
+  // Whether receipts are kept for it, and the ID that its proof file names, if there is one.
+  hasReceipts: boolean;
+  proofFor?: string | undefined;
 }
 
-// The log's key, made on first use. A folder that holds receipts or leaves but no
-// key is refused: a new key would quietly start a new record.
-export function loadOrCreateIdentity(dir: string, choice: WitnessChoice | undefined, secret: string | undefined): { identity: Identity; created: boolean } {
-  const derived = secret === undefined ? undefined : fromSecret(secret, basename(dir));
-  if (!hasState(dir)) {
-    if (derived === undefined && (existsSync(file(dir, "receipts.ndjson")) || existsSync(file(dir, "leaves")))) {
-      throw new WitnessLogError(EXIT.unreadable, `${dir} has receipts but no key.json. Restore key.json; a new key would start a new record.`);
+// The log's keys, made on first use. Where there are receipts or hashes but no key it is
+// refused: a new key would quietly start a new record.
+export function loadOrCreateIdentity(o: Start): { identity: Identity; created: boolean } {
+  const { dir, choice } = o;
+  const name = o.name ?? process.env[LOG_NAME_ENV];
+  if (o.name !== undefined && o.secret === undefined) throw new WitnessLogError(EXIT.usage, `--log-name goes with ${SECRET_ENV}: without that secret a log's keys are made at random and need no name.`);
+  let id = hasState(dir) ? loadIdentity(dir) : undefined;
+  if (o.secret !== undefined) {
+    const own = fromSecret(o.secret, name ?? id?.secretName ?? basename(dir));
+    if (id === undefined || (id.logId !== own.logId && id.secretName !== undefined && !o.hasReceipts)) return make(o, own);
+    if (id.logId !== own.logId) {
+      throw new WitnessLogError(EXIT.usage, id.secretName !== undefined && name !== undefined && name !== id.secretName
+        ? `This log began under the name ${JSON.stringify(id.secretName)} and keeps it. Leave out --log-name and ${LOG_NAME_ENV}, or give that name.`
+        : `${file(dir, "key.json")} was not made from ${SECRET_ENV}. Unset it for this log, or go back to the secret this log began with.`);
     }
-    const { privateKey, sessionId } = derived ?? { privateKey: generateKeyPairSync("ed25519").privateKey, sessionId: SESSION_PREFIX + randomUUID() };
-    writeIdentity(dir, privateKey, sessionId, choice ?? HO_WITNESS);
-    // Keeps the key out of a commit made with `git add .`.
-    const ignore = join(dirname(dir), ".gitignore");
-    if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
-    return { identity: loadIdentity(dir), created: true };
   }
-  const identity = loadIdentity(dir);
-  if (derived !== undefined && derived.sessionId !== identity.sessionId) {
-    throw new WitnessLogError(EXIT.usage, `${file(dir, "key.json")} was not made from ${SECRET_ENV}. Unset it for this log, or go back to the secret this log began with.`);
-  }
-  const none = readReceipts(dir).length === 0;
-  if (choice !== undefined && (choice.url !== identity.witness.url || choice.keyHex !== identity.witness.keyHex || choice.name !== identity.witness.name)) {
-    if (!none) throw new WitnessLogError(EXIT.usage, `This log already has receipts from the witness ${identity.witness.name} at ${identity.witness.url}. A log keeps its witness.`);
-    writeIdentity(dir, identity.privateKey, identity.sessionId, choice);
-    return { identity: loadIdentity(dir), created: true };
-  }
-  return { identity, created: false };
+  if (id === undefined) return make(o, { privateKey: generateKeyPairSync("ed25519").privateKey, readingKey: randomBytes(32) });
+  expected(id.logId, o.expect);
+  if (choice === undefined) return { identity: id, created: false };
+  if (o.hasReceipts && !samePlace(choice, id.witness)) throw new WitnessLogError(EXIT.usage, `This log already has receipts from the witness ${id.witness.name} at ${id.witness.url}. A log keeps its witness.`);
+  if (o.hasReceipts || JSON.stringify(choice) === JSON.stringify(id.witness)) return { identity: id, created: false };
+  id = { ...id, witness: choice };
+  writeIdentity(dir, id);
+  return { identity: id, created: false };
 }
 
-function writeIdentity(dir: string, privateKey: KeyObject, sessionId: string, w: WitnessChoice): void {
+function expected(logId: string, expect: string | undefined): void {
+  if (expect !== undefined && logId !== expect.trim()) throw new WitnessLogError(EXIT.unreadable, `NOT DONE: this log's ID here is ${logId}, and --id says ${expect}. Nothing was started or sent.`);
+}
+
+interface NewKeys {
+  privateKey: KeyObject;
+  readingKey: Buffer;
+  secretName?: string;
+  logId?: string;
+}
+
+function fromSecret(secret: string, name: string): NewKeys & { logId: string } {
+  try {
+    const { privateKey, readingKey } = keysFromSecret(secret, checkLogName(name));
+    return { privateKey, readingKey, secretName: name, logId: logIdOf(makeHeader(thumbprint(keyHex(privateKey)), readingKey)) };
+  } catch (e) {
+    const why = (e as Error).message;
+    throw new WitnessLogError(EXIT.usage, why.startsWith("the secret") ? `${SECRET_ENV}: ${why}` : `${why[0]!.toUpperCase()}${why.slice(1)}.`);
+  }
+}
+
+function make(o: Start, k: NewKeys): { identity: Identity; created: boolean } {
+  const { dir } = o;
+  const header = makeHeader(thumbprint(keyHex(k.privateKey)), k.readingKey);
+  const logId = logIdOf(header);
+  const proof = `${basename(dir)}.witness`;
+  if (o.proofFor !== undefined && o.proofFor !== logId && (o.hasReceipts || k.secretName === undefined)) {
+    throw new WitnessLogError(EXIT.unreadable, `NOT DONE: this log has the ID ${o.proofFor} (${proof} says so), and its private folder ${dir} is gone or holds another key. A new key would start a new record. Bring the folder back. If it is lost for good, go on in a new log that names this one: chirindo witness successor --lost-key ${basename(dir)} <new log>`);
+  }
+  if (k.secretName === undefined && existsSync(file(dir, "leaves"))) {
+    throw new WitnessLogError(EXIT.unreadable, `${dir} holds a log's hashes but no key.json. Restore key.json; a new key would start a new record.`);
+  }
+  if (o.expect !== undefined && logId !== o.expect.trim()) {
+    throw new WitnessLogError(EXIT.unreadable, `NOT DONE: --id says ${o.expect}, and ${dir}, which held that log's key, isn't there. Going on would start another record. Bring the folder back.`);
+  }
+  const id: Identity = { kid: header.kid, sessionId: sessionIdOf(header), logId, header, privateKey: k.privateKey, readingKey: k.readingKey, witness: o.choice ?? HEADLESS_ORACLE, ...(k.secretName === undefined ? {} : { secretName: k.secretName }), ...(o.before === undefined ? {} : { before: o.before }) };
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeIdentity(dir, id);
+  // Keeps the key out of a commit made with `git add .`.
+  const ignore = join(dirname(dir), ".gitignore");
+  if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
+  return { identity: id, created: true };
+}
+
+function writeIdentity(dir: string, id: Identity): void {
+  const { witness: w } = id;
   const doc = {
-    note: "Private. Whoever holds this file can put a false state of this log on record. Keep it out of git and out of anything you hand over.",
-    session_id: sessionId,
-    jwk: privateKey.export({ format: "jwk" }),
-    witness: { url: w.url, key: w.keyHex, key_id: w.keyId, name: w.name },
+    note: "Private. Whoever holds this file can put a false state of this log on record, and can test guesses at its entries. Keep it out of git and out of anything you hand over.",
+    header: id.header,
+    jwk: id.privateKey.export({ format: "jwk" }),
+    reading_key: id.readingKey.toString("hex"),
+    ...(id.secretName === undefined ? {} : { secret_name: id.secretName }),
+    ...(id.before === undefined ? {} : { before: id.before }),
+    witness: w === HEADLESS_ORACLE ? { name: w.name, url: w.url } : w,
     created_at: new Date().toISOString(),
   };
   replaceFile(dir, "key.json", JSON.stringify(doc, null, 2) + "\n");
@@ -243,30 +276,6 @@ export function replaceFile(dir: string, name: string, text: string | Buffer, fl
   }
 }
 
-export function readReceipts(dir: string): WitnessReceipt[] {
-  return parseRows(file(dir, "receipts.ndjson")) as WitnessReceipt[];
-}
-
-// The receipts at the end of the file, back to the first one for fewer than `entry`
-// entries: the file is only added to, and a busy log's holds tens of thousands.
-export function lastReceipts(dir: string, entry: number): WitnessReceipt[] {
-  const path = file(dir, "receipts.ndjson");
-  if (!existsSync(path)) return [];
-  const fd = openSync(path, "r");
-  try {
-    const { size } = fstatSync(fd);
-    for (let n = 1 << 16; ; n *= 8) {
-      const b = Buffer.alloc(Math.min(n, size));
-      const got = readSync(fd, b, 0, b.length, size - b.length);
-      const from = n >= size ? 0 : b.indexOf(10) + 1;
-      const rows = from === 0 && n < size ? [] : (parseRows(path, false, b.toString("utf8", from, got)) as WitnessReceipt[]);
-      if (n >= size || Number(rows[0]?.["count"]) < entry) return rows;
-    }
-  } finally {
-    closeSync(fd);
-  }
-}
-
 // How much of a file was compared or verified: its first `bytes` bytes, by their hash.
 export interface Prefix {
   bytes: number;
@@ -275,101 +284,6 @@ export interface Prefix {
 
 export function hashOf(b: Buffer): string {
   return createHash("sha256").update(b).digest("hex");
-}
-
-// receipts.ndjson for the process that adds to it. Receipts that were verified before,
-// as `sealed` says, needn't be again.
-export class ReceiptFile {
-  readonly all: WitnessReceipt[];
-  readonly verified: number;
-  private readonly hash: Hash;
-  private bytes: number;
-
-  constructor(
-    private readonly dir: string,
-    sealed?: Prefix & { count: number },
-  ) {
-    const path = file(dir, "receipts.ndjson");
-    const b = existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
-    this.all = parseRows(path, false, b.toString("utf8")) as WitnessReceipt[];
-    this.hash = createHash("sha256").update(b);
-    this.bytes = b.length;
-    this.verified = sealed !== undefined && sealed.bytes <= b.length && hashOf(b.subarray(0, sealed.bytes)) === sealed.sha256 ? sealed.count : 0;
-  }
-
-  add(r: WitnessReceipt): void {
-    const text = Buffer.from(appendRow(this.dir, "receipts.ndjson", r), "utf8");
-    this.hash.update(text);
-    this.bytes += text.length;
-    this.all.push(r);
-  }
-
-  get seal(): Prefix & { count: number } {
-    return { bytes: this.bytes, sha256: this.hash.copy().digest("hex"), count: this.all.length };
-  }
-}
-
-export function readRows(dir: string, name: string): Record<string, unknown>[] {
-  return parseRows(file(dir, name));
-}
-
-// What a log's owner handed over: receipts, and Bitcoin proofs, each of which holds
-// its receipt too.
-export function parseEvidence(path: string): { receipts: WitnessReceipt[]; proofs: Record<string, unknown>[] } {
-  const receipts: WitnessReceipt[] = [];
-  const proofs: Record<string, unknown>[] = [];
-  const have = new Set<unknown>();
-  for (const v of parseRows(path, true)) {
-    const proof = v["type"] === "witness.anchor-proof/1";
-    if (proof) proofs.push(v);
-    const r = proof ? v["receipt"] : v;
-    if (typeof r !== "object" || r === null || Array.isArray(r)) throw new WitnessLogError(EXIT.unreadable, `${path} holds a Bitcoin proof without its receipt.`);
-    const sig = (r as WitnessReceipt)["signature"];
-    if (sig !== undefined && have.has(sig)) continue;
-    have.add(sig);
-    receipts.push(r as WitnessReceipt);
-  }
-  return { receipts, proofs };
-}
-
-function parseRows(path: string, whole = false, text?: string): Record<string, unknown>[] {
-  if (text === undefined && !existsSync(path)) return [];
-  const lines = (text ?? readFileSync(path, "utf8")).split("\n");
-  const out: Record<string, unknown>[] = [];
-  lines.forEach((l, i) => {
-    if (l.trim() === "") return;
-    let v: unknown;
-    try {
-      v = JSON.parse(l);
-    } catch {
-      // The last line of a file a process was stopped while writing: the witness
-      // still holds that receipt.
-      if (i === lines.length - 1 && !whole) return;
-      throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is damaged. Remove that line or restore the file; the witness still holds its own copy.`);
-    }
-    if (typeof v !== "object" || v === null || Array.isArray(v)) throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is not a receipt.`);
-    out.push(v as Record<string, unknown>);
-  });
-  return out;
-}
-
-// Returns what was written.
-export function appendRow(dir: string, name: string, r: object): string {
-  const path = file(dir, name);
-  let lead = "";
-  if (existsSync(path)) {
-    const fd = openSync(path, "r");
-    try {
-      const size = fstatSync(fd).size;
-      const last = Buffer.alloc(1);
-      if (size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10) lead = "\n";
-    } finally {
-      closeSync(fd);
-    }
-  }
-  const text = lead + JSON.stringify(r) + "\n";
-  appendFileSync(path, text, { mode: 0o600 });
-  return text;
 }
 
 // Where a log stands. Files are known by fileId, so that a rotation is told apart from a
@@ -419,6 +333,21 @@ export function writePlace(dir: string, id: Identity, p: Place): void {
 function macOf(id: Identity, o: object): string {
   const key = createHmac("sha256", id.privateKey.export({ format: "der", type: "pkcs8" })).update("witness-log/1 state").digest();
   return createHmac("sha256", key).update(JSON.stringify(o)).digest("hex");
+}
+
+// The log that this one goes on in, once it was closed or overtaken.
+export interface Closed {
+  successor: string;
+  path: string;
+  entry: number; // the closing line's own number; 0 when there is none
+}
+
+export function writeClosed(dir: string, c: Closed): void {
+  replaceFile(dir, "closed.json", JSON.stringify(c) + "\n");
+}
+
+export function readClosed(dir: string): Closed | null {
+  return existsSync(file(dir, "closed.json")) ? (readJson(file(dir, "closed.json")) as unknown as Closed) : null;
 }
 
 // Which receipt's Bitcoin proof is wanted next, and when to ask. Losing it costs

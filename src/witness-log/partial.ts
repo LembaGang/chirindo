@@ -6,7 +6,7 @@
 import type { WitnessReceipt } from "../witness.js";
 import { MAX_COUNT, sealedLeaf, type SaltSource } from "./seal.js";
 import { TAGGED, decimal, isObject } from "./signed.js";
-import { LogTree, nodeHash, tagged, untag } from "./tree.js";
+import { nodeHash, tagged, untag, type HashTree } from "./tree.js";
 
 export const FILE_TYPE = "witness.file/1";
 
@@ -26,11 +26,11 @@ function ones(n: number): number {
 
 // The roots of the complete subtrees over entries 1 to first-1, left to right. They are
 // what the audit path of entry `first` holds in a tree that ends there.
-export function hashesBefore(tree: LogTree, first: number): Buffer[] {
+export function hashesBefore(tree: HashTree, first: number): Buffer[] {
   return tree.path(first - 1, first).reverse();
 }
 
-export function fileLine(tree: LogTree, first: number, name: string): FileLine {
+export function fileLine(tree: HashTree, first: number, name: string): FileLine {
   return { type: FILE_TYPE, first: String(first), before: hashesBefore(tree, first).map(tagged), first_leaf: tagged(tree.leaf(first - 1)), name };
 }
 

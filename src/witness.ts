@@ -70,6 +70,9 @@ export interface WitnessTarget {
   // <key>` on the checkpoint POST and nowhere else. It must never reach the
   // sidecar, stdout/stderr, an error string or a thrown error.
   accountKey?: string;
+  // Decides about a receipt's key and signature in place of `pinned`: for a witness whose
+  // key can change (docs/spec/witness-log-1.md section 6).
+  verify?: (receipt: WitnessReceipt) => boolean;
 }
 
 // The only key shape the witness accepts (spec section 2, check 1.5). Checked
@@ -298,10 +301,11 @@ export type WitnessOutcome =
   | { receipt: WitnessReceipt; error: null }
   // `upgrade` is set only when the witness refused for a used-up pool and its
   // reply named a usable upgrade URL. It is never written to the sidecar.
-  // `latest` is set only when the witness refused a witness log's checkpoint (409):
+  // `latest` is set only when the witness refused a witness log's checkpoint (409, 422):
   // the last receipt it holds for that log, unchecked, or null when it holds none.
-  // `waitMs` is set when a 429 or 503 said how long to wait.
-  | { receipt: null; error: string; upgrade?: string; latest?: unknown; waitMs?: number };
+  // `waitMs` is set when a 429 or 503 said how long to wait, `limit` when it said which
+  // allowance is used up.
+  | { receipt: null; error: string; upgrade?: string; latest?: unknown; waitMs?: number; limit?: string };
 
 // docs/spec/witness-log-1.md section 2.1: shows that a log's checkpoint extends the
 // one for its first `from_count` entries. Sent beside the checkpoint, not signed.
@@ -376,20 +380,21 @@ export async function witnessCheckpoint(
       error === "quota_exceeded" || error === "witness_unavailable"
         ? upgradeUrlFrom(obj, target.accountKey)
         : undefined;
-    if (status === 409 && obj !== null && Object.hasOwn(obj, "latest")) return { receipt: null, error, latest: obj["latest"] };
-    return { receipt: null, error, ...(upgrade === undefined ? {} : { upgrade }), ...(waitMs === undefined ? {} : { waitMs }) };
+    const limit = obj?.["limit"];
+    if ((status === 409 || status === 422) && obj !== null && Object.hasOwn(obj, "latest")) return { receipt: null, error, latest: obj["latest"] };
+    return { receipt: null, error, ...(upgrade === undefined ? {} : { upgrade }), ...(waitMs === undefined ? {} : { waitMs }), ...(typeof limit === "string" && /^[a-z_]{1,40}$/.test(limit) ? { limit } : {}) };
   }
   if (obj === null || !allStrings(obj)) return { receipt: null, error: "bad_witness_response" };
 
-  let pubObj: KeyObject;
-  if (target.pinned !== undefined) {
-    pubObj = target.pinned.pubObj;
-  } else {
+  let signed: boolean;
+  if (target.verify !== undefined) signed = target.verify(obj);
+  else if (target.pinned !== undefined) signed = verifyWitnessSignature(obj, target.pinned.pubObj);
+  else {
     const fetched = await fetchWitnessKey(target.baseUrl, obj["public_key_id"] ?? "", stop);
     if (!fetched.ok) return { receipt: null, error: "witness_key_unavailable" };
-    pubObj = witnessPubFromRaw(fetched.raw);
+    signed = verifyWitnessSignature(obj, witnessPubFromRaw(fetched.raw));
   }
-  if (!verifyWitnessSignature(obj, pubObj)) return { receipt: null, error: "bad_witness_signature" };
+  if (!signed) return { receipt: null, error: "bad_witness_signature" };
   if (
     obj["type"] !== WITNESS_RECEIPT_TYPE ||
     obj["witness"] !== target.name ||

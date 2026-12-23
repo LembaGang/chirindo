@@ -21,13 +21,6 @@ export function contentHash(entry: Buffer): Buffer {
   return sha256(entry);
 }
 
-// The one place where an entry becomes a leaf of its log's tree. `index` counts from 0.
-const leafInput = Buffer.alloc(1 + HASH);
-export function leafAt(_index: number, content: Buffer): Buffer {
-  content.copy(leafInput, 1);
-  return sha256(leafInput);
-}
-
 const nodeInput = Buffer.alloc(1 + 2 * HASH, 1);
 export function nodeHash(left: Buffer, right: Buffer): Buffer {
   left.copy(nodeInput, 1);
@@ -179,11 +172,6 @@ export class LogTree extends HashTree {
       if (this.levels[k + 1] === undefined) this.levels.push(new HashList());
       this.levels[k + 1]!.push(nodeHash(l.at(l.length - 2), l.at(l.length - 1)));
     }
-  }
-
-  // The next entry of a log.
-  addEntry(content: Buffer): void {
-    this.add(leafAt(this.size, content));
   }
 
   protected subtree(level: number, i: number): Buffer {

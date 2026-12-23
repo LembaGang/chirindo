@@ -5,10 +5,16 @@
 
 import { createHash } from "node:crypto";
 import { jcsBytes } from "../vendor/recorder/index.js";
-import { WITNESS_RECEIPT_TYPE, verifyWitnessSignature, type WitnessReceipt } from "../witness.js";
+import { WITNESS_RECEIPT_TYPE, type WitnessReceipt } from "../witness.js";
+import { getJson } from "./fetch.js";
+import { batchKeyFault, judgeReceipts, type InBatch } from "./handover.js";
+import { extendsIn } from "./history.js";
+import type { KnownWitness } from "./known.js";
 import { readOts, type BitcoinClaim } from "./ots.js";
-import { SESSION_PREFIX, parseLogId, witnessPubOf, type LogId, type WitnessChoice } from "./state.js";
-import { contentHash, leafAt, leafHash, rootFromPath, tagged, untag, type HashTree } from "./tree.js";
+import { MAX_COUNT, sealedLeaf } from "./seal.js";
+import { HEX32, allStrings, decimal, isObject, isTime, objectHash, type Strings } from "./signed.js";
+import { parseLogId, type LogId } from "./state.js";
+import { contentHash, leafHash, rootFromPath, tagged, untag, type HashTree } from "./tree.js";
 
 export const ACTION_RECEIPT_TYPE = "witness.action/1";
 export const ANCHOR_TYPE = "witness.anchor/1";
@@ -21,39 +27,39 @@ export interface ActionReceipt {
   entry: number;
   leaf_hash: string;
   path: string[];
+  // Without it nobody can tell from this receipt what the entry says, or test a guess.
+  salt?: string;
+  entry_text?: string;
   witness_receipt: WitnessReceipt;
   anchor?: Record<string, unknown>;
+  // For people: what the receipt can't show.
+  note?: string;
 }
 
 export function countOf(r: WitnessReceipt): number {
-  const c = r["count"];
-  return typeof c === "string" && /^[1-9][0-9]{0,15}$/.test(c) && Number.isSafeInteger(Number(c)) ? Number(c) : 0;
+  return decimal(r["count"], MAX_COUNT) || 0;
 }
 
-// How many entries the receipt before this one was for (0: it is the log's first), when
-// the witness checked that this one extends it (spec section 2.1). Undefined when the
-// receipt doesn't say, NaN when what it says is malformed.
-export function extendsOf(r: WitnessReceipt): number | undefined {
-  const c = r["extends_count"];
-  if (c === undefined) return undefined;
-  return /^(0|[1-9][0-9]{0,15})$/.test(c) ? Number(c) : NaN;
+// What a log's first receipt can't show, when it came after more than one entry.
+export function firstSeenNote(r: WitnessReceipt): string | undefined {
+  const n = countOf(r);
+  return r["extends_count"] === "0" && n > 1 ? `The first ${n} entries were first seen on ${r["received_at"]}; earlier changes wouldn't show.` : undefined;
 }
 
-// Why a witness receipt can't be relied on for this log, or null when it can.
-export function receiptFault(r: unknown, id: LogId, w: WitnessChoice): string | null {
-  if (typeof r !== "object" || r === null || Array.isArray(r)) return "it is not a receipt";
-  const o = r as Record<string, unknown>;
-  if (!Object.values(o).every((v) => typeof v === "string")) return "it is not a receipt";
-  if (o["type"] !== WITNESS_RECEIPT_TYPE) return "it is not a witness receipt";
-  if (o["witness"] !== w.name) return `it names another witness (expected ${w.name})`;
-  if (o["public_key_id"] !== w.keyId) return `it was signed under another key (expected ${w.keyId})`;
-  if (!verifyWitnessSignature(o, witnessPubOf(w).pubObj)) return "its signature does not verify";
-  if (o["kid"] !== id.kid || o["session_id"] !== id.sessionId) return "it belongs to another log";
-  if (countOf(o as WitnessReceipt) === 0) return "its entry count is malformed";
-  if (untag(o["last_entry_hash"]) === null) return "its hash is malformed";
-  if (!/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(String(o["received_at"]))) return "its time is malformed";
-  if (o["fork"] !== "true" && o["fork"] !== "false") return "it doesn't say whether it is a fork";
-  if (Object.hasOwn(o, "extends_count") && !(extendsOf(o as WitnessReceipt)! < countOf(o as WitnessReceipt))) return "what it says it extends is malformed";
+// Why a witness receipt can't be relied on for this log, or null when it can. Whether one
+// under a key that was replaced still counts is for judgeReceipts.
+export function receiptFault(r: unknown, id: LogId, w: KnownWitness): string | null {
+  if (!allStrings(r)) return "it is not a receipt";
+  if (r["type"] !== WITNESS_RECEIPT_TYPE) return "it is not a witness receipt";
+  if (r["witness"] !== w.name) return `it names another witness (expected ${w.name})`;
+  const key = w.keyFault(r);
+  if (key !== null) return key;
+  if (r["kid"] !== id.kid || r["session_id"] !== id.sessionId) return "it belongs to another log";
+  if (countOf(r) === 0) return "its entry count is malformed";
+  if (untag(r["last_entry_hash"]) === null) return "its hash is malformed";
+  if (!isTime(r["received_at"])) return "its time is malformed";
+  if (r["fork"] !== "true" && r["fork"] !== "false") return "it doesn't say whether it is a fork";
+  if (extendsIn(r) === null) return "what it says it extends is malformed";
   return null;
 }
 
@@ -70,17 +76,26 @@ export function holdsTogether(a: ActionReceipt): boolean {
   return root !== null && tagged(root) === a.witness_receipt["last_entry_hash"];
 }
 
-export function buildActionReceipt(tree: HashTree, id: LogId, entry: number, r: WitnessReceipt, anchor?: Record<string, unknown>): ActionReceipt {
-  const size = countOf(r);
+export function buildActionReceipt(tree: HashTree, id: LogId, entry: number, r: WitnessReceipt, salt: Buffer): ActionReceipt {
+  const note = firstSeenNote(r);
   return {
     type: ACTION_RECEIPT_TYPE,
     log_id: `${id.kid}/${id.sessionId}`,
     entry,
     leaf_hash: tagged(tree.leaf(entry - 1)),
-    path: tree.path(entry - 1, size).map(tagged),
+    path: tree.path(entry - 1, countOf(r)).map(tagged),
+    salt: salt.toString("hex"),
     witness_receipt: r,
-    ...(anchor === undefined ? {} : { anchor }),
+    ...(note !== undefined && entry <= countOf(r) ? { note } : {}),
   };
+}
+
+// The entry in the receipt itself, when it is text.
+export function withText(a: ActionReceipt, bytes: Buffer): ActionReceipt {
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes)) return a;
+  const { witness_receipt, note, ...rest } = a;
+  return { ...rest, entry_text: text, witness_receipt, ...(note === undefined ? {} : { note }) };
 }
 
 export interface AnchorCheck {
@@ -104,18 +119,19 @@ export interface Statement {
 }
 
 // Checks one batch statement, witness.anchor/1, by itself. Throws on any fault.
-export function checkStatement(v: unknown, w: WitnessChoice): Statement {
-  const b = v as Record<string, unknown> | null;
-  if (typeof b !== "object" || b === null || !Object.values(b).every((x) => typeof x === "string")) throw new Error("its batch statement is malformed");
-  if (b["type"] !== ANCHOR_TYPE || b["tree"] !== "rfc6962-sha256" || b["witness"] !== w.name || b["public_key_id"] !== w.keyId) throw new Error("its batch statement is of another kind or from another witness");
-  if (!verifyWitnessSignature(b, witnessPubOf(w).pubObj)) throw new Error("the signature on its batch statement does not verify");
+export function checkStatement(b: unknown, w: KnownWitness): Statement {
+  if (!allStrings(b)) throw new Error("its batch statement is malformed");
+  if (b["type"] !== ANCHOR_TYPE || b["tree"] !== "rfc6962-sha256" || b["witness"] !== w.name) throw new Error("its batch statement is of another kind or from another witness");
   const root = untag(b["root"]);
   if (!/^[1-9][0-9]{0,8}$/.test(String(b["receipts"])) || !/^[1-9][0-9]{0,14}$/.test(String(b["batch"])) || root === null) throw new Error("its batch statement is malformed");
+  w.recognise(b);
+  const key = batchKeyFault(w.history, b);
+  if (key !== null) throw new Error(key);
   return { batch: Number(b["batch"]), receipts: Number(b["receipts"]), root, createdAt: String(b["created_at"]) };
 }
 
 // Checks a witness.anchor-proof/1 for exactly this receipt. Throws on any fault.
-export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: WitnessChoice): AnchorCheck {
+export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: KnownWitness): AnchorCheck {
   const p = proof as Record<string, unknown> | null;
   if (typeof p !== "object" || p === null || p["type"] !== ANCHOR_PROOF_TYPE) throw new Error("it is not a proof for a witness receipt");
   const bytes = jcsBytes(receipt);
@@ -144,17 +160,19 @@ export interface ActionCheck {
   entry: number;
   receivedAt: string;
   count: number;
-  // extendsOf the witness receipt.
+  // How many entries the receipt before this one was for. Undefined when the witness
+  // doesn't say, and then it didn't check one history.
   extends?: number;
-  entryChecked: boolean; // the entry's own bytes were given and match
+  // The entry's own bytes and its salt were there, and match.
+  entryChecked: boolean;
+  entry_text?: string;
   anchor?: AnchorCheck;
 }
 
-// Checks a witness.action/1 receipt, with the entry's bytes when given. Throws a
-// plain sentence on any fault.
-export function checkActionReceipt(v: unknown, w: WitnessChoice, entryBytes?: Buffer): ActionCheck {
-  const o = v as Record<string, unknown> | null;
-  if (typeof o !== "object" || o === null || o["type"] !== ACTION_RECEIPT_TYPE) throw new Error("this is not a receipt for a log entry");
+// Checks a witness.action/1 receipt, with the entry's bytes when they are given or in it.
+// Throws a plain sentence on any fault.
+export function checkActionReceipt(o: unknown, w: KnownWitness, given?: Buffer, batches: readonly Strings[] = []): ActionCheck {
+  if (!isObject(o) || o["type"] !== ACTION_RECEIPT_TYPE) throw new Error("this is not a receipt for a log entry");
   if (typeof o["log_id"] !== "string") throw new Error("it names no log");
   let id: LogId;
   try {
@@ -166,7 +184,6 @@ export function checkActionReceipt(v: unknown, w: WitnessChoice, entryBytes?: Bu
   if (fault !== null) throw new Error(`the witness receipt in it can't be used: ${fault}`);
   const r = o["witness_receipt"] as WitnessReceipt;
   if (r["fork"] === "true") throw new Error("the witness marked it as a second, different record of the same entries");
-  if (!r["session_id"]!.startsWith(SESSION_PREFIX)) throw new Error("the witness receipt was made under another rule");
   const entry = o["entry"];
   const count = countOf(r);
   if (typeof entry !== "number" || !Number.isSafeInteger(entry) || entry < 1 || entry > count) throw new Error("its entry number is outside what the witness saw");
@@ -175,60 +192,51 @@ export function checkActionReceipt(v: unknown, w: WitnessChoice, entryBytes?: Bu
   if (leaf === null || path === null) throw new Error("its proof is malformed");
   const root = rootFromPath(leaf, entry - 1, count, path);
   if (root === null || tagged(root) !== r["last_entry_hash"]) throw new Error("its proof does not lead to what the witness signed");
-  if (entryBytes !== undefined && !leafAt(entry - 1, contentHash(entryBytes)).equals(leaf)) throw new Error("the entry given is not the one this receipt is for");
-  const out: ActionCheck = { logId: o["log_id"], entry, receivedAt: r["received_at"]!, count, entryChecked: entryBytes !== undefined };
-  const before = extendsOf(r);
-  if (before !== undefined) out.extends = before;
+  const { salt, entry_text: text } = o;
+  if (salt !== undefined && (typeof salt !== "string" || !HEX32.test(salt))) throw new Error("its salt is malformed");
+  if (text !== undefined && (typeof text !== "string" || /[\r\n]/.test(text))) throw new Error("the entry in it is not one line of text");
+  const inside = text === undefined ? undefined : Buffer.from(text, "utf8");
+  const fits = (e: Buffer): boolean => sealedLeaf(Buffer.from(salt as string, "hex"), contentHash(e)).equals(leaf);
+  if (salt !== undefined && inside !== undefined && !fits(inside)) throw new Error("the entry in it is not the one this receipt is for");
+  if (salt !== undefined && given !== undefined && !fits(given)) throw new Error("the entry given is not the one this receipt is for");
+  const bytes = given ?? inside;
+  const out: ActionCheck = { logId: o["log_id"], entry, receivedAt: r["received_at"]!, count, entryChecked: salt !== undefined && bytes !== undefined };
+  if (out.entryChecked) out.entry_text = bytes!.toString("utf8");
+  const before = extendsIn(r);
+  if (before) out.extends = before.count;
+  const proofs: InBatch[] = [];
   if (o["anchor"] !== undefined) {
     try {
       out.anchor = checkAnchor(o["anchor"], r, w);
+      proofs.push({ receipt: objectHash(r), batch: (o["anchor"] as { batch: Strings }).batch });
     } catch (e) {
       throw new Error(`its Bitcoin part can't be used: ${(e as Error).message}`);
     }
   }
+  const aside = judgeReceipts(w.history, [r], proofs, batches).setAside[0];
+  if (aside !== undefined) throw new Error(`the witness receipt in it no longer counts: ${aside.why}`);
   return out;
 }
 
 const MAX_PROOF_BYTES = 262_144;
 
-async function readUpTo(res: Response, max: number): Promise<string> {
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  for await (const c of (res.body ?? []) as AsyncIterable<Uint8Array>) {
-    if ((size += c.length) > max) throw new Error("the witness's answer was too long");
-    parts.push(c);
-  }
-  return Buffer.concat(parts).toString("utf8");
-}
-
 export type AnchorAnswer = { kind: "proof"; proof: Record<string, unknown>; check: AnchorCheck } | { kind: "not_yet" } | { kind: "none"; why: string };
 
 // Asks the witness for a receipt's Bitcoin proof. Never throws: a witness without
 // this service, or one that can't be reached, only means there is no proof to show.
-export async function fetchAnchor(w: WitnessChoice, r: WitnessReceipt, timeoutMs = 10_000, stop?: AbortSignal): Promise<AnchorAnswer> {
+export async function fetchAnchor(w: KnownWitness, r: WitnessReceipt, timeoutMs = 10_000, stop?: AbortSignal): Promise<AnchorAnswer> {
   const q = new URLSearchParams({ kid: r["kid"]!, session_id: r["session_id"]!, count: r["count"]!, last_entry_hash: r["last_entry_hash"]! });
-  // Not AbortSignal.any: Node 20.0 to 20.2 lack it.
-  const ends = new AbortController();
-  const timer = setTimeout(() => ends.abort(new DOMException("timeout", "TimeoutError")), timeoutMs);
-  const onStop = (): void => ends.abort(new Error("stopped"));
-  if (stop?.aborted) onStop();
-  else stop?.addEventListener("abort", onStop, { once: true });
+  const got = await getJson(`${w.url}/v1/witness/anchor?${q.toString()}`, timeoutMs, MAX_PROOF_BYTES, stop);
+  if (got.status === 202) return { kind: "not_yet" };
+  if (got.kind === "none") return { kind: "none", why: got.status === 404 ? "this witness has no Bitcoin proof for it" : got.why };
+  const p = got.body;
   try {
-    const res = await fetch(`${w.url}/v1/witness/anchor?${q.toString()}`, { redirect: "error", headers: { connection: "close" }, signal: ends.signal });
-    const text = await readUpTo(res, MAX_PROOF_BYTES);
-    if (res.status === 202) return { kind: "not_yet" };
-    if (res.status !== 200) return { kind: "none", why: res.status === 404 ? "this witness has no Bitcoin proof for it" : `the witness answered ${res.status}` };
-    const p = JSON.parse(text) as Record<string, unknown>;
     const check = checkAnchor(p, r, w);
     const ots = p["ots"] as Record<string, unknown>;
     // Only the members that were checked are kept.
-    const proof = { type: p["type"], receipt: p["receipt"], leaf_index: p["leaf_index"], path: p["path"], batch: p["batch"], ots: { status: check.status, proof_base64: ots["proof_base64"] ?? null } };
-    return { kind: "proof", proof, check };
+    return { kind: "proof", proof: { type: p["type"], receipt: p["receipt"], leaf_index: p["leaf_index"], path: p["path"], batch: p["batch"], ots: { status: check.status, proof_base64: ots["proof_base64"] ?? null } }, check };
   } catch (e) {
-    return { kind: "none", why: (e as Error).name === "TimeoutError" ? "the witness took too long" : e instanceof SyntaxError ? "the witness's answer was not JSON" : (e as Error).message };
-  } finally {
-    clearTimeout(timer);
-    stop?.removeEventListener("abort", onStop);
+    return { kind: "none", why: (e as Error).message };
   }
 }
 

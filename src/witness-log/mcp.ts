@@ -8,9 +8,12 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { GATE_VERSION } from "../version.js";
 import { batchWarning } from "./batches.js";
+import { basename } from "node:path";
 import { checkFiles } from "./check.js";
-import { openWitnessedLog, type WitnessedLog } from "./log.js";
-import { stateDirFor, type WitnessOptions } from "./state.js";
+import { checkFacts, runWitnessCli } from "./command.js";
+import { openWitnessedLog, sentence, type WitnessedLog } from "./log.js";
+import { proofFileFor } from "./prooffile.js";
+import { EXIT, WitnessLogError, stateDirFor, worst, type WitnessOptions } from "./state.js";
 
 const MAX_ACTION = 65_536;
 const MODERN = "2026-07-28";
@@ -43,14 +46,14 @@ const TOOLS = [
     name: "check_log",
     title: "Check the log",
     annotations: { title: "Check the log", readOnlyHint: true, openWorldHint: true },
-    description: "Compare the whole log with what the outside witness saw. Answers UNCHANGED, CHANGED (and from where), SHORTER or NOT CHECKED.",
+    description: "Compare the whole log with what the outside witness saw. Answers UNCHANGED (and through which entry), CHANGED (and between which entries and after which time), SHORTER or NOT CHECKED.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "get_receipt",
     title: "Get an entry's receipt",
     annotations: { title: "Get an entry's receipt", readOnlyHint: true, openWorldHint: true },
-    description: "The receipt for one entry by its number, to hand to a customer, insurer or auditor. They can check it with: npx -y @headlessoracle/chirindo witness verify <file>",
+    description: "The receipt for one entry by its number, with the entry itself in it, to hand to a customer, insurer or auditor. Save it to a file; they check that file with: npx -y @headlessoracle/chirindo witness verify <file>. When there is no receipt yet it says why and until when.",
     inputSchema: { type: "object", properties: { entry: { type: "integer", minimum: 1, description: "The entry's number in the log, counted from 1, as record_action gave it." } }, required: ["entry"], additionalProperties: false },
   },
   {
@@ -60,12 +63,22 @@ const TOOLS = [
     description: "The log's ID. Give it to whoever may need to check the log later, on the first day: with it they can check the log themselves.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
+  {
+    name: "make_evidence",
+    title: "Make the evidence file",
+    annotations: { title: "Make the evidence file", readOnlyHint: true, openWorldHint: true },
+    description:
+      "What to hand over so that somebody else can check the whole log: the log's files, its proof file, the log ID and the command that checks them. The proof file lies beside the log and is kept up to date by itself. It holds the receipts, their Bitcoin proofs and what is needed to compare the entries with them, and not the entries.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
 ] as const;
 
 // Without a path it still starts and lists its tools, so that a directory or a client can
 // look at it; each call then says what to set.
-export async function runWitnessMcp(path: string | undefined, witness: WitnessOptions, input: Readable = process.stdin, output: Writable = process.stdout): Promise<number> {
-  const log = path === undefined ? null : await openWitnessedLog(path, { witness });
+export async function runWitnessMcp(path: string | undefined, witness: WitnessOptions, input: Readable = process.stdin, output: Writable = process.stdout, name?: string): Promise<number> {
+  // A log that can't be used now is said in every answer: a server that ends tells its
+  // agent nothing.
+  const log = path === undefined ? null : await openWitnessedLog(path, { witness, ...(name === undefined ? {} : { name }) }).catch((e: Error) => e);
   const send = (m: Record<string, unknown>): void => void output.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
   const running = new Set<Promise<void>>();
   const asked = new Set<unknown>();
@@ -102,7 +115,7 @@ export async function runWitnessMcp(path: string | undefined, witness: WitnessOp
     void job.finally(() => running.delete(job));
   }
   await Promise.all(running);
-  await log?.close();
+  if (log !== null && !(log instanceof Error)) await log.close();
   return 0;
 }
 
@@ -118,7 +131,7 @@ class Refused extends Error {
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-async function answer(method: string, params: Record<string, unknown>, log: WitnessedLog | null, path: string | undefined, witness: WitnessOptions): Promise<unknown> {
+async function answer(method: string, params: Record<string, unknown>, log: WitnessedLog | Error | null, path: string | undefined, witness: WitnessOptions): Promise<unknown> {
   const meta = isObj(params["_meta"]) ? params["_meta"] : {};
   const version = meta[`${META}protocolVersion`];
   if (version !== undefined && version !== MODERN && !PROTOCOLS.includes(version as string)) {
@@ -136,7 +149,7 @@ async function answer(method: string, params: Record<string, unknown>, log: Witn
   throw new Refused(-32601, `Method not found: ${method}`);
 }
 
-async function older(method: string, params: Record<string, unknown>, log: WitnessedLog | null, path: string | undefined, witness: WitnessOptions): Promise<unknown> {
+async function older(method: string, params: Record<string, unknown>, log: WitnessedLog | Error | null, path: string | undefined, witness: WitnessOptions): Promise<unknown> {
   switch (method) {
     case "initialize": {
       const wanted = params["protocolVersion"];
@@ -153,12 +166,13 @@ async function older(method: string, params: Record<string, unknown>, log: Witne
   }
 }
 
-async function callTool(params: Record<string, unknown>, log: WitnessedLog | null, path: string | undefined, witness: WitnessOptions): Promise<Record<string, unknown>> {
+async function callTool(params: Record<string, unknown>, log: WitnessedLog | Error | null, path: string | undefined, witness: WitnessOptions): Promise<Record<string, unknown>> {
   const name = params["name"];
   const args = isObj(params["arguments"]) ? params["arguments"] : {};
   if (!TOOLS.some((t) => t.name === name)) throw new Error(`Unknown tool: ${String(name)}`);
   try {
     if (log === null || path === undefined) throw new Error(NO_LOG);
+    if (log instanceof Error) throw log;
     const { text, data, bad } = await call(name as string, args, log, path, witness);
     return { content: [{ type: "text", text }], structuredContent: data, ...(bad ? { isError: true } : {}) };
   } catch (e) {
@@ -174,21 +188,34 @@ async function call(name: string, args: Record<string, unknown>, log: WitnessedL
     if (rounded(action)) throw new Error("action holds a number too large for JSON to keep exactly. Give it as a string.");
     const r = await log.record(action);
     const text = r.receipt === null
-      ? `${r.entry === null ? "The entry" : `Entry ${r.entry}`} is in the log and has NO outside receipt yet: ${r.why}. The next receipt covers it. If this step must not happen unrecorded, ask get_receipt for it in a moment. Do not record it again.`
+      ? `${r.entry === null ? "The entry" : `Entry ${r.entry}`} is in the log and has NO outside receipt yet: ${sentence(r.why ?? "")} The next receipt covers it. ${later(r.waitMs, r.entry)} Do not record it again.`
       : `Entry ${r.entry} is in the log, and the witness signed for it on ${r.receipt.witness_receipt["received_at"]}.`;
     return { text, data: { ...r }, bad: r.receipt === null };
   }
   if (name === "get_log_id") return { text: log.logId, data: { log_id: log.logId } };
   if (name === "get_receipt") {
     if (!Number.isSafeInteger(args["entry"]) || (args["entry"] as number) < 1) throw new Error("entry must be the entry's number in the log, a whole number from 1");
-    const r = await log.waitFor(args["entry"] as number, 5_000);
-    if (r === null) return { text: `Entry ${String(args["entry"])} has no receipt yet.`, data: { receipt: null }, bad: true };
-    return { text: JSON.stringify(r), data: { receipt: r } };
+    const { receipt, why, waitMs } = await log.askFor(args["entry"] as number, 5_000);
+    if (receipt === null) return { text: `Entry ${String(args["entry"])} has no receipt yet: ${sentence(why)} ${later(waitMs, args["entry"] as number)}`, data: { receipt: null, why, ...(waitMs === undefined ? {} : { retry_after_seconds: Math.ceil(waitMs / 1000) }) }, bad: true };
+    return { text: JSON.stringify(receipt), data: { receipt } };
+  }
+  if (name === "make_evidence") {
+    let said = "";
+    const file = proofFileFor(path);
+    const exit = await runWitnessCli({ positional: ["evidence", path], flags: new Map([["out", file]]) }, { out: () => {}, err: (t) => void (said += t), stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
+    return { text: said.trim(), data: exit === EXIT.ok ? { file, name: basename(file), log_id: log.logId } : {}, bad: exit !== EXIT.ok };
   }
   const r = await checkFiles({ paths: [path], witness });
-  const { anchor: _a, anchorFor: _f, id: _i, witness: _w, ...data } = r;
   const warning = batchWarning(stateDirFor(path));
-  return { text: warning === null ? r.text : `${r.text}\n${warning.text}`, data: { ...data, ...(warning === null ? {} : { batches: warning.text }) }, bad: r.exit !== 0 || warning?.twoHistories === true };
+  const exit = worst(r.exit, warning?.twoHistories === true ? EXIT.unreadable : EXIT.ok);
+  return { text: warning === null ? r.text : `${r.text}\n${warning.text}`, data: { ...checkFacts(r), exit, ...(warning === null ? {} : { batches: warning.text }) }, bad: exit !== EXIT.ok };
+}
+
+// Causes that pass by themselves in a moment are few: a used-up allowance lasts for hours.
+const SOON_MS = 120_000;
+function later(waitMs: number | undefined, entry: number | null): string {
+  if (waitMs !== undefined && waitMs > SOON_MS) return "Asking again before that brings nothing. If this step must not happen without a receipt, don't take it before then.";
+  return `If this step must not happen unrecorded, ask get_receipt${entry === null ? "" : ` for entry ${entry}`} in a moment.`;
 }
 
 // JSON.parse has already rounded a whole number this large, so what the log would say

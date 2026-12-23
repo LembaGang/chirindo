@@ -5,7 +5,7 @@
 import { createHmac, type KeyObject } from "node:crypto";
 import { ed25519PrivateKeyFromSeed, jcsBytes } from "../vendor/recorder/index.js";
 import { HEX32, TAGGED, allStrings, decimal, isObject, keyHex, sha256, signatureHolds, signatureOver, thumbprint } from "./signed.js";
-import { tagged } from "./tree.js";
+import { tagged, type HashList, type LogTree } from "./tree.js";
 
 export const HEADER_TYPE = "witness.log/1";
 export const READING_KEY_TYPE = "witness.reading-key/1";
@@ -152,6 +152,17 @@ export class SaltSource {
 
 export const entryHash = (entry: Buffer): Buffer => sha256(entry);
 export const sealedLeaf = (salt: Buffer, hashOfEntry: Buffer): Buffer => sha256(ZERO, salt, hashOfEntry);
+
+// Adds the entries after `tree.size`, given as SHA-256 of their bytes, up to the first one
+// that no key was given for: its number, or null when there is none. Stops now and then.
+export function* sealInto(tree: LogTree, contents: HashList, salts: SaltSource): Generator<void, number | null> {
+  for (const salt of salts.walk(tree.size + 1, contents.length)) {
+    if (salt === null) return tree.size + 1;
+    tree.add(sealedLeaf(salt, contents.at(tree.size)));
+    if (tree.size % 4096 === 0) yield;
+  }
+  return null;
+}
 
 export interface ReadingKeyLine {
   type: typeof READING_KEY_TYPE;

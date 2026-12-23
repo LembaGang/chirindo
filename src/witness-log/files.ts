@@ -8,6 +8,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, gunzipSync } from "node:zlib";
 import { EXIT, WitnessLogError } from "./state.js";
 import type { Work } from "./store.js";
+import { SUCCESSOR_TYPE } from "./successor.js";
 import { HashList, contentHash } from "./tree.js";
 
 const CHUNK = 1 << 18;
@@ -71,6 +72,9 @@ export function* chunksOf(fd: number, from = 0, to = Infinity): Generator<Buffer
 export interface FileEntries {
   hashes: HashList;
   unfinished: Buffer; // bytes after the last newline
+  first?: Buffer | undefined; // the first entry
+  // Entries that may close the log, with their place among these, from 0.
+  closing: { at: number; entry: Buffer }[];
 }
 
 // The hashes of one file's entries, a gzipped file's too. `closed` counts text after the
@@ -78,19 +82,28 @@ export interface FileEntries {
 export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
   const s = new EntrySplitter();
   const hashes = new HashList();
+  const closing: FileEntries["closing"] = [];
+  let first: Buffer | undefined;
+  const take = (entries: Buffer[]): void => {
+    if (first === undefined && entries[0] !== undefined) first = Buffer.from(entries[0]);
+    entries.forEach((e, i) => {
+      if (e.includes(SUCCESSOR_TYPE)) closing.push({ at: hashes.length + i, entry: Buffer.from(e) });
+    });
+    hashes.push(hashesOf(entries).bytes);
+  };
   let fd = -1;
   try {
     if (!statSync(path).isFile()) throw new Error("not a file");
     if (path.endsWith(".gz")) {
       const all = gunzipSync(readFileSync(path), { maxOutputLength: MAX_UNPACKED });
       for (let at = 0; at < all.length; at += CHUNK) {
-        hashes.push(hashesOf(s.push(all.subarray(at, at + CHUNK))).bytes);
+        take(s.push(all.subarray(at, at + CHUNK)));
         yield;
       }
     } else {
       fd = openSync(path, "r");
       for (const c of chunksOf(fd)) {
-        hashes.push(hashesOf(s.push(c)).bytes);
+        take(s.push(c));
         yield;
       }
     }
@@ -99,8 +112,36 @@ export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
   } finally {
     if (fd >= 0) closeSync(fd);
   }
-  if (closed) hashes.push(hashesOf(s.end()).bytes);
-  return { hashes, unfinished: s.unfinished };
+  if (closed) take(s.end());
+  return { hashes, unfinished: s.unfinished, first, closing };
+}
+
+// The bytes of the first entry with this hash in these files, or null.
+export function findEntry(paths: readonly string[], hash: Buffer): Buffer | null {
+  const is = (e: Buffer): boolean => contentHash(e).equals(hash);
+  for (const path of paths) {
+    const s = new EntrySplitter();
+    let fd = -1;
+    try {
+      if (path.endsWith(".gz")) {
+        const found = [...s.push(gunzipSync(readFileSync(path), { maxOutputLength: MAX_UNPACKED })), ...s.end()].find(is);
+        if (found !== undefined) return found;
+        continue;
+      }
+      fd = openSync(path, "r");
+      for (const c of chunksOf(fd)) {
+        const found = s.push(c).find(is);
+        if (found !== undefined) return Buffer.from(found);
+      }
+      const found = s.end().find(is);
+      if (found !== undefined) return found;
+    } catch {
+      /* moved, or can't be read */
+    } finally {
+      if (fd >= 0) closeSync(fd);
+    }
+  }
+  return null;
 }
 
 // The entries of a file that begins with exactly these, or null.

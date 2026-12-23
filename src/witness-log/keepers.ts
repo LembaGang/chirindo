@@ -17,7 +17,8 @@ import { checkFiles, type CheckRequest, type CheckResult } from "./check.js";
 import { EntrySplitter } from "./files.js";
 import { readOts } from "./ots.js";
 import { countOf, receiptFault } from "./receipt.js";
-import { EXIT, HO_WITNESS, WitnessLogError, parseEvidence, readReceipts, stateDirFor } from "./state.js";
+import { evidenceBeside, readEvidence } from "./prooffile.js";
+import { EXIT, WitnessLogError, worst } from "./state.js";
 import { leafHash, rootFromPath } from "./tree.js";
 
 // As served at https://api.trustnotch.com/v1/keys and as shipped in their package.
@@ -307,7 +308,7 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   for (const r of read) for (const p of r.held) take(p);
 
   // Entries whose older files weren't given are left out of the comparison.
-  const from = q.id === undefined && w.entries > entries.length ? w.entries - entries.length : 0;
+  const from = w.first - 1;
   const covered = w.verdict === "UNCHANGED" ? w.coveredThrough : 0;
   const groups = { both: [] as number[], witnessOnly: [] as number[], trustNotchOnly: [] as number[], neither: [] as number[], unmatched: [] as number[], payloadOnly: [] as { entry: number; unseen: string[] }[], misdated: [] as number[] };
   const used = new Set<string>();
@@ -343,7 +344,7 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
 
   const total = from + entries.length;
   const open = w.notCovered > 0 && entries.length > 0 && w.entries === total && w.coveredThrough === w.entries; // text after the last newline
-  const known = w.witness.keyHex === HO_WITNESS.keyHex && w.witness.url === HO_WITNESS.url;
+  const known = w.witness.isHeadlessOracle;
   const wName = known ? "Headless Oracle's witness" : `the witness ${w.witness.name}`;
   const all = total > 0 && groups.both.length === total && !open;
   const part = groups.payloadOnly;
@@ -376,7 +377,7 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   if (blocks.length > 0) lines.push(`${blocks.length} of ${good.size} TrustNotch proofs claim a Bitcoin block (first: ${blocks[0]!.height}, merkle root ${blocks[0]!.merkleRoot}). Compare it with any block explorer.`);
   lines.push("", `${wName}: ${w.text}`, "", "What each one shows: TrustNotch's receipt is for one entry by itself. The witness's is for the whole log so far, so it also shows each entry's place, and an entry taken out after its receipt.");
   const fine = all && strays.length === 0 && bad.length === 0 && before !== null;
-  const exit = w.exit === EXIT.changed || w.exit === EXIT.shorter ? w.exit : !fine ? EXIT.waiting : w.offline === true ? EXIT.offline : EXIT.ok;
+  const exit = worst(w.exit, fine ? EXIT.ok : EXIT.waiting);
   return { exit, text: lines.join("\n"), ...groups, notGiven: from, strays, witness: w };
 }
 
@@ -400,7 +401,7 @@ function tooEarly(p: TrustNotchProof, s: Sent, before: Seen | undefined): string
 // For each entry, the last receipt from before it was in the log. Entries are asked for
 // in order. Null when the receipts can't be had.
 async function seenBefore(q: KeepersRequest, w: Awaited<ReturnType<typeof checkFiles>>): Promise<((n: number) => Seen | undefined) | null> {
-  let rows: readonly unknown[] = q.receipts !== undefined ? parseEvidence(q.receipts).receipts : q.id === undefined ? readReceipts(stateDirFor(q.paths.at(-1)!)) : [];
+  let rows: readonly unknown[] = (q.receipts !== undefined ? readEvidence(q.receipts, true) : evidenceBeside(q.paths.at(-1)!))?.receipts ?? [];
   if (rows.length === 0 && q.offline !== true) {
     const got = await collectReceiptsFromWitness(w.witness.url, w.id.kid, w.id.sessionId, { onWait: q.onWait ?? (() => {}) });
     if (!got.ok) return null;

@@ -13,7 +13,8 @@
 import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { EXIT, WitnessLogError, replaceFile } from "./state.js";
-import { HASH, HashList, HashTree, leafAt, nodeHash } from "./tree.js";
+import { sealedLeaf, type SaltSource } from "./seal.js";
+import { HASH, HashList, HashTree, nodeHash } from "./tree.js";
 
 const LEAVES = "leaves";
 const TREE = "tree";
@@ -75,7 +76,10 @@ export class LogStore extends HashTree {
   private readonly last: (Buffer | undefined)[] = [];
 
   // Holds nothing until resume() or remake().
-  constructor(private readonly dir: string) {
+  constructor(
+    private readonly dir: string,
+    private readonly salts: SaltSource,
+  ) {
     super();
     this.leaves = open(join(dir, LEAVES));
     this.tree = open(join(dir, TREE));
@@ -125,8 +129,9 @@ export class LogStore extends HashTree {
     const out = Buffer.allocUnsafe((hashesOf(this.size + part.length) - hashesOf(this.size)) * HASH);
     const at = hashesOf(this.size);
     let end = 0;
-    for (let i = 0; i < part.length; i++) {
-      let h = leafAt(this.size, part.at(i));
+    let i = 0;
+    for (const salt of this.salts.walk(this.size + 1, this.size + part.length)) {
+      let h = sealedLeaf(salt!, part.at(i++));
       let k = 0;
       end += h.copy(out, end);
       for (; this.last[k] !== undefined; k++) {

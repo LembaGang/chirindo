@@ -14,6 +14,9 @@ import { jcsBytes, publicKeyBase64Url, publicKeyFromPrivate, rfc7638Thumbprint, 
 import { runWitnessCli, type WitnessCliIo } from "../src/witness-log/command.js";
 import { openWitnessedLog } from "../src/witness-log/log.js";
 import { checkActionReceipt, receiptFault, type ActionReceipt } from "../src/witness-log/receipt.js";
+import { objectHash } from "../src/witness-log/signed.js";
+import { KnownWitness } from "../src/witness-log/known.js";
+import { proofFileFor, readEvidence } from "../src/witness-log/prooffile.js";
 import { chooseWitness, loadIdentity, stateDirFor } from "../src/witness-log/state.js";
 import { LogTree, leafHash, tagged } from "../src/witness-log/tree.js";
 import { verifyWitnessSignature, witnessPubFromRaw, type WitnessReceipt } from "../src/witness.js";
@@ -48,7 +51,7 @@ async function run(positional: string[], witness: Opts = opts, flags: Record<str
   return { code, out, err };
 }
 const lines = (n: number, from = 1, mark = "") => Array.from({ length: n }, (_, i) => `{"n":${from + i}${mark}}\n`).join("");
-const kept = (p = log) => readFileSync(join(stateDirFor(p), "receipts.ndjson"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as WitnessReceipt);
+const kept = (p = log) => readEvidence(proofFileFor(p), false).receipts;
 const stored = (d = join(dir, "witness")) => readFileSync(join(d, RECEIPTS_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as WitnessReceipt);
 const chain = (rs: WitnessReceipt[]) => rs.map((r) => [r["count"], r["extends_count"]]);
 
@@ -191,7 +194,7 @@ async function send(url: string, k: Key, session: string, t: LogTree, from?: num
 }
 
 describe("the witness signs one history", () => {
-  const S = "wl1-test";
+  const S = `wl1-${"t".repeat(42)}A`;
   it("says in the signed receipt what it extends, and a verifier that doesn't know the field still accepts it", async () => {
     const k = newKey();
     const a = await send(rw.url, k, S, treeOf(upTo(3)));
@@ -204,8 +207,11 @@ describe("the witness signs one history", () => {
       // It is signed: taken out or altered, the receipt no longer verifies.
       const { extends_count: _x, ...without } = body;
       expect(await verifyReceipt(without as Receipt, rw.publicKeyHex)).toBe(false);
+      const { extends_receipt_sha256: _y, ...unnamed } = body;
+      expect(await verifyReceipt(unnamed as Receipt, rw.publicKeyHex)).toBe(false);
       expect(await verifyReceipt({ ...body, extends_count: "1" }, rw.publicKeyHex)).toBe(false);
     }
+    expect([a, b, c].map((r) => r.body.extends_receipt_sha256)).toEqual(["", objectHash(a.body), objectHash(b.body)]);
     // It starts again with the same receipts, and goes on from the last.
     await rw.close();
     rw = await startReferenceWitness({ dir: join(dir, "witness") });
@@ -232,7 +238,7 @@ describe("the witness signs one history", () => {
     ];
     for (const [error, t, from, over] of forks) {
       const r = await send(rw.url, k, S, t, from, over);
-      expect([r.status, r.body.error, r.body.latest, r.body.docs]).toEqual([409, error, last, `${rw.url}/v1/witness/spec`]);
+      expect([r.status, r.body.error, r.body.latest, r.body.docs]).toEqual([error === "consistency_proof_invalid" ? 422 : 409, error, last, `${rw.url}/v1/witness/spec`]);
       expect(r.body.message).toMatch(/^[A-Z].*\.$/);
     }
     expect(chain(stored())).toEqual([["5", "0"], ["8", "5"]]);
@@ -240,7 +246,7 @@ describe("the witness signs one history", () => {
     expect(await send(rw.url, k, S, treeOf(upTo(5)), undefined, { ts: "2026-12-22T11:00:00.000Z" })).toMatchObject({ status: 200, body: { count: "5", extends_count: "0" } });
     expect((await send(rw.url, k, S, treeOf(upTo(8)))).body).toEqual(last);
     // Another log of the same key, and the same session of another key, are their own.
-    expect((await send(rw.url, k, "wl1-other", treeOf(upTo(2)))).body.extends_count).toBe("0");
+    expect((await send(rw.url, k, `wl1-${"u".repeat(42)}A`, treeOf(upTo(2)))).body.extends_count).toBe("0");
     expect((await send(rw.url, newKey(), S, treeOf(upTo(2)))).body.extends_count).toBe("0");
   });
 
@@ -263,7 +269,7 @@ describe("the witness signs one history", () => {
       expect([r.status, r.body.error], JSON.stringify(consistency)).toEqual([400, "bad_consistency"]);
     }
     // The longest proof fits in a body with the longest session id.
-    const c = { v: "evidence.action/1", type: "checkpoint", session_id: "wl1-".padEnd(128, "x"), count: Number.MAX_SAFE_INTEGER, last_entry_hash: h, ts: "2026-12-22T10:00:00.123456789Z", kid: k.kid, sig: "A".repeat(86) };
+    const c = { v: "evidence.action/1", type: "checkpoint", session_id: S, count: 2 ** 39, last_entry_hash: h, ts: "2026-12-22T10:00:00.123456789Z", kid: k.kid, sig: "A".repeat(86) };
     const longest = JSON.stringify({ checkpoint: c, public_key_jwk: { kty: "OKP", crv: "Ed25519", x: k.x }, consistency: { from_count: Number.MAX_SAFE_INTEGER, path: Array(MAX_CONSISTENCY_PATH).fill(h) } });
     expect(Buffer.byteLength(longest)).toBeLessThanOrEqual(MAX_BODY_BYTES);
   });
@@ -319,7 +325,7 @@ describe("a log's own process", () => {
     const seen = await between(() => undefined);
     for (const n of [3, 4, 9]) {
       writeFileSync(log, lines(n));
-      expect(await run([log], seen)).toMatchObject({ code: 0, err: "" });
+      expect(await run([log], seen)).toMatchObject({ code: 0, err: n === 3 ? expect.stringMatching(/^NEW RECORD/) : "" });
     }
     expect(chain(kept())).toEqual([["3", "0"], ["4", "3"], ["9", "4"]]);
     expect(seen.sent.map((b) => b.consistency?.from_count)).toEqual([undefined, 3, 4]);
@@ -342,7 +348,7 @@ describe("a log's own process", () => {
     await l.close();
     expect(chain(stored())).toEqual([["1", "0"], ["2", "1"], ["3", "2"]]);
     expect(kept()).toEqual(stored());
-    expect((await run(["check", log])).out).toContain("One history: before signing, the witness checked that each of its receipts extends the one before.");
+    expect((await run(["check", log])).out).toContain("One history: each of its receipts names the one before it by its hash, and the witness checked before signing that it extends it.");
   }, 20_000);
 
   it("a process that ended between the answer and saving it goes on the same way", async () => {
@@ -350,11 +356,11 @@ describe("a log's own process", () => {
     const w = await between((q, a) => (hide ? emptyList(q, a) : undefined));
     writeFileSync(log, lines(2));
     await run([log], w);
-    const before = readFileSync(join(stateDirFor(log), "receipts.ndjson"));
+    const before = readFileSync(proofFileFor(log));
     appendFileSync(log, lines(3, 3));
     await run([log], w);
-    for (const [more, hidden] of [[lines(1, 6), true], ["", true], [lines(1, 7), false]] as const) {
-      writeFileSync(join(stateDirFor(log), "receipts.ndjson"), before);
+    for (const [more, hidden] of [[lines(1, 6), true], ["", false], [lines(1, 7), false]] as const) {
+      writeFileSync(proofFileFor(log), before);
       appendFileSync(log, more);
       hide = hidden;
       expect(await run([log], w), more).toMatchObject({ code: 0, err: "" });
@@ -372,7 +378,8 @@ describe("a log's own process", () => {
     await run([log], hidden);
     writeFileSync(other, lines(3));
     mkdirSync(stateDirFor(other), { recursive: true });
-    for (const f of ["key.json", "leaves", "receipts.ndjson"]) copyFileSync(join(stateDirFor(log), f), join(stateDirFor(other), f));
+    for (const f of ["key.json", "leaves"]) copyFileSync(join(stateDirFor(log), f), join(stateDirFor(other), f));
+    copyFileSync(proofFileFor(log), proofFileFor(other));
     appendFileSync(log, lines(2, 4));
     appendFileSync(other, lines(4, 4, ',"changed":true'));
     expect((await run([log], hidden)).code).toBe(0);
@@ -410,7 +417,7 @@ describe("a log's own process", () => {
     expect(chain(stored())).toEqual([["1", "0"], ["2", "1"]]);
   });
 
-  it("a witness that lost its receipts is noticed, and signs again", async () => {
+  it("a witness that lost its receipts is noticed, and gets nothing more to sign", async () => {
     const to = { url: rw.url };
     const w = await between(() => undefined, to);
     writeFileSync(log, lines(3));
@@ -424,9 +431,10 @@ describe("a log's own process", () => {
     appendFileSync(log, lines(1, 4));
     to.url = w2.url;
     const r = await run([log], w);
-    expect(r.code).toBe(0);
-    expect(r.err).toContain("The witness no longer holds the receipts it gave for this log.");
-    expect(chain(kept())).toEqual([["3", "0"], ["4", "0"]]);
+    // Another first receipt would contradict the one that is kept.
+    expect(r.code).toBe(4);
+    expect(r.err).toMatch(/^STOPPED: the witness no longer holds its receipt for 3 entries of this log\./);
+    expect(chain(kept())).toEqual([["3", "0"]]);
     expect((await run(["check", log], w)).code).toBe(4); // its list lacks the first one
   });
 
@@ -449,7 +457,7 @@ describe("a log's own process", () => {
       expect(r.code, error).toBe(3);
       expect(r.err).toMatch(said);
       expect(w.sent).toHaveLength(1);
-      expect((await run(["check", log])).code).toBe(0);
+      expect((await run(["check", log])).code).toBe(5); // the fourth entry waits
     }
     expect(chain(stored())).toEqual([["3", "0"]]);
   });
@@ -511,7 +519,7 @@ describe("an older witness", () => {
     expect(chain(kept())).toEqual([["2", undefined], ["3", undefined], ["5", "3"], ["7", "5"]]);
     expect(w.sent.slice(2).map((b) => b.consistency?.from_count)).toEqual([undefined, 3, 5]);
     const c = await run(["check", log], w);
-    expect(c.out).toContain("the witness checked that each of its receipts after the one for entries 1 to 3 extends the one before");
+    expect(c.out).toContain("One history: each of its receipts but 2 names the one before it by its hash");
     // Taken back.
     stub.rows.push(...stored().slice(2));
     stub.rowPools.push("anon", "anon");
@@ -521,7 +529,7 @@ describe("an older witness", () => {
     expect(back.code).toBe(0);
     expect(back.err).toContain(NOTICE);
     expect(w.sent.slice(5).map((b) => b.consistency?.from_count)).toEqual([7, undefined]);
-    expect((await run(["check", log], w)).out).toContain("the witness did not say of its receipt for entries 1 to 8 that it extends the one before");
+    expect((await run(["check", log], w)).out).toContain("One history: each of its receipts but 3 names the one before it by its hash");
   });
 });
 
@@ -535,15 +543,20 @@ describe("what the checker says of it", () => {
     const all = kept();
     const offline = async (rs: WitnessReceipt[]) => {
       const f = join(dir, "e.ndjson");
-      writeFileSync(f, rs.map((r) => JSON.stringify(r) + "\n").join(""));
+      const own = readFileSync(proofFileFor(log), "utf8").split("\n").filter((l) => /^{"type":"witness\.(log|reading-key)\/1"/.test(l));
+      writeFileSync(f, own.join("\n") + "\n" + rs.map((r) => JSON.stringify(r) + "\n").join(""));
       return run(["check", log], opts, { id, receipts: f, offline: true });
     };
     const whole = await offline(all);
     expect(whole.code).toBe(7); // the witness was not asked
     expect(whole.out.match(/One history:/g)).toHaveLength(1);
-    expect(whole.out).toContain("It can't show that the witness itself never signed a second version.");
-    expect((await offline([all[0]!, all[2]!])).out).toContain("the receipt for entries 1 to 6 extends one for entries 1 to 4, and the one before it here is for entry 1, so that one isn't among these receipts. One is missing here, or the witness broke its own rule.");
-    expect((await offline([all[2]!])).out).toContain("the receipt for entries 1 to 6 extends one for entries 1 to 4, and none before it is among these receipts.");
+    // The missing one is named by its exact hash, and it is no clean answer.
+    for (const rs of [[all[0]!, all[2]!], [all[2]!]]) {
+      const r = await offline(rs);
+      expect(r.code).toBe(4);
+      expect(r.out).toContain(`A RECEIPT IS MISSING: the one for entries 1 to 4, which a later one names as ${objectHash(all[1]!)}. The proof file leaves it out: ask the log's owner.`);
+      expect(r.out).toContain("One history: NOT SHOWN, because a receipt is missing.");
+    }
   });
 
   it("one line on a single receipt; a malformed value is refused", async () => {
@@ -556,7 +569,7 @@ describe("what the checker says of it", () => {
       const f = join(dir, `r${n}.json`);
       writeFileSync(f, (await run(["receipt", log, n])).out);
       out.push((await run(["verify", f], opts, { entry: log })).out);
-      expect(checkActionReceipt(JSON.parse(readFileSync(f, "utf8")) as ActionReceipt, chooseWitness(opts, {})!).extends).toBe(n === "1" ? 0 : 2);
+      expect(checkActionReceipt(JSON.parse(readFileSync(f, "utf8")) as ActionReceipt, new KnownWitness(chooseWitness(opts, {})!)).extends).toBe(n === "1" ? 0 : 2);
       expect(JSON.parse((await run(["verify", f], opts, { json: true })).out)).toMatchObject({ extends: n === "1" ? 0 : 2 });
     }
     expect(out[0]).toContain("It is the first receipt the witness signed for this log, and each later one must extend it: one history, for whoever trusts the witness.");
@@ -564,7 +577,7 @@ describe("what the checker says of it", () => {
     const id = loadIdentity(stateDirFor(log));
     const jwk = JSON.parse(readFileSync(join(dir, "witness", PRIVATE_KEY_FILE), "utf8"));
         for (const v of ["", "00", "2.0", "-1", "5", "6", "x"]) {
-      expect(receiptFault(await signReceipt({ ...kept()[1]!, extends_count: v }, await importWitnessKey(jwk)), id, id.witness), v).toMatch(/what it says it extends is malformed/);
+      expect(receiptFault(await signReceipt({ ...kept()[1]!, extends_count: v }, await importWitnessKey(jwk)), id, new KnownWitness(id.witness)), v).toMatch(/what it says it extends is malformed/);
     }
   });
 });

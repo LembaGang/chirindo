@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { LogStore, StoreReader, atOnce, placeOf } from "../src/witness-log/store.js";
-import { HashList, LogTree, contentHash, leafAt, nodeHash, tagged } from "../src/witness-log/tree.js";
+import { SaltSource, sealInto, wholeTree } from "../src/witness-log/seal.js";
+import { HashList, LogTree, contentHash, nodeHash, tagged } from "../src/witness-log/tree.js";
 
 const dir = mkdtempSync(join(tmpdir(), "wls-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -15,18 +16,20 @@ const list = (from: number, to: number) => {
   for (let i = from; i < to; i++) l.push(contentHash(Buffer.from(`entry ${i}`)));
   return l;
 };
+// The reading key of the spec's test vectors.
+const salts = new SaltSource([wholeTree(Buffer.from(Array.from({ length: 32 }, (_, i) => i)))]);
+const grow = (t: LogTree, all: HashList): void => void atOnce(sealInto(t, all, salts));
 const sha = (...p: Buffer[]) => createHash("sha256").update(Buffer.concat(p)).digest();
 
 describe("an entry's place in the tree", () => {
-  it("is SHA-256(0x00 || SHA-256(entry)), and a pinned root", () => {
-    const e = Buffer.from("one");
-    expect(contentHash(e)).toEqual(sha(e));
-    expect(leafAt(0, contentHash(e))).toEqual(sha(Buffer.of(0), sha(e)));
+  it("is SHA-256(0x00 || salt || SHA-256(entry)), and a pinned root", () => {
+    const entries = ["one", "two", "three"].map((x) => Buffer.from(x));
     const t = new LogTree();
-    for (const x of ["one", "two", "three"]) t.addEntry(contentHash(Buffer.from(x)));
-    const [a, b, c] = ["one", "two", "three"].map((x) => sha(Buffer.of(0), sha(Buffer.from(x)))) as [Buffer, Buffer, Buffer];
+    grow(t, new HashList(Buffer.concat(entries.map(contentHash))));
+    const [a, b, c] = entries.map((e, i) => sha(Buffer.of(0), salts.salt(i + 1)!, sha(e))) as [Buffer, Buffer, Buffer];
     expect(t.root()).toEqual(sha(Buffer.of(1), sha(Buffer.of(1), a, b), c));
-    expect(tagged(t.root())).toBe("sha256:20f4ee52d1e1a101805861876569a852e8f5dfeed221da87aea446788a12f4c8");
+    expect(salts.salt(1)!.toString("hex")).toBe("f26a57142a32dd40e17d7c7b907cddf81affea53c087453763b409650789f0f0");
+    expect(tagged(t.root())).toBe("sha256:dbb88c88309e8626f261821729e869352a785e52d8bc0d476c7bcc7e0b307eee");
   });
 });
 
@@ -42,13 +45,15 @@ describe("the tree on disk", () => {
     expect(placeOf(0, 2 ** 39)).toBe(2 ** 40 - 1);
   });
   it("gives every root, path and consistency proof that the one in memory gives, however it was added to", () => {
-    const store = new LogStore(dir);
+    const store = new LogStore(dir, salts);
     const tree = new LogTree();
     let n = 0;
+    const all = new HashList();
     for (const step of [1, 1, 3, 8, 30, 1, 57]) {
       const fresh = list(n, n + step);
       atOnce(store.add(fresh));
-      for (let i = 0; i < step; i++) tree.addEntry(fresh.at(i));
+      all.push(fresh.bytes);
+      grow(tree, all);
       n += step;
       expect(store.root()).toEqual(tree.root());
     }
@@ -68,15 +73,15 @@ describe("the tree on disk", () => {
     const n = statSync(join(dir, "leaves")).size / 32;
     const tree = new LogTree();
     const all = list(0, n);
-    for (let i = 0; i < n; i++) tree.addEntry(all.at(i));
+    grow(tree, all);
     const whole = readFileSync(join(dir, "tree"));
     for (let at = 1; at < n; at += 3) {
-      const s = new LogStore(dir);
+      const s = new LogStore(dir, salts);
       expect(s.resume(at, tree.root(at).toString("hex"))).toBe(true);
       expect(s.resume(at, tree.root(at === 1 ? 2 : at - 1).toString("hex"))).toBe(false);
       s.close();
       truncateSync(join(dir, "tree"), Math.max(32 * placeOf(0, at), whole.length - at * 7));
-      const again = new LogStore(dir);
+      const again = new LogStore(dir, salts);
       expect(again.resume(at, tree.root(at).toString("hex"))).toBe(true);
       atOnce(again.remake());
       expect(again.root()).toEqual(tree.root());

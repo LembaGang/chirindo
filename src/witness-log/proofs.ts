@@ -2,12 +2,12 @@
 // be checked when the witness is gone (docs/spec/witness-log-1.md section 4). One
 // proof covers every entry up to its receipt's count, so a few a day are enough.
 
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { WitnessReceipt } from "../witness.js";
 import { BatchMemory, type Signed } from "./batches.js";
+import type { KnownWitness } from "./known.js";
+import type { ProofFile } from "./prooffile.js";
 import { checkAnchor, countOf, fetchAnchor, type AnchorCheck } from "./receipt.js";
-import { appendRow, readProofState, writeProofState, type WitnessChoice } from "./state.js";
+import { readProofState, writeProofState } from "./state.js";
 
 // A block takes hours. The first question comes after FIRST_MS, then one each
 // AGAIN_MS while the witness says "not yet", or NONE_MS when it knows of no proofs.
@@ -18,28 +18,6 @@ const LOOK_MS = 30_000;
 // A receipt without a block after this long is given up for the newest one.
 const GIVE_UP_MS = 48 * 3_600_000;
 
-export const PROOFS_FILE = "proofs.ndjson";
-
-// A damaged line costs that one proof and nothing else: proofs are extra.
-export function readKeptProofs(dir: string): Record<string, unknown>[] {
-  const path = join(dir, PROOFS_FILE);
-  const out: Record<string, unknown>[] = [];
-  try {
-    if (!existsSync(path)) return out;
-    for (const l of readFileSync(path, "utf8").split("\n")) {
-      try {
-        const v: unknown = JSON.parse(l);
-        if (typeof v === "object" && v !== null && !Array.isArray(v)) out.push(v as Record<string, unknown>);
-      } catch {
-        /* cut short, or empty */
-      }
-    }
-  } catch {
-    /* can't be read */
-  }
-  return out;
-}
-
 export interface SavedProof {
   receipt: WitnessReceipt;
   check: AnchorCheck;
@@ -48,7 +26,7 @@ export interface SavedProof {
 
 // The proofs that hold and name a block, newest state of the log last. `wrong` says
 // what is the matter with the first one that doesn't hold.
-export function usableProofs(proofs: readonly unknown[], receipts: readonly WitnessReceipt[], w: WitnessChoice): { good: SavedProof[]; wrong?: string } {
+export function usableProofs(proofs: readonly unknown[], receipts: readonly WitnessReceipt[], w: KnownWitness): { good: SavedProof[]; wrong?: string } {
   const good: SavedProof[] = [];
   let wrong: string | undefined;
   for (const p of proofs) {
@@ -78,17 +56,20 @@ export class ProofKeeper {
 
   constructor(
     private readonly dir: string,
-    private readonly witness: WitnessChoice,
-    private readonly receipts: () => readonly WitnessReceipt[],
+    private readonly witness: KnownWitness,
+    private readonly file: ProofFile,
     // Whether this process still holds the log.
     private readonly mine: () => boolean = () => true,
     // Told when the witness shows two histories of its own batches.
     onTwoHistories?: (text: string) => void,
   ) {
     this.done = 0;
-    const { good } = usableProofs(readKeptProofs(dir), receipts(), witness);
+    const { good } = usableProofs(file.proofs, file.receipts, witness);
     for (const g of good) this.done = Math.max(this.done, countOf(g.receipt));
-    this.batches = new BatchMemory(dir, witness, good.map((g) => g.statement), onTwoHistories);
+    this.batches = new BatchMemory(dir, witness, good.map((g) => g.statement), (text, two) => {
+      if (this.mine()) file.addStatements(two);
+      onTwoHistories?.(text);
+    });
   }
 
   tick(now = Date.now()): void {
@@ -110,7 +91,7 @@ export class ProofKeeper {
   // True when it asked for a proof.
   private async ask(now: number, timeoutMs: number): Promise<boolean> {
     const due = readProofState(this.dir);
-    const all = this.receipts();
+    const all = this.file.receipts;
     const wanted = due === null ? undefined : all.find((r) => r["signature"] === due.signature && countOf(r) > this.done);
     if (due === null || wanted === undefined) {
       const newest = all.reduce<WitnessReceipt | undefined>((a, r) => (r["fork"] === "false" && countOf(r) > (a === undefined ? this.done : countOf(a)) ? r : a), undefined);
@@ -129,7 +110,7 @@ export class ProofKeeper {
     if (this.stop.signal.aborted || !this.mine()) return true; // the log may belong to another process by now
     if (a.kind === "proof") this.batches.saw(a.proof["batch"] as Signed);
     if (a.kind === "proof" && a.check.claims.length > 0) {
-      appendRow(this.dir, PROOFS_FILE, a.proof);
+      this.file.addProof(a.proof);
       this.done = countOf(wanted);
       writeProofState(this.dir, null);
       this.lookAt = 0;

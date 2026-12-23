@@ -3,21 +3,22 @@
 // section 4). BatchChain checks a run of them, checkBatches the whole public list, and
 // BatchMemory holds the witness to the statements that came with a log's own proofs.
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { jcsBytes } from "../vendor/recorder/index.js";
+import { basename, join } from "node:path";
+import { getJson } from "./fetch.js";
+import type { KnownWitness } from "./known.js";
+import { proofFileOf } from "./prooffile.js";
 import { checkStatement } from "./receipt.js";
-import { EXIT, type WitnessChoice } from "./state.js";
-import { tagged } from "./tree.js";
+import { objectHash, type Strings } from "./signed.js";
+import { EXIT } from "./state.js";
 
 export const BATCHES_FILE = "batches.json";
 const MAX_PAGE_BYTES = 1 << 20;
 const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
 
-export type Signed = Record<string, string>;
-
-export const statementHash = (s: Signed): string => tagged(createHash("sha256").update(jcsBytes(s)).digest());
+export type Signed = Strings;
+export const statementHash = objectHash;
 
 // Two statements that the witness signed and that can't both be in one record. The two
 // together show it to anyone who has the witness's key.
@@ -45,7 +46,7 @@ export class BatchChain {
 
   // `last` is where the chain goes on from; undefined for its beginning.
   constructor(
-    private readonly w: WitnessChoice,
+    private readonly w: KnownWitness,
     public last?: Signed,
   ) {}
 
@@ -86,39 +87,36 @@ interface Listed {
 type Page = { kind: "page"; rows: Listed[]; more: boolean } | { kind: "wait"; ms: number } | { kind: "none"; why: string };
 
 // One page of the public list: the statements after batch `after`. Never throws.
-async function fetchPage(w: WitnessChoice, after: number, timeoutMs: number, stop?: AbortSignal): Promise<Page> {
-  const ends = new AbortController();
-  const timer = setTimeout(() => ends.abort(new DOMException("timeout", "TimeoutError")), timeoutMs);
-  const onStop = (): void => ends.abort(new Error("stopped"));
-  if (stop?.aborted) onStop();
-  else stop?.addEventListener("abort", onStop, { once: true });
-  try {
-    const res = await fetch(`${w.url}/v1/witness/anchors?after=${after}`, { redirect: "error", headers: { connection: "close" }, signal: ends.signal });
-    const parts: Uint8Array[] = [];
-    let size = 0;
-    for await (const c of (res.body ?? []) as AsyncIterable<Uint8Array>) {
-      if ((size += c.length) > MAX_PAGE_BYTES) return { kind: "none", why: "the witness's answer was too long" };
-      parts.push(c);
-    }
-    const told = res.headers.get("retry-after");
-    if (res.status === 429 || (res.status === 503 && told !== null)) {
-      return { kind: "wait", ms: Math.min(Math.max(Number(told ?? 60) || 60, 1), 120) * 1000 };
-    }
-    if (res.status === 404) return { kind: "none", why: "this witness publishes no batches" };
-    if (res.status !== 200) return { kind: "none", why: `the witness answered ${res.status}` };
-    const doc = JSON.parse(Buffer.concat(parts).toString("utf8")) as { anchors?: unknown; next_after?: unknown } | null;
-    if (typeof doc !== "object" || doc === null || !Array.isArray(doc.anchors)) return { kind: "none", why: "the witness's list is malformed" };
-    const rows = doc.anchors.map((a) => {
-      const o = (a ?? {}) as Record<string, unknown>;
-      return { statement: o["batch"], sha256: o["sha256"], heights: o["bitcoin_heights"] };
-    });
-    return { kind: "page", rows, more: doc.next_after !== undefined && rows.length > 0 };
-  } catch (e) {
-    return { kind: "none", why: (e as Error).name === "TimeoutError" ? "the witness took too long" : e instanceof SyntaxError ? "the witness's answer was not JSON" : "the witness could not be reached" };
-  } finally {
-    clearTimeout(timer);
-    stop?.removeEventListener("abort", onStop);
+async function fetchPage(w: KnownWitness, after: number, timeoutMs: number, stop?: AbortSignal): Promise<Page> {
+  const got = await getJson(`${w.url}/v1/witness/anchors?after=${after}`, timeoutMs, MAX_PAGE_BYTES, stop);
+  if (got.kind === "none") {
+    if (got.status === 429 || (got.status === 503 && got.waitMs !== undefined)) return { kind: "wait", ms: Math.min(Math.max(got.waitMs || 60_000, 1_000), 120_000) };
+    return { kind: "none", why: got.status === 404 ? "this witness publishes no batches" : got.why };
   }
+  const { anchors, next_after: next } = got.body;
+  if (!Array.isArray(anchors)) return { kind: "none", why: "the witness's list is malformed" };
+  const rows = anchors.map((a) => {
+    const o = (a ?? {}) as Record<string, unknown>;
+    return { statement: o["batch"], sha256: o["sha256"], heights: o["bitcoin_heights"] };
+  });
+  return { kind: "page", rows, more: next !== undefined && rows.length > 0 };
+}
+
+// The statements after `from` up to number `through`, or as many as can be had, each checked
+// against the one before.
+export async function batchesAfter(w: KnownWitness, from: Signed, through: number): Promise<Signed[]> {
+  const chain = new BatchChain(w, from);
+  const out: Signed[] = [];
+  try {
+    while (chain.at < through) {
+      const page = await fetchPage(w, chain.at, 15_000);
+      if (page.kind !== "page" || page.rows.length === 0) break;
+      for (const { statement } of page.rows) if (chain.at < through) out.push(chain.add(statement));
+    }
+  } catch {
+    /* what comes after this one doesn't go on from it */
+  }
+  return out;
 }
 
 export interface BatchesResult {
@@ -137,7 +135,7 @@ const WAITS = 10; // in a row, without an answer in between
 
 // Reads every statement the witness lists and checks that they form one chain. `known`:
 // statements that somebody kept, each of which must be in it.
-export async function checkBatches(w: WitnessChoice, o: { known?: readonly Signed[]; onWait?: (ms: number, at: number) => void; sleep?: (ms: number) => Promise<void> } = {}): Promise<BatchesResult> {
+export async function checkBatches(w: KnownWitness, o: { known?: readonly Signed[]; onWait?: (ms: number, at: number) => void; sleep?: (ms: number) => Promise<void> } = {}): Promise<BatchesResult> {
   const chain = new BatchChain(w);
   const known = new Map<number, Signed>();
   let inBitcoin = 0;
@@ -217,7 +215,7 @@ function readKept(dir: string): Kept | null {
 export function batchWarning(dir: string): { text: string; twoHistories: boolean } | null {
   const k = readKept(dir);
   if (k?.two_histories !== undefined) {
-    return { twoHistories: true, text: `WARNING, TWO HISTORIES: ${k.two_histories.why}. This is about the witness and not about the log. Both signed statements are in ${join(dir, BATCHES_FILE)}: keep that file, it shows this to anyone.` };
+    return { twoHistories: true, text: `WARNING, TWO HISTORIES: ${k.two_histories.why}. This is about the witness and not about the log. Both signed statements are in ${basename(proofFileOf(dir))}, beside the log: keep that file, it shows this to anyone.` };
   }
   if (k?.open !== undefined) return { twoHistories: false, text: `The witness's batches could not be led back to the ones seen before yet: ${k.open}. See: chirindo witness batches` };
   return null;
@@ -238,9 +236,9 @@ export class BatchMemory {
 
   constructor(
     private readonly dir: string,
-    private readonly w: WitnessChoice,
+    private readonly w: KnownWitness,
     proofs: readonly Signed[],
-    private readonly onTwo?: (text: string) => void,
+    private readonly onTwo?: (text: string, two: [Signed, Signed]) => void,
   ) {
     this.kept = readKept(dir);
     try {
@@ -326,7 +324,7 @@ export class BatchMemory {
       if (e instanceof TwoHistories) this.kept = { last, ahead: [], two_histories: { why: e.message, statements: [e.one, e.other] } };
       else this.kept = { last, ahead: [], open: (e as Error).message };
       this.write();
-      if (e instanceof TwoHistories) this.onTwo?.(batchWarning(this.dir)?.text ?? e.message);
+      if (e instanceof TwoHistories) this.onTwo?.(batchWarning(this.dir)?.text ?? e.message, [e.one, e.other]);
       return false;
     }
   }

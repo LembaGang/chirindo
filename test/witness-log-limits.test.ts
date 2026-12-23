@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { LogWriter, openWitnessedLog, paceFor } from "../src/witness-log/log.js";
 import { checkActionReceipt } from "../src/witness-log/receipt.js";
+import { KnownWitness } from "../src/witness-log/known.js";
 import { chooseWitness, stateDirFor } from "../src/witness-log/state.js";
 import { CLI_ENTRY, TSX_LOADER_URL } from "./helpers.js";
 import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
@@ -202,7 +203,7 @@ describe("a long log", () => {
       expect(await run([log])).toMatchObject({ code: 0, out: expect.stringContaining(`WITNESSED: ${n} entries`) });
       for (const e of [1, 4097, n]) {
         const r = JSON.parse((await run(["receipt", log, String(e)])).out);
-        expect(checkActionReceipt(r, chooseWitness(w.opts, {})!, Buffer.from(lines(1, e).trim())).entry).toBe(e);
+        expect(checkActionReceipt(r, new KnownWitness(chooseWitness(w.opts, {})!), Buffer.from(lines(1, e).trim())).entry).toBe(e);
       }
     };
     const damage = (name: string, at: number, bytes = randomBytes(32)) => {
@@ -310,6 +311,7 @@ describe("an account key", () => {
     for (const [plan, burst] of [["evidence", 600], ["evidence_starter", 200], ["other", 200], [undefined, 200]] as const) {
       w.instead = (q) => (q.path === "/v5/account" && plan !== undefined ? { status: 200, body: { plan, status: "active" } } : q.path === "/v1/witness/spec" ? { status: 200, body: { accounts: { quotas } } } : undefined);
       rmSync(stateDirFor(log), { recursive: true, force: true });
+      rmSync(log + ".witness", { force: true });
       writeFileSync(log, lines(1));
       const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
       await l.waitFor(1);
@@ -323,6 +325,7 @@ describe("an account key", () => {
     expect(paceFor(1_000)).toEqual({ burst: 200, refillSeconds: 110 });
     w.instead = (q) => (q.path === "/v5/account" ? { status: 200, body: { plan: "evidence" } } : q.path === "/v1/witness/spec" ? { status: 200, body: { accounts: { quotas } } } : undefined);
     rmSync(stateDirFor(log), { recursive: true });
+    rmSync(log + ".witness");
     const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
     await l.waitFor(1);
     await new Promise((r) => setTimeout(r, 300));

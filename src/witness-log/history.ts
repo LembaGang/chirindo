@@ -45,13 +45,17 @@ export function extendsIn(r: WitnessReceipt): Extends | null | undefined {
 // `receipts` are for one log, each already verified under the witness's key.
 export function oneHistory(receipts: readonly WitnessReceipt[]): History {
   const out: History = { one: false, missing: [], contradictions: [], silent: [] };
+  const silent = new Set<string>();
   const linked: { r: WitnessReceipt; hash: string; count: number; ext: Extends }[] = [];
   const log = receipts[0] === undefined ? "" : `${receipts[0]["kid"]}/${receipts[0]["session_id"]}`;
   for (const [hash, r] of new Map(receipts.map((x) => [objectHash(x), x]))) {
     if (`${r["kid"]}/${r["session_id"]}` !== log) throw new Error("the receipts are for different logs");
     const ext = extendsIn(r);
     if (ext === null) throw new Error(`what the receipt for ${r["count"]} entries says it extends is malformed`);
-    if (ext === undefined) out.silent.push(r);
+    if (ext === undefined) {
+      out.silent.push(r);
+      silent.add(hash);
+    }
     else linked.push({ r, hash, count: Number(r["count"]), ext });
   }
   linked.sort((a, b) => a.count - b.count || (a.hash < b.hash ? -1 : 1));
@@ -69,7 +73,8 @@ export function oneHistory(receipts: readonly WitnessReceipt[]): History {
       else if (Date.parse(b.r["received_at"]!) < Date.parse(a.r["received_at"]!)) both(`the receipt for ${b.count} entries is dated before the one for ${a.count} that it extends`);
       return;
     }
-    if (b.ext.count > 0) out.missing.push({ count: b.ext.count, sha256: b.ext.sha256, namedBy: b.r });
+    // One that says nothing of its own can still be the one named.
+    if (b.ext.count > 0 && !silent.has(b.ext.sha256)) out.missing.push({ count: b.ext.count, sha256: b.ext.sha256, namedBy: b.r });
   });
   out.one = linked.length > 0 && out.missing.length === 0 && out.contradictions.length === 0 && out.silent.length === 0;
   return out;
