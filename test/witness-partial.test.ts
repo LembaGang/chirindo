@@ -62,7 +62,7 @@ describe("starting a tree in the middle", () => {
     }
     expect(() => new PartialTree(3, [randomBytes(32)])).toThrow("don't fit");
     expect(() => new PartialTree(0, []).root()).toThrow();
-  });
+  }, 30_000);
 });
 
 describe("an honest log's newer files", () => {

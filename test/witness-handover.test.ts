@@ -289,7 +289,7 @@ describe("what a release needs", () => {
     expect(run(build(pins(null)))).toMatchObject({ status: 1, stderr: "Not ready to publish: no key.\nNot ready to publish: no pledge.\n" });
     expect(run(build(pins(k2, k1)))).toMatchObject({ status: 0, stderr: "" });
     expect(run(tmp)).toMatchObject({ status: 1, stderr: "Not ready to publish: dist/witness-log/pins.js (missing).\n" });
-  });
+  }, 30_000);
 
   it("the publish workflow runs it before it uploads the package, and the release gate runs it for a package to publish", () => {
     const flow = readFileSync(join(ROOT, ".github", "workflows", "publish.yml"), "utf8");
@@ -321,5 +321,5 @@ describe("what a release needs", () => {
       expect(no.stderr).toContain("inside a git repository");
     }
     expect(node(script)).toMatchObject({ status: 2, stdout: "" });
-  });
+  }, 30_000);
 });

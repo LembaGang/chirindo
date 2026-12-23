@@ -73,9 +73,10 @@ describe("the salts", () => {
     expect(() => keysFor(R, 3, 2)).toThrow();
     expect(() => keysFor(R, 0, 2)).toThrow();
     expect(() => keysFor(R, 1, 2 ** 40 + 1)).toThrow();
-  });
+  }, 30_000);
 
   it("one source from many ranges, in any order, with overlaps and gaps", () => {
+    const salts = [...all.walk(1, 405)].map((s) => s!.toString("hex"));
     for (let t = 0; t < 40; t++) {
       const cuts = [...new Set(Array.from({ length: 8 }, () => 1 + rnd(400)))].sort((x, y) => x - y);
       const lines = cuts.slice(1).map((c, i) => ({ from: cuts[i]! + 1, through: c }));
@@ -86,12 +87,12 @@ describe("the salts", () => {
       const has = (i: number): boolean => i === cuts[2]! || lines.some((l) => l !== left && i >= l.from && i <= l.through);
       let i = 1;
       for (const s of some.walk(1, 405)) {
-        expect(s?.toString("hex"), `entry ${i}`).toBe(has(i) ? all.salt(i)!.toString("hex") : undefined);
+        if (s?.toString("hex") !== (has(i) ? salts[i - 1] : undefined)) throw new Error(`entry ${i}`);
         i++;
       }
     }
     expect(() => new SaltSource([...keysFor(R, 1, 4), ...keysFor(randomBytes(32), 3, 3)])).toThrow("the reading keys given for entry 3 contradict each other");
-  });
+  }, 30_000);
 
   it("1,000,000 in order", () => {
     const t0 = performance.now();

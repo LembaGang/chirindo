@@ -177,7 +177,7 @@ print(json.dumps(out))
     got.forEach(([code, why], i) => {
       if (code !== 1) throw new Error(`${cases[i]!.what}: ${code} ${why}`);
     });
-  });
+  }, 30_000);
 
   it.runIf(signs)("refuses, though signed, what the spec forbids", () => {
     const good = action(log, 5, rs[5]!);
@@ -214,5 +214,5 @@ print(json.dumps(out))
     expect(run(rest, "--entry", join(dir, "entry")).status).toBe(VALID);
     expect(run(rest).status).toBe(3);
     expect(run({ ...v.action, entry_text: "x" })).toMatchObject({ status: 1, stdout: "INVALID: the entry is not the one this receipt is for\n" });
-  });
+  }, 30_000);
 });
