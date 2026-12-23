@@ -1,0 +1,107 @@
+---
+name: prove-agent-log
+description: Keep an AI agent's audit log with a neutral party's dated history, so that others can check it later. Use when someone asks to prove what an agent did, keep an audit log or audit trail of agent actions (refunds, payments, record changes), show that log entries weren't edited or deleted, hand a log to a customer, insurer or auditor, check a log or receipt they were given, notice that a log stopped, or take a person's details out of such a log.
+---
+
+# An agent's log with a neutral party's dated history
+
+An outside witness signs dated receipts as the log grows. Whoever checks later needs the log, its proof file, one log ID and one command. If an entry that has its receipt was changed, removed or moved, the check shows it. The log stays on this machine: the witness gets hashes, a count and what signs them, never the text. No account. Node 20 or later.
+
+## On the first day: the ID
+
+```
+npx -y @headlessoracle/chirindo@0.8.0 witness id agent.log
+```
+
+Tell the user to send this ID today to whoever may need to check the log one day. A log can be started again under a new ID, and only somebody who has had the ID since the first day will notice.
+
+## Keep the log
+
+One action at a time, from any language:
+
+```
+npx -y @headlessoracle/chirindo@0.8.0 witness record agent.log '{"refund":"R-1042","amount":"49.00"}'
+```
+
+Exit 0: the entry has its receipt. Exit 5: it is in the log without one yet, so don't record it again; the next receipt covers it.
+
+A log file that some program writes, one entry per line, gets receipts for as long as this runs:
+
+```
+npx -y @headlessoracle/chirindo@0.8.0 witness agent.log --follow
+```
+
+As tools over MCP (stdio):
+
+```
+npx -y @headlessoracle/chirindo@0.8.0 witness mcp /full/path/to/agent.log
+```
+
+| Tool | When |
+|---|---|
+| `record_action` | for every action, refusals included, and before any step that must not happen unrecorded |
+| `get_receipt` | to hand over one entry, or to ask again for a receipt that wasn't there yet |
+| `check_log` | to compare the whole log with what the witness saw |
+| `get_log_id` | on the first day |
+| `make_evidence` | when somebody else has to check the log: it says what to hand over |
+
+## Hand it over
+
+Together: the log and `agent.log.witness`, the proof file beside it. Never the folder `.witness/`: it holds the log's keys. This brings the proof file up to date and prints the command for whoever checks:
+
+```
+npx -y @headlessoracle/chirindo@0.8.0 witness evidence agent.log
+```
+
+One entry without the rest of the log:
+
+```
+npx -y @headlessoracle/chirindo@0.8.0 witness receipt agent.log 1 --out r1.json
+npx -y @headlessoracle/chirindo@0.8.0 witness verify r1.json
+```
+
+## Check a log
+
+```
+npx -y @headlessoracle/chirindo@0.8.0 witness check agent.log --id <log ID>
+```
+
+| First word | Exit | Meaning |
+|---|---|---|
+| `UNCHANGED` | 0 | every entry is what the witness saw |
+| `UNCHANGED through entry 3 of 5` | 5 | nobody outside vouches for the other two |
+| `CHANGED` | 10 | something was changed, removed, added or moved, in the range it names |
+| `SHORTER` | 11 | entries are missing at the end, or this copy is older than the last receipt |
+| `ERASED` | 12 | the log's owner took out what the entries it names said; the others are unchanged as far as compared |
+| `NOT CHECKED` | 3, 4 or 6 | no verdict on the log; the text says why |
+
+Report `ERASED` as such, with the entries it names and when that came on record. It is not a pass: it is the word of whoever holds the log's key. Every other exit code: `npx -y @headlessoracle/chirindo@0.8.0 witness --help`
+
+## Notice when the receipts stop
+
+For whoever relies on the log, on a timer of their own, with the ID alone:
+
+```
+npx -y @headlessoracle/chirindo@0.8.0 witness check --id <log ID> --max-age 24h
+```
+
+`QUIET`, exit 9: the newest receipt is older than that. Either nothing was logged, or the program that gets the receipts stopped. Exit 0: receipts still come. Neither says anything about the entries.
+
+## Take out what an entry said
+
+When a customer's name or a password has to leave the log. Do it only when the user asks for it and names the entries: there is no way back. Stop the program that writes the log and `--follow` first. The first command shows what would go, the second does it:
+
+```
+npx -y @headlessoracle/chirindo@0.8.0 witness erase agent.log 2
+npx -y @headlessoracle/chirindo@0.8.0 witness erase agent.log 2 --yes
+```
+
+Every other entry can still be checked, and every check from then on begins with `ERASED`. It doesn't reach copies, backups and receipts that somebody has already. If it stops halfway, run the same command again.
+
+## Say these limits when you report a result
+
+- It doesn't show that an entry is true, or what was never written to the log.
+- A change made before the entry had its receipt doesn't show. Receipts come within seconds, or within about three minutes when the log is busy.
+- Until a receipt is tied to Bitcoin, some hours later, it rests on the witness's word.
+- Free use has daily limits on new receipts: 600 for each log, 1,200 for each network address, 5,000 for all free users together. One receipt covers everything written until then.
+- Keep the log, `agent.log.witness` and `.witness/` on a disk that lasts. Back up `.witness/` and keep it out of git.

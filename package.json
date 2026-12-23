@@ -80,6 +80,7 @@
     "examples/keep-running",
     "examples/witness-details",
     "examples/witness-postgres",
+    "skills",
     "README.md",
     "LICENSE",
     "NOTICE"

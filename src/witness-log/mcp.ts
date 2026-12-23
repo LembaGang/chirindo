@@ -26,7 +26,7 @@ const CACHE = { ttlMs: 3_600_000, cacheScope: "public" };
 const NO_LOG =
   "No log is set, so nothing was recorded or checked. Whoever set up this MCP server has to name the log file at the end of its command: npx -y @headlessoracle/chirindo witness mcp /full/path/to/agent.log (the file is made if it isn't there; its folder must exist).";
 
-const TOOLS = [
+export const TOOLS = [
   {
     name: "record_action",
     title: "Record an action",
