@@ -131,7 +131,7 @@ print(json.dumps(out))
 `;
   function verify(cases: { doc: unknown; entry?: Buffer }[], block = false): [number, string][] {
     const input = JSON.stringify(cases.map((c) => [typeof c.doc === "string" ? c.doc : JSON.stringify(c.doc), c.entry === undefined ? null : c.entry.toString("base64")]));
-    const r = spawnSync(python!, ["-c", DRIVER.replace("BLOCK", block ? "True" : "False"), WITNESS, signer.id, keyHex(signer.key)], { input, encoding: "utf8", maxBuffer: 1 << 26 });
+    const r = spawnSync(python!, ["-B", "-c", DRIVER.replace("BLOCK", block ? "True" : "False"), WITNESS, signer.id, keyHex(signer.key)], { input, encoding: "utf8", maxBuffer: 1 << 26 });
     if (r.status !== 0) throw new Error(r.stderr);
     return JSON.parse(r.stdout) as [number, string][];
   }
