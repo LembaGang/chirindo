@@ -11,14 +11,13 @@
 import { findDuplicateMember } from "../vendor/recorder/index.js";
 import { createHash, verify as cryptoVerify } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
-import { collectReceiptsFromWitness, witnessPubFromRaw, type WitnessReceipt } from "../witness.js";
-import { checkFiles, spans, type CheckRequest, type CheckResult } from "./check.js";
-import { EntrySplitter } from "./files.js";
+import { witnessPubFromRaw } from "../witness.js";
+import { checkFiles, spans, type CheckRequest, type FilesResult } from "./check.js";
+import { EntrySplitter, piecesOf } from "./files.js";
 import { readOts } from "./ots.js";
-import { countOf, receiptFault } from "./receipt.js";
-import { evidenceBeside, readEvidence } from "./prooffile.js";
-import { EXIT, WitnessLogError, worst } from "./state.js";
+import { countOf } from "./receipt.js";
+import { conclude, quoted, type Finding } from "./say.js";
+import { EXIT, WitnessLogError } from "./state.js";
 import { leafHash, rootFromPath } from "./tree.js";
 
 // As served at https://api.trustnotch.com/v1/keys and as shipped in their package.
@@ -56,7 +55,7 @@ export function readTrustNotch(v: unknown): TrustNotchProof | undefined {
   }
   const { entry: e, receipt: r, version } = v;
   if (!isObj(e) || !isObj(r) || !isObj(version) || typeof e["content_hash"] !== "string") return undefined;
-  if (version["proof_format"] !== 1 || version["leaf_format"] !== 1) throw new WitnessLogError(EXIT.unreadable, "A TrustNotch proof is in a format this version doesn't know (it knows format 1).");
+  if (version["proof_format"] !== 1 || version["leaf_format"] !== 1) throw new WitnessLogError(EXIT.unreadable, "NOT CHECKED: a TrustNotch proof is in a format this version doesn't know (it knows format 1).");
   const i = v["inclusion"];
   const a = v["anchor"];
   return {
@@ -132,12 +131,12 @@ export function readProofs(path: string): TrustNotchProof[] {
     try {
       docs = text.split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as unknown);
     } catch {
-      throw new WitnessLogError(EXIT.unreadable, `${path} holds no JSON proofs.`);
+      throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} holds no JSON proofs.`);
     }
   }
   return docs.map((d, i) => {
     const p = readTrustNotch(d);
-    if (p === undefined) throw new WitnessLogError(EXIT.unreadable, `Number ${i + 1} in ${path} is not a TrustNotch proof.`);
+    if (p === undefined) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: number ${i + 1} in ${quoted(path)} is not a TrustNotch proof.`);
     return p;
   });
 }
@@ -246,6 +245,7 @@ export interface KeepersRequest extends CheckRequest {
 
 export interface KeepersResult {
   exit: number;
+  verdict: string;
   text: string;
   both: number[];
   witnessOnly: number[];
@@ -265,7 +265,7 @@ export interface KeepersResult {
   notGiven: number;
   // Good TrustNotch receipts for content that no entry here has.
   strays: string[];
-  witness: CheckResult;
+  witness: FilesResult;
 }
 
 export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
@@ -300,23 +300,22 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   };
   if (q.proofs !== undefined) for (const p of readProofs(q.proofs)) take(p);
 
-  const entries: Buffer[] = [];
-  q.paths.forEach((path, i) => {
+  const read: ReturnType<typeof readEntry>[] = [];
+  for (const [i, path] of q.paths.entries()) {
     const s = new EntrySplitter();
-    for (const e of s.push(path.endsWith(".gz") ? gunzipSync(readFileSync(path)) : readFileSync(path))) entries.push(Buffer.from(e));
-    if (i < q.paths.length - 1 || w.coveredThrough === entries.length + 1) for (const e of s.end()) entries.push(e);
-  });
-  const read = entries.map(readEntry);
+    for await (const c of piecesOf(path)) for (const e of s.push(c)) read.push(readEntry(e));
+    if (i < q.paths.length - 1 || w.coveredThrough === read.length + 1) for (const e of s.end()) read.push(readEntry(e));
+  }
   for (const r of read) for (const p of r.held) take(p);
 
   // Entries whose older files weren't given are left out of the comparison.
   const from = w.first - 1;
-  const covered = w.verdict === "UNCHANGED" || w.verdict === "ERASED" ? w.coveredThrough : 0;
+  const covered = w.exit === EXIT.changed ? 0 : w.coveredThrough;
   const erased = (w.erased ?? []).map((e) => e.entry);
   const groups = { both: [] as number[], witnessOnly: [] as number[], trustNotchOnly: [] as number[], neither: [] as number[], unmatched: [] as number[], payloadOnly: [] as { entry: number; unseen: string[] }[], misdated: [] as number[] };
   const used = new Set<string>();
   const early: string[] = [];
-  const before = good.size === 0 ? null : await seenBefore(q, w);
+  const before = seenBefore(w);
   read.forEach(({ sent, held }, i) => {
     const n = from + i + 1;
     if (erased.includes(n)) return; // nobody can vouch any more for what it said
@@ -327,7 +326,7 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
       const ids = (byHash.get(s.hash) ?? []).filter((x) => !used.has(x)).sort((a, b) => Number(own.includes(b)) - Number(own.includes(a)));
       for (const id of ids) {
         if (match?.why === null) break;
-        const why = tooEarly(good.get(id)!, s, before?.(n));
+        const why = tooEarly(good.get(id)!, s, before(n));
         if (match === undefined || why === null) match = { id, s, why };
       }
     }
@@ -346,18 +345,19 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   });
   const strays = [...good.keys()].filter((id) => !used.has(id));
 
-  const total = from + entries.length;
-  const open = w.notCovered > 0 && entries.length > 0 && w.entries === total && w.coveredThrough === w.entries; // text after the last newline
+  const total = from + read.length;
+  const open = w.notCovered > 0 && read.length > 0 && w.entries === total && w.coveredThrough === w.entries; // text after the last newline
   const known = w.witness.isHeadlessOracle;
-  const wName = known ? "Headless Oracle's witness" : `the witness ${w.witness.name}`;
+  const wName = known ? "Headless Oracle's witness" : `the witness ${quoted(w.witness.name)}`;
   const all = total > 0 && groups.both.length === total && !open;
   const part = groups.payloadOnly;
   const partSpans = spans(part.map((p) => p.entry));
+  let first: string;
+  if (all) first = `TWO KEEPERS: ${wName} and TrustNotch both vouch for ${total === 1 ? "the one entry" : `all ${total} entries`}.${known ? " They are separate companies." : " Whether the two are separate is for you to judge."}`;
+  else if (groups.both.length > 0) first = `TWO KEEPERS FOR SOME: ${wName} and TrustNotch both vouch for ${spans(groups.both)}${groups.both.length < total ? `, not for all ${total}` : ""}.`;
+  else if (part.length > 0) first = `PAYLOAD ONLY: ${wName} vouches for ${partSpans} whole, TrustNotch only for part of ${part.length === 1 ? "it" : "each"}.`;
+  else first = "NOT TWO KEEPERS: no entry is vouched for by both.";
   const lines: string[] = [];
-  if (all) lines.push(`TWO KEEPERS: ${wName} and TrustNotch both vouch for ${total === 1 ? "the one entry" : `all ${total} entries`}.${known ? " They are separate companies." : " Whether the two are separate is for you to judge."}`);
-  else if (groups.both.length > 0) lines.push(`TWO KEEPERS FOR SOME: ${wName} and TrustNotch both vouch for ${spans(groups.both)}${groups.both.length < total ? `, not for all ${total}` : ""}.`);
-  else if (part.length > 0) lines.push(`PAYLOAD ONLY: ${wName} vouches for ${partSpans} whole, TrustNotch only for part of ${part.length === 1 ? "it" : "each"}.`);
-  else lines.push("NOT TWO KEEPERS: no entry is vouched for by both.");
   if (from > 0) lines.push(`NOT CHECKED: ${from === 1 ? "entry 1 is" : `entries 1 to ${from} are`} in older files that were not given. Give those files first.`);
   if (part.length > 0) {
     lines.push(`Payload only: ${partSpans}. TrustNotch never saw ${part.slice(0, 5).map((p) => `${names(p.unseen)} (entry ${p.entry})`).join("; ")}${part.length > 5 ? "; ..." : ""}. To have two keepers for all of an entry, send TrustNotch the whole line.`);
@@ -376,14 +376,14 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   if (good.size > 0) {
     const dates = [...good.values()].map((p) => p.createdAt).sort();
     lines.push(`TrustNotch account: ${account}. Its receipts verify under TrustNotch's published key. ${dates.length === 1 ? `Its date: ${dates[0]}.` : `Their dates: ${dates[0]} to ${dates.at(-1)}.`}`);
-    if (before === null) lines.push("TrustNotch's dates were NOT COMPARED with the log's receipts, which could not be read again.");
   }
   const blocks = [...good.values()].map(trustNotchBlock).filter((b) => b !== null);
   if (blocks.length > 0) lines.push(`${blocks.length} of ${good.size} TrustNotch proofs claim a Bitcoin block (first: ${blocks[0]!.height}, merkle root ${blocks[0]!.merkleRoot}). Compare it with any block explorer.`);
   lines.push("", `${wName}: ${w.text}`, "", "What each one shows: TrustNotch's receipt is for one entry by itself. The witness's is for the whole log so far, so it also shows each entry's place, and an entry taken out after its receipt.");
-  const fine = all && strays.length === 0 && bad.length === 0 && before !== null;
-  const exit = worst(w.exit, fine ? EXIT.ok : EXIT.waiting);
-  return { exit, text: lines.join("\n"), ...groups, erased, notGiven: from, strays, witness: w };
+  const fine = all && strays.length === 0 && bad.length === 0;
+  const found: Finding[] = [{ exit: fine ? EXIT.ok : EXIT.waiting, verdict: first.slice(0, first.indexOf(":")), first, more: lines }];
+  if (w.exit !== EXIT.ok) found.push({ exit: w.exit, verdict: w.verdict, first: w.text.split("\n")[0]! });
+  return { ...conclude(found), ...groups, erased, notGiven: from, strays, witness: w };
 }
 
 // A program may ask TrustNotch first and write its entry afterwards, or export its log
@@ -398,21 +398,15 @@ interface Seen {
 // Why a TrustNotch receipt is older than the entry it is offered for, or null.
 function tooEarly(p: TrustNotchProof, s: Sent, before: Seen | undefined): string | null {
   const at = Date.parse(p.createdAt);
-  if (s.time !== undefined && Date.parse(s.time) - at > CLOCK_MS) return `TrustNotch signed on ${p.createdAt}, and what it signed for says it was made on ${s.time}`;
+  if (s.time !== undefined && Date.parse(s.time) - at > CLOCK_MS) return `TrustNotch signed on ${p.createdAt}, and what it signed for says it was made on ${quoted(s.time)}`;
   if (before !== undefined && Date.parse(before.at) - at > WRITTEN_LATE_MS) return `TrustNotch signed on ${p.createdAt}, and on ${before.at} the log had ${before.count === 1 ? "1 entry" : `${before.count} entries`} and not this one, so that receipt is for an earlier entry that said the same`;
   return null;
 }
 
 // For each entry, the last receipt from before it was in the log. Entries are asked for
-// in order. Null when the receipts can't be had.
-async function seenBefore(q: KeepersRequest, w: Awaited<ReturnType<typeof checkFiles>>): Promise<((n: number) => Seen | undefined) | null> {
-  let rows: readonly unknown[] = (q.receipts !== undefined ? readEvidence(q.receipts, true) : evidenceBeside(q.paths.at(-1)!))?.receipts ?? [];
-  if (rows.length === 0 && q.offline !== true) {
-    const got = await collectReceiptsFromWitness(w.witness.url, w.id.kid, w.id.sessionId, { onWait: q.onWait ?? (() => {}) });
-    if (!got.ok) return null;
-    rows = got.receipts;
-  }
-  const seen = (rows.filter((r) => receiptFault(r, w.id, w.witness) === null) as WitnessReceipt[]).map((r) => ({ count: countOf(r), at: r["received_at"]! })).sort((a, b) => a.count - b.count);
+// in order.
+function seenBefore(w: FilesResult): (n: number) => Seen | undefined {
+  const seen = (w.used ?? []).map((r) => ({ count: countOf(r), at: r["received_at"]! })).sort((a, b) => a.count - b.count);
   let i = 0;
   return (n) => {
     while (i < seen.length && seen[i]!.count < n) i++;
@@ -421,6 +415,5 @@ async function seenBefore(q: KeepersRequest, w: Awaited<ReturnType<typeof checkF
 }
 
 function names(n: readonly string[]): string {
-  const shown = n.slice(0, 6).map((x) => JSON.stringify(x.length > 60 ? `${x.slice(0, 57)}...` : x));
-  return shown.join(", ") + (n.length > 6 ? ` and ${n.length - 6} more` : "");
+  return n.slice(0, 6).map(quoted).join(", ") + (n.length > 6 ? ` and ${n.length - 6} more` : "");
 }

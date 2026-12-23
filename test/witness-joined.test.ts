@@ -74,10 +74,12 @@ describe("a log that ends and goes on in another", () => {
     // The old log says where it goes on; the new one, with the old beside it, is one record.
     expect((await run(["check", log], { id: a })).out).toContain(b);
     const both = await run(["check", next()], { id: b, before: log });
-    expect(both.code).toBe(0);
-    expect(both.first).toBe("UNCHANGED: entries 1 to 3 are what the witness saw.");
+    // CHANGED: this was exit 0, "Confirmed". Whoever copies the old log's folder can write the same line.
+    expect(both.code).toBe(5);
+    expect(both.first).toMatch(/^UNCHANGED, but where it comes from is NOT CONFIRMED\. .*signed with that log's own key, and whoever had a copy of the old log's key could have done this\./);
+    expect(both.out).toContain("\nApart from that: UNCHANGED: entries 1 to 3 are what the witness saw.\n");
+    expect(both.out).toContain('\nApart from that: UNCHANGED, in the log before this one, "agent.log": entries 1 to 4 are what the witness saw.\n');
     expect(both.out).toContain(a);
-    expect(both.out).not.toContain("NOT CONFIRMED");
     // An edit in the older log shows through the new one.
     const old = readFileSync(log, "utf8");
     writeFileSync(log, old.replace("2.00", "9.00"));
@@ -117,7 +119,7 @@ describe("a log that ends and goes on in another", () => {
     expect(r).toMatchObject({ code: 0, first: `${log} ended at its entry 3, the last that its receipts vouch for. 1 later entry has no receipt of this log: if it matters, add it to the new one.` });
     const both = await run(["check", next()], { before: log });
     expect(both.out).toContain(a);
-    expect(both.out).toMatch(/not confirmed|nothing .*confirms|NOT CONFIRMED/i);
+    expect(both).toMatchObject({ code: 5, first: expect.stringContaining("NOT CONFIRMED. Entry 1 says") });
   });
   it("with a copy ahead of it, goes on where both still agreed", async () => {
     add(2, 1);
@@ -238,7 +240,7 @@ describe("what `check` says", () => {
     const theirs = join(dir, "theirs.log");
     copyFileSync(log, theirs);
     copyFileSync(proofFileFor(log), proofFileFor(theirs));
-    expect((await run(["check", theirs])).first).toBe(`CHANGED: Entries 1 to 11 fit the receipt of ${r11!["received_at"]}. Something in entries 12 to 13 was changed, removed, added or moved after ${r13!["received_at"]}. Or the owner signed a wrong reading key. Both are for the owner to answer.`);
+    expect((await run(["check", theirs])).first).toBe(`CHANGED: Entries 1 to 11 fit the receipt of ${r11!["received_at"]}. Something in entries 12 to 13 was changed, removed, added or moved after ${r13!["received_at"]}. Or the proof file doesn't belong to these entries. Either way the owner has to explain it.`);
     const j = JSON.parse((await run(["check", log], { json: true })).out) as { verdict: string; exit: number; changed: { from: number; through: number } };
     expect(j).toMatchObject({ verdict: "CHANGED", exit: 10, changed: { from: 12, through: 13 } });
     // An edit in the first range has nothing before it that fits.
@@ -269,7 +271,7 @@ describe("what `check` says", () => {
     copyFileSync(proofFileFor(log), proofFileFor(copy));
     edit(proofFileFor(copy), (o) => o["through"] !== "3" && o["count"] !== "3");
     const r = await run(["check", copy], { id: i });
-    expect(r).toMatchObject({ code: 6, first: expect.stringMatching(/^UNCHANGED only through entry 2 of 3\. 1 entry here NOT COMPARED: the witness has signed for entries 1 to 3/) });
+    expect(r).toMatchObject({ code: 6, first: expect.stringMatching(/^NOT CHECKED: 1 entry here NOT COMPARED: the witness has signed for entries 1 to 3, and the reading keys given end at entry 2\..* Entries 1 to 2 are unchanged\./) });
     expect(r.out).not.toContain("The record goes on");
     expect((await run(["check", copy], { id: i, json: true })).out).toContain('"exit":6');
   });
@@ -279,7 +281,7 @@ describe("what `check` says", () => {
       await run([log]);
     }
     edit(proofFileFor(log), (o) => o["count"] !== "2");
-    expect(await run(["check", log], { offline: true })).toMatchObject({ code: 4, first: expect.stringMatching(/^A RECEIPT IS MISSING: the one for entries 1 to 2/) });
+    expect(await run(["check", log], { offline: true })).toMatchObject({ code: 4, first: expect.stringMatching(/^NOT CHECKED: A RECEIPT IS MISSING: the one for entries 1 to 2/) });
     // The witness still has it, so with the witness nothing is missing.
     expect((await run(["check", log])).code).toBe(0);
   });
@@ -461,7 +463,7 @@ describe("Headless Oracle's witness, for which this version holds no key", () =>
       expect(text).toMatch(/^This version holds no key for Headless Oracle's witness yet/);
     }
     // A receipt of another witness says so, whatever this version holds.
-    expect(await run(["verify", receipt], {}, null)).toMatchObject({ code: 2, first: expect.stringMatching(/^NOT CHECKED: this receipt names the witness witness\.test/) });
+    expect(await run(["verify", receipt], {}, null)).toMatchObject({ code: 2, first: expect.stringMatching(/^NOT CHECKED: this receipt names the witness "witness\.test"/) });
     expect(readFileSync(other, "utf8")).toBe(lines(1));
     expect(existsSync(proofFileFor(other))).toBe(false);
   });

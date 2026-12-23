@@ -48,10 +48,10 @@ it("without the log: exit 0 while receipts come, 9 when none came for longer, an
   later(8);
   expect(await ask()).toMatchObject({ code: 9, first: `QUIET: no new entry was put on record for 31 hours: the newest receipt is from ${seen}. Either nothing was logged, or the program that gets the receipts stopped.` });
   const json = JSON.parse((await ask("24h", { json: true })).out) as object;
-  expect(json).toMatchObject({ exit: 9, quiet: true, verdict: "NOT CHECKED", coveredThrough: 3, lastSeen: seen });
+  expect(json).toMatchObject({ exit: 9, quiet: true, verdict: "QUIET", coveredThrough: 3, lastSeen: seen });
   for (const f of ["receipts", "firstSeen", "missing"]) expect(json).not.toHaveProperty(f); // one receipt can't tell
   expect((await ask("2d")).code).toBe(0);
-  expect(JSON.parse((await ask("2d", { json: true })).out)).toMatchObject({ exit: 0, quiet: false });
+  expect(JSON.parse((await ask("2d", { json: true })).out)).toMatchObject({ exit: 0, quiet: false, verdict: "NOT QUIET" });
   expect((await ask("1800m")).code).toBe(9);
 });
 
@@ -86,7 +86,7 @@ it("without the log it asks for one receipt, however many there are; an older wi
     expect(asked).toEqual(["checkpoints1", "checkpoints", "checkpoints", "checkpoints", "keys"]);
     // Under another key the one receipt can't be used, and that is no silence.
     const other = await importWitnessKey(await generateWitnessJwk());
-    expect(await run(["check"], { id, "max-age": "24h", ...on, "witness-key": other.publicKeyHex })).toMatchObject({ code: 4, out: expect.stringMatching(/^NOT CHECKED: the newest receipt can't be used\.\nNOT USED: a receipt from the witness for entries 1 to 7: /) });
+    expect(await run(["check"], { id, "max-age": "24h", ...on, "witness-key": other.publicKeyHex })).toMatchObject({ code: 4, out: expect.stringMatching(/^NOT CHECKED: the newest receipt can't be used: one from the witness for entries 1 to 7: /) });
   } finally {
     await served.close();
   }
@@ -100,14 +100,14 @@ it("with the log: QUIET comes first when nothing worse is wrong, and is said whe
   later(30);
   const quiet = await run(["check", log], { id, "max-age": "24h" });
   expect(quiet.code).toBe(9);
-  expect(quiet.out).toMatch(/^QUIET: no new entry was put on record for 30 hours: .*\nUNCHANGED: entries 1 to 3 are what the witness saw\.\n/);
+  expect(quiet.out).toMatch(/^QUIET: no new entry was put on record for 30 hours: .*\nApart from that: UNCHANGED: entries 1 to 3 are what the witness saw\.\n/);
   appendFileSync(log, "d\n"); // entries that got no receipt: the program that gets them stopped
-  expect(await run(["check", log], { id, "max-age": "24h" })).toMatchObject({ code: 9, out: expect.stringMatching(/^QUIET: .*\nUNCHANGED through entry 3 of 4\. 1 entry NOT COVERED/) });
+  expect(await run(["check", log], { id, "max-age": "24h" })).toMatchObject({ code: 9, out: expect.stringMatching(/^QUIET: .*\nApart from that: UNCHANGED through entry 3 of 4\. 1 entry NOT COVERED/) });
   expect((await run(["check", log], { id })).code).toBe(5);
   writeFileSync(log, "a\nx\nc\n");
   const changed = await run(["check", log], { id, "max-age": "24h" });
   expect(changed).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED/) });
-  expect(changed.out).toMatch(/\nQUIET: no new entry/);
+  expect(changed.out).toMatch(/\nApart from that: QUIET: no new entry/);
   expect(readFileSync(log, "utf8")).toBe("a\nx\nc\n");
 });
 

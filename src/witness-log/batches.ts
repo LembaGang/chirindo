@@ -10,12 +10,12 @@ import { getJson } from "./fetch.js";
 import type { KnownWitness } from "./known.js";
 import { proofFileOf } from "./prooffile.js";
 import { checkStatement } from "./receipt.js";
-import { objectHash, type Strings } from "./signed.js";
+import { quoted } from "./say.js";
+import { isTime, objectHash, type Strings } from "./signed.js";
 import { EXIT } from "./state.js";
 
 export const BATCHES_FILE = "batches.json";
 const MAX_PAGE_BYTES = 1 << 20;
-const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
 
 export type Signed = Strings;
 export const statementHash = objectHash;
@@ -36,6 +36,32 @@ export class TwoHistories extends Error {
 // The same number must mean the same statement.
 function same(one: Signed, other: Signed): void {
   if (statementHash(one) !== statementHash(other)) throw new TwoHistories(one, other, `the witness signed two different statements as batch ${one["batch"]}`);
+}
+
+// Two among these, which somebody kept, that can't both be in one record; or null. Those that
+// the witness didn't sign show nothing.
+export function twoAmong(statements: readonly Signed[], w: KnownWitness): TwoHistories | null {
+  const byNumber = new Map<string, Signed>();
+  try {
+    for (const s of statements) {
+      try {
+        checkStatement(s, w);
+      } catch {
+        continue;
+      }
+      const n = Number(s["batch"]);
+      const [have, before, after] = [n, n - 1, n + 1].map((k) => byNumber.get(String(k)));
+      if (have !== undefined) same(have, s);
+      for (const [a, b] of [[before, s], [s, after]] as const) {
+        if (a !== undefined && b !== undefined && b["previous_batch_sha256"] !== statementHash(a)) throw new TwoHistories(a, b, `batch ${b["batch"]} doesn't name the batch ${a["batch"]} that the witness signed`);
+      }
+      byNumber.set(s["batch"]!, s);
+    }
+  } catch (e) {
+    if (e instanceof TwoHistories) return e;
+    throw e;
+  }
+  return null;
 }
 
 // Statements in order, each checked against the one before. Throws a plain sentence on
@@ -69,7 +95,7 @@ export class BatchChain {
       if (this.last === undefined) throw new Error("batch 1 names a batch before it");
       throw new TwoHistories(this.last, signed, `batch ${want} doesn't name the batch ${this.at} that the witness signed`);
     }
-    if (!ISO.test(s.createdAt)) throw new Error(`the time of batch ${want} is malformed`);
+    if (!isTime(s.createdAt)) throw new Error(`the time of batch ${want} is malformed`);
     if (this.last !== undefined && Date.parse(s.createdAt) < Date.parse(this.last["created_at"]!)) throw new Error(`batch ${want} is dated ${s.createdAt}, before batch ${this.at} (${this.last["created_at"]})`);
     this.last = signed;
     this.count++;
@@ -186,7 +212,7 @@ export async function checkBatches(w: KnownWitness, o: { known?: readonly Signed
     verdict: "ONE CHAIN",
     head,
     text: [
-      `ONE CHAIN: ${chain.count === 1 ? "batch 1" : `batches 1 to ${chain.at}`}, ${first} to ${head.created_at}, ${chain.receipts} receipt(s). No number is missing, each is signed by ${w.name}, names the one before and is not dated before it.`,
+      `ONE CHAIN: ${chain.count === 1 ? "batch 1" : `batches 1 to ${chain.at}`}, ${first} to ${head.created_at}, ${chain.receipts} receipt(s). No number is missing, each is signed by ${w.isHeadlessOracle ? w.name : quoted(w.name)}, names the one before and is not dated before it.`,
       `Newest: batch ${head.batch}, ${head.sha256}. Somebody who was shown another history reads another hash for that number: compare it with theirs.`,
       `${inBitcoin} of ${chain.count} are listed with a Bitcoin block. That is the witness's word here; checking a receipt with --bitcoin compares its block.`,
     ].join("\n"),

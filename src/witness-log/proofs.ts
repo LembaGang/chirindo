@@ -28,10 +28,11 @@ export interface SavedProof {
 // what is the matter with the first one that doesn't hold.
 export function usableProofs(proofs: readonly unknown[], receipts: readonly WitnessReceipt[], w: KnownWitness): { good: SavedProof[]; wrong?: string } {
   const good: SavedProof[] = [];
+  const bySignature = new Map([...receipts].reverse().map((r) => [r["signature"], r]));
   let wrong: string | undefined;
   for (const p of proofs) {
     const own = (p as { receipt?: Record<string, unknown> } | null)?.receipt;
-    const receipt = receipts.find((r) => r["signature"] === own?.["signature"]);
+    const receipt = bySignature.get(own?.["signature"] as string);
     try {
       if (receipt === undefined) throw new Error("it is for a receipt that isn't here");
       const check = checkAnchor(p, receipt, w);

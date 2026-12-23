@@ -84,6 +84,10 @@ export interface PartResult {
   noKey?: number;
 }
 
+// How many entries are put into trees for lines that turn out wrong, beside the log's own
+// length twice over. Such a line costs its writer nothing.
+const EXTRA = 50_000;
+
 // Compares entries that start somewhere inside a log, given as their SHA-256, with the
 // log's verified receipts. Entry 1 is always tried too. Files often begin with the same
 // line, so more than one start can fit a receipt. The answer is the first that fits
@@ -99,19 +103,22 @@ export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints:
   const sorted = [...receipts].sort((a, b) => Number(a["count"]) - Number(b["count"]));
   const top = Number(sorted.at(-1)!["count"]);
   const one = salted(1);
-  const starts = [...(one === null ? [] : [{ first: 1, before: [], firstLeaf: one }]), ...hints].sort((a, b) => a.first - b.first);
+  const told = new Map(hints.map((h) => [[h.first, h.firstLeaf.toString("hex"), ...h.before.map((b) => b.toString("hex"))].join(), h]));
+  const starts = [...(one === null ? [] : [{ first: 1, before: [], firstLeaf: one }]), ...told.values()].sort((a, b) => a.first - b.first);
+  const work = { left: 2 * hashes.length + EXTRA };
   const unchanged = (r: PartResult): number => r.through - r.first + 1;
   let best: PartResult | null = null;
   for (const start of starts) {
+    if (work.left <= 0) break;
     if (salted(start.first)?.equals(start.firstLeaf) !== true) continue;
-    const r = compareFrom(hashes, salts, start, sorted, leaves(start.first));
+    const r = compareFrom(hashes, salts, start, sorted, leaves(start.first), start.first === 1 ? { left: Infinity } : work);
     if (r?.through === top) return r;
     if (r !== null && (best === null || unchanged(r) > unchanged(best))) best = r;
   }
   return best;
 }
 
-function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, before }: FileStart, sorted: readonly WitnessReceipt[], leaves: Leaves): PartResult | null {
+function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, before }: FileStart, sorted: readonly WitnessReceipt[], leaves: Leaves, work: { left: number }): PartResult | null {
   const tree = new PartialTree(first - 1, before);
   const entries = first - 1 + hashes.length;
   const out: PartResult = { first, through: first - 1, entries };
@@ -138,6 +145,7 @@ function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, befo
         out.noKey = tree.size + 1;
         break;
       }
+      if (work.left-- <= 0) return null;
       tree.add(known?.leaf ?? sealedLeaf(salt!, hashes[i]!));
       i++;
       if (!(ok = fits())) break;

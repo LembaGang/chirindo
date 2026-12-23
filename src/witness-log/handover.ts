@@ -5,6 +5,7 @@
 import type { KeyObject } from "node:crypto";
 import type { WitnessReceipt } from "../witness.js";
 import { KEY_ID, type PinnedKey, type PinnedWitness } from "./pins.js";
+import { quoted } from "./say.js";
 import { HEX32, TAGGED, allStrings, decimal, isTime, keyHash, keyHex, objectHash, signatureHolds, signatureOver, type Strings } from "./signed.js";
 
 export const HANDOVER_TYPE = "witness.key-handover/1";
@@ -100,7 +101,7 @@ function outOfOrder(s: Strings, before: Era["end"]): boolean {
 
 // The keys of a witness, from those that are pinned and from every statement at hand.
 export function followHandovers(pins: PinnedWitness, statements: readonly unknown[]): KeyHistory {
-  if (pins.keys.length === 0) throw new Error(`this version has no key for the witness ${pins.name}`);
+  if (pins.keys.length === 0) throw new Error(`this version has no key for the witness ${quoted(pins.name)}`);
   const h: KeyHistory = { witness: pins.name, eras: pins.keys.map((k) => ({ id: k.id, hex: k.hex, from: "" })), next: pins.next, applied: [], unused: [] };
   const byHash = new Map<string, Strings>();
   for (const v of statements) {
@@ -168,7 +169,7 @@ export function batchKeyFault(h: KeyHistory, s: Strings): string | null {
   // From a replaced key on whose last batch nobody stated, any of the keys may be right.
   const open = at < h.eras.length - 1 && h.eras[at]!.end === undefined;
   const era = open ? h.eras.slice(at).find((e) => e.id === s["public_key_id"]) : h.eras[at]!;
-  if (era === undefined || era.id !== s["public_key_id"]) return `batch ${n} was signed under ${s["public_key_id"]}, not under the witness's key for it`;
+  if (era === undefined || era.id !== s["public_key_id"]) return `batch ${n} was signed under ${quoted(s["public_key_id"])}, not under the witness's key for it`;
   if (!signatureHolds(s, era.hex)) return `the signature on batch ${n} does not verify`;
   if (era.end?.lastBatch === n && era.end.lastBatchSha256 !== objectHash(s)) return `batch ${n} is not the one that the witness named as the last under ${era.id}`;
   return null;
@@ -213,7 +214,7 @@ export function judgeReceipts(h: KeyHistory, receipts: readonly WitnessReceipt[]
   const accept: WitnessReceipt[] = [];
   for (const r of new Map(receipts.map((x) => [objectHash(x), x])).values()) {
     const era = h.eras.find((e) => e.id === r["public_key_id"]);
-    if (era === undefined) out.unusable.push({ receipt: r, why: `it was signed under a key that isn't known here (${r["public_key_id"]})` });
+    if (era === undefined) out.unusable.push({ receipt: r, why: `it was signed under a key that isn't known here (${quoted(r["public_key_id"])})` });
     else if (r["type"] !== "witness.checkpoint/1" || r["witness"] !== h.witness || !isTime(r["received_at"])) out.unusable.push({ receipt: r, why: "it is not a receipt of this witness" });
     else if (!signatureHolds(r, era.hex)) out.unusable.push({ receipt: r, why: "its signature does not verify" });
     else if (era.from !== "" && Date.parse(r["received_at"]) < Date.parse(era.from)) out.setAside.push({ receipt: r, why: `it is dated before ${era.id} was in use` });

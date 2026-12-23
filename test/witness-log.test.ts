@@ -407,7 +407,7 @@ describe("the receipt for one entry", () => {
     const alone = await run(["verify", f]);
     expect(alone.code).toBe(0);
     expect(alone.out).toContain("VALID: this entry was number 2");
-    expect(alone.out).toContain(`The entry: ${lines(1, 2).trim()}`);
+    expect(alone.out).toContain(`The entry, in its writer's words: '${lines(1, 2).trim()}'`);
     expect((await run(["verify", f], { offline: true })).code).toBe(7);
     // An earlier receipt of this log is replaced, anything else is left alone.
     const sealed = await run(["receipt", log, "2"], { out: f, sealed: true });
@@ -659,9 +659,9 @@ describe("recording from code", () => {
     writeFileSync(join(dir, "refunds"), readFileSync(join(dir, "refunds"), "utf8").replace(/^.*"two".*\n/m, ""));
     expect((await run(["check", join(dir, "planner")], { id: ids[0]! })).code).toBe(0);
     const cut = await run(["check", join(dir, "refunds")], { id: ids[1]! });
-    expect(cut.out).toContain("The witness saw 3 entries in all; 2 are here");
+    expect(cut.out).toContain("SHORTER: the witness signed for 3 entries, the last on");
     writeFileSync(join(dir, "none"), "");
-    expect((await run(["check", join(dir, "none")], { id: ids[1]!, receipts: join(dir, "refunds.witness") })).out).toContain("the witness saw 3 entries");
+    expect((await run(["check", join(dir, "none")], { id: ids[1]!, receipts: join(dir, "refunds.witness") })).out).toContain("SHORTER: the witness signed for 3 entries");
     expect((await run(["check", join(dir, "none")], { id: ids[1]! })).out).toContain("3 receipts, the last for entries 1 to 3");
   });
   it("keeps JSON as it was given", async () => {
@@ -858,7 +858,7 @@ describe("a witness that can't be trusted or reached", () => {
     const altered = await front((_p, s, b) => ({ status: s, body: { ...b, receipts: b.receipts?.map((r: WitnessReceipt) => ({ ...r, count: "2" })) } }));
     const odd = await run(["check", log], { id }, { witness: altered });
     expect(odd.code).toBe(4);
-    expect(odd.out).toMatch(/^The witness's own list leaves out 1 receipt[\s\S]*\nNOT USED: a receipt from the witness for entries 1 to 2: its signature does not verify.\nUNCHANGED/);
+    expect(odd.out).toMatch(/^NOT CHECKED: the witness's own list leaves out 1 receipt[\s\S]*\nApart from that: NOT CHECKED: a receipt can't be used: one from the witness for entries 1 to 2: its signature does not verify.\nApart from that: UNCHANGED/);
     const broken = await front(() => ({ status: 503, body: { error: "witness_unavailable" } }));
     expect((await run(["check", log], { id }, { witness: broken })).code).toBe(3);
     const empty = await front((_p, _s, b) => ({ status: 200, body: { ...b, receipts: [] } }));

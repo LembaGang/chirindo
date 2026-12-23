@@ -69,6 +69,7 @@ beforeAll(async () => {
         const r = stored.find((x) => x["count"] === u.searchParams.get("count"))!;
         return send(200, proofFor(r));
       }
+      if (u.pathname === "/v1/witness/keys") return send(200, { keys: [], handovers: [] });
       if (req.method === "GET") return send(200, { receipts: stored.filter((r) => r["session_id"] === u.searchParams.get("session_id")) });
       const { checkpoint: c } = JSON.parse(body);
       const r = signed({ type: "witness.checkpoint/1", witness: WIT, received_at: new Date().toISOString(), kid: c.kid, session_id: c.session_id, count: String(c.count), last_entry_hash: c.last_entry_hash, checkpoint_ts: c.ts, checkpoint_sha256: tagged(sha(jcsBytes(c))), fork: "false", public_key_id: "key_2026_v1" });
@@ -237,7 +238,7 @@ describe("a log remembers the witness's batches", () => {
     expect(readEvidence(proofFileFor(log), false).statements).toEqual([mine, list[3]]);
     const c = await run(["check", log]);
     expect(c.out).toContain("UNCHANGED");
-    expect(c.out).toContain("WARNING, TWO HISTORIES");
+    expect(c.out).toMatch(/^NOT CHECKED: TWO HISTORIES: batch 4 doesn't name the batch 3/);
     expect(c.code).toBe(4);
     const b = await run(["batches", log]);
     expect(b.code).toBe(10);
@@ -258,7 +259,7 @@ describe("a log remembers the witness's batches", () => {
     rmSync(join(stateDirFor(log), BATCHES_FILE));
     expect((await run(["check", log])).out).not.toContain("WARNING");
     keeper(); // found again in the proofs that were kept
-    expect((await run(["check", log])).out).toContain("WARNING, TWO HISTORIES");
+    expect((await run(["check", log])).out).toMatch(/^NOT CHECKED: TWO HISTORIES/);
     // A program that uses the package is told too.
     rmSync(join(stateDirFor(log), BATCHES_FILE));
     const told: string[] = [];
@@ -314,13 +315,14 @@ describe("the time of the Bitcoin block", () => {
     writeFileSync(log + ".json", JSON.stringify(doc));
     const merkle = ots(sha(jcsBytes(b))).merkle;
     const at = async (ms: number) => {
-      globalThis.fetch = (async (u: string) => new Response(String(u).includes("/block-height/") ? "ab".repeat(32) : JSON.stringify({ merkle_root: merkle, timestamp: ms / 1000 }))) as typeof fetch;
+      globalThis.fetch = (async (u: string) => new Response(String(u).endsWith("/keys") ? '{"handovers":[]}' : String(u).includes("/block-height/") ? "ab".repeat(32) : JSON.stringify({ merkle_root: merkle, timestamp: ms / 1000 }))) as typeof fetch;
       return run(["verify", log + ".json"], { bitcoin: true });
     };
     expect(await at(made + 3 * HOUR)).toMatchObject({ code: 0 });
     // A miner's clock may be up to two hours off.
     expect(await at(made - 2 * HOUR)).toMatchObject({ code: 0 });
     const early = await at(made - 2 * HOUR - 1000);
+    expect(early.out).toMatch(/^NOT CHECKED: /);
     expect(early.code).toBe(4);
     expect(early.out).toContain("Bitcoin: REFUSED. Block 900001 was mined on 2026-12-20T10:04:59.000Z, before the witness says it made this batch");
     expect((await at(received - 365 * 24 * HOUR)).code).toBe(4);

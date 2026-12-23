@@ -7,13 +7,12 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { GATE_VERSION } from "../version.js";
-import { batchWarning } from "./batches.js";
 import { basename } from "node:path";
 import { checkFiles } from "./check.js";
 import { checkFacts, runWitnessCli } from "./command.js";
 import { openWitnessedLog, sentence, type WitnessedLog } from "./log.js";
 import { proofFileFor } from "./prooffile.js";
-import { EXIT, WitnessLogError, stateDirFor, worst, type WitnessOptions } from "./state.js";
+import { EXIT, WitnessLogError, type WitnessOptions } from "./state.js";
 
 const MAX_ACTION = 65_536;
 const MODERN = "2026-07-28";
@@ -211,9 +210,7 @@ async function call(name: string, args: Record<string, unknown>, log: WitnessedL
     return { text: said.trim(), data: exit === EXIT.ok ? { file, name: basename(file), log_id: log.logId } : {}, bad: exit !== EXIT.ok };
   }
   const r = await checkFiles({ paths: [path], witness });
-  const warning = batchWarning(stateDirFor(path));
-  const exit = worst(r.exit, warning?.twoHistories === true ? EXIT.unreadable : EXIT.ok);
-  return { text: warning === null ? r.text : `${r.text}\n${warning.text}`, data: { ...checkFacts(r), exit, ...(warning === null ? {} : { batches: warning.text }) }, bad: exit !== EXIT.ok };
+  return { text: r.text, data: checkFacts(r), bad: r.exit !== EXIT.ok };
 }
 
 // Causes that pass by themselves in a moment are few: a used-up allowance lasts for hours.

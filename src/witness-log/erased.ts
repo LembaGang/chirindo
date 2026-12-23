@@ -76,11 +76,12 @@ export function readNotice(line: Buffer, logId: string): Announced[] | null {
   return out;
 }
 
-// Whether a line is of a kind that a later version made: this log's key signed it for
-// exactly this place, and its type is none of those that have an effect here.
-export function fromLaterVersion(line: Buffer, entry: number, logId: string): boolean {
+// The entry that a line of a kind that a later version made is for: this log's key signed it
+// for that place, and its type is none of those that have an effect here. Null for any other.
+export function fromLaterVersion(line: Buffer, logId: string): number | null {
   const v = readLine(line, "witness.");
-  return v !== null && v["type"] !== SUCCESSOR_TYPE && v["type"] !== ERASED_TYPE && v["log_id"] === logId && v["entry"] === String(entry) && signedBy(v, logId);
+  if (v === null || v["type"] === SUCCESSOR_TYPE || v["type"] === ERASED_TYPE || v["log_id"] !== logId || !(decimal(v["entry"], EVERY) >= 1)) return null;
+  return signedBy(v, logId) ? Number(v["entry"]) : null;
 }
 
 // What lets the entries `from` to `through` be compared: signed keys, and in place of the

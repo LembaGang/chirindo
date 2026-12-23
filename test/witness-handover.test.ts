@@ -161,7 +161,7 @@ describe("receipts under an old key", () => {
     const j = judgeReceipts(followHandovers(pins(k2, k1), []), [a, b, c, a, d]);
     expect(counted(j.good)).toEqual(["1", "2", "3"]);
     expect(names(j.unusable)).toEqual(["5"]);
-    expect(j.unusable[0]!.why).toContain("isn't known here (witness_test_2)");
+    expect(j.unusable[0]!.why).toContain("isn't known here (\"witness_test_2\")");
   });
 
   it("after a planned change or a lost key they count when dated before it", () => {
@@ -239,8 +239,8 @@ describe("the batches across a change of key", () => {
 
   it("each number belongs to one key, and the last one is the one named", () => {
     for (const s of [b1, b2, b3]) expect(batchKeyFault(h, s)).toBeNull();
-    expect(batchKeyFault(h, batch(3, b2, k1, at(40)))).toBe("batch 3 was signed under witness_test_1, not under the witness's key for it");
-    expect(batchKeyFault(h, batch(2, b1, k2, at(130)))).toContain("batch 2 was signed under witness_test_2");
+    expect(batchKeyFault(h, batch(3, b2, k1, at(40)))).toBe("batch 3 was signed under \"witness_test_1\", not under the witness's key for it");
+    expect(batchKeyFault(h, batch(2, b1, k2, at(130)))).toContain('batch 2 was signed under "witness_test_2"');
     expect(batchKeyFault(h, batch(2, b1, k1, at(36)))).toBe("batch 2 is not the one that the witness named as the last under witness_test_1");
     expect(batchKeyFault(h, { ...b3, receipts: "2" })).toBe("the signature on batch 3 does not verify");
   });

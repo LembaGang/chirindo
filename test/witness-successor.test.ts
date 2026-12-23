@@ -78,14 +78,17 @@ describe("the opening line and what confirms it", () => {
     expect(() => predecessorLine("closed", { ...r3, count: "x" })).toThrow();
   });
 
-  it("closed: confirmed by the old log's last entry when it names exactly this log", () => {
-    const yes = checkLink(next.id, claim("closed"), [r2, r3], closing);
-    expect(yes).toMatchObject({ confirmed: true, later: 0 });
-    expect(yes.text).toContain("whoever holds that log's key says that it goes on here");
+  // CHANGED: a line signed with the old log's own key confirmed it, and anybody with a copy of that key can sign one.
+  it("closed: confirmed by a line of the recovery key only; what the witness or the old log contradicts is false", () => {
+    expect(checkLink(next.id, claim("closed"), [r2, r3], { ...closing!, recovery: true })).toMatchObject({ confirmed: true, disproved: false, later: 0 });
+    const own = checkLink(next.id, claim("closed"), [r2, r3], closing);
+    expect(own).toMatchObject({ confirmed: false, disproved: false });
+    expect(own.text).toContain("whoever had a copy of the old log's key could have done this");
     const no = (why: string, ...a: Parameters<typeof checkLink>): void => {
       const l = checkLink(...a);
-      expect(l.confirmed).toBe(false);
-      expect(l.text).toContain(`Not confirmed: ${why}`);
+      const wrong = /no such receipt|another successor|closed at its entry/.test(why);
+      expect(l).toMatchObject({ confirmed: false, disproved: wrong });
+      expect(l.text).toContain(`${wrong ? "That is false" : "Not confirmed"}: ${why}`);
     };
     no("the witness holds no such receipt", next.id, claim("closed"), [r2], closing);
     no("only the old log's own last entry can confirm it", next.id, claim("closed"), [r2, r3], undefined);
@@ -94,7 +97,7 @@ describe("the opening line and what confirms it", () => {
     no("the old log names another successor", new SealedLog().id, claim("closed"), [r2, r3], closing);
     no("the old log was closed at its entry 3", next.id, claim("closed", r2), [r2, r3], closing);
     no("the old log went on after it was closed", next.id, claim("closed"), [r2, r3, r9], { ...closing!, after: 6 });
-    expect(checkLink(next.id, claim("closed"), [r2, r3, r9], closing)).toMatchObject({ confirmed: true, later: 1 });
+    expect(checkLink(next.id, claim("closed"), [r2, r3, r9], { ...closing!, recovery: true })).toMatchObject({ confirmed: true, later: 1 });
   });
 
   it("a claim with another root or another receipt than the witness's isn't held", () => {
@@ -105,7 +108,7 @@ describe("the opening line and what confirms it", () => {
     const o = checkLink(next.id, claim("overtaken", r2), [r2, r3], undefined);
     expect(o).toMatchObject({ confirmed: false, later: 1 });
     expect(o.text).toContain("goes on after entry 2 with a version that isn't this log. Either a copy or a thief got ahead, or this log was changed after entry 2. The witness can't tell which.");
-    expect(checkLink(next.id, claim("overtaken"), [r2, r3], undefined).text).toContain("nobody got ahead of it there");
+    expect(checkLink(next.id, claim("overtaken"), [r2, r3], undefined)).toMatchObject({ disproved: true, text: expect.stringContaining("nobody got ahead of it there") });
     expect(checkLink(next.id, claim("key_lost"), [r2, r3], undefined).text).toContain("nothing signed shows it");
 
     const recovery = newKey();

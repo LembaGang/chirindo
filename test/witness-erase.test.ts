@@ -241,7 +241,7 @@ describe("what stands in the way", () => {
     expect(old.out).not.toContain("went on after it was closed");
     const both = await run(["check", next], { before: log });
     expect(both.code).toBe(12);
-    expect(both.out).toContain("Confirmed by the old log's last entry");
+    expect(both.out).toContain("NOT CONFIRMED"); // CHANGED: only a recovery key confirms it
     expect(both.out).toContain("after its end it announces erasures");
     expect((await run(["successor", log, next])).code).toBe(0);
     add(1, 9);
@@ -343,7 +343,7 @@ describe("what else is said of an erased entry", () => {
     const r = await run(["keepers", log]);
     expect(r.code).toBe(12);
     expect(r.out).toContain("Erased by the log's owner, so neither counts for what it said: entry 2.");
-    expect(r.out).toContain("Only the witness witness.test: entries 1, 3 to 4.");
+    expect(r.out).toContain('Only the witness "witness.test": entries 1, 3 to 4.');
   });
 });
 

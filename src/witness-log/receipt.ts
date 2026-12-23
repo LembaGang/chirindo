@@ -11,6 +11,7 @@ import { batchKeyFault, judgeReceipts, type InBatch } from "./handover.js";
 import { extendsIn } from "./history.js";
 import type { KnownWitness } from "./known.js";
 import { readOts, type BitcoinClaim } from "./ots.js";
+import { quoted } from "./say.js";
 import { MAX_COUNT, sealedLeaf } from "./seal.js";
 import { HEX32, allStrings, decimal, isObject, isTime, objectHash, type Strings } from "./signed.js";
 import { parseLogId, type LogId } from "./state.js";
@@ -51,7 +52,7 @@ export function firstSeenNote(r: WitnessReceipt): string | undefined {
 export function receiptFault(r: unknown, id: LogId, w: KnownWitness): string | null {
   if (!allStrings(r)) return "it is not a receipt";
   if (r["type"] !== WITNESS_RECEIPT_TYPE) return "it is not a witness receipt";
-  if (r["witness"] !== w.name) return `it names another witness (expected ${w.name})`;
+  if (r["witness"] !== w.name) return `it names another witness (expected ${quoted(w.name)})`;
   const key = w.keyFault(r);
   if (key !== null) return key;
   if (r["kid"] !== id.kid || r["session_id"] !== id.sessionId) return "it belongs to another log";
@@ -148,7 +149,8 @@ export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: KnownWit
   const ots = p["ots"] as Record<string, unknown> | null;
   if (typeof ots !== "object" || ots === null) throw new Error("it has no timestamp part");
   const base = { batch, createdAt };
-  if (!(Date.parse(base.createdAt) >= Date.parse(receipt["received_at"]!))) throw new Error("its batch is dated before the receipt");
+  if (!isTime(createdAt)) throw new Error("its batch has a malformed time");
+  if (!(Date.parse(createdAt) >= Date.parse(receipt["received_at"]!))) throw new Error("its batch is dated before the receipt");
   if (ots["proof_base64"] === null || ots["proof_base64"] === undefined) return { ...base, status: "failed", claims: [] };
   if (typeof ots["proof_base64"] !== "string") throw new Error("its timestamp part is malformed");
   const read = readOts(Buffer.from(ots["proof_base64"], "base64"));

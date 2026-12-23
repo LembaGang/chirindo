@@ -3,10 +3,11 @@
 // a date behind it or before its ending, compressed or not. So may another log's name
 // look: a name alone never makes a file part of a log.
 
-import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, type BigIntStats } from "node:fs";
+import { appendFileSync, closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, type BigIntStats } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { constants as zlib, gunzipSync } from "node:zlib";
+import { constants as zlib, createGunzip, gunzipSync } from "node:zlib";
 import { fromLaterVersion, readErased, readNotice, type Announced, type Erased } from "./erased.js";
+import { quoted } from "./say.js";
 import { NONE } from "./seal.js";
 import { EXIT, WitnessLogError } from "./state.js";
 import { atOnce, type Work } from "./store.js";
@@ -15,6 +16,8 @@ import { HASH, HashList, contentHash } from "./tree.js";
 
 const CHUNK = 1 << 18;
 const MAX_UNPACKED = 1 << 30;
+// The longest entry that a check takes in.
+const MAX_ENTRY = 1 << 26;
 
 // Splits bytes into entries as section 1 of the spec says.
 export class EntrySplitter {
@@ -40,6 +43,11 @@ export class EntrySplitter {
     return e;
   }
 
+  // How long the entry is that isn't finished yet.
+  get waiting(): number {
+    return this.carry.reduce((n, b) => n + b.length, 0);
+  }
+
   // Bytes after the last newline: an entry still being written.
   get unfinished(): Buffer {
     if (this.carry.length > 1) this.carry = [Buffer.concat(this.carry)];
@@ -59,6 +67,7 @@ export class EntrySplitter {
 // what these mean depends on the number that they stand at.
 export class Entries extends HashList {
   private readonly own: { at: number; line: Buffer }[] = [];
+  private read: { logId: string; lines: { at: number; erased: Erased | null; later: number | null }[] } | undefined;
 
   static of(lines: readonly Buffer[]): Entries {
     const out = new Entries();
@@ -84,18 +93,30 @@ export class Entries extends HashList {
     return out;
   }
 
+  // What each of those lines says for this log. Read once: a check asks for every place that
+  // the files may begin at.
+  private lines(logId: string): { at: number; erased: Erased | null; later: number | null }[] {
+    if (this.read?.logId !== logId || this.read.lines.length !== this.own.length) {
+      const one = ({ at, line }: { at: number; line: Buffer }) => {
+        const erased = readErased(line, logId);
+        return { at, erased, later: erased === null ? fromLaterVersion(line, logId) : null };
+      };
+      this.read = { logId, lines: this.own.map(one) };
+    }
+    return this.read.lines;
+  }
+
   // Lines among these that say that an entry was erased, wherever they stand.
   erasedLines(logId: string): Erased[] {
-    return this.own.map(({ line }) => readErased(line, logId)).filter((e) => e !== null);
+    return this.lines(logId).flatMap(({ erased }) => (erased === null ? [] : [erased]));
   }
 
   // The erased entries among these, when the first is entry `first` of the log.
   erased(first: number, logId: string): Map<number, Erased> {
     const out = new Map<number, Erased>();
-    for (const { at, line } of this.own) {
-      const e = readErased(line, logId);
+    for (const { at, erased: e, later } of this.lines(logId)) {
       if (e?.entry === first + at) out.set(e.entry, e);
-      else if (e === null && fromLaterVersion(line, first + at, logId)) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: entry ${first + at} is a line of a kind that this version doesn't know, signed with the log's key. A newer version of the package made it: update the package.`);
+      else if (later === first + at) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: entry ${first + at} is a line of a kind that this version doesn't know, signed with the log's key. A newer version of the package made it: update the package.`);
     }
     return out;
   }
@@ -133,43 +154,97 @@ export interface FileEntries {
   closing: { at: number; entry: Buffer }[];
 }
 
-// The hashes of one file's entries, a gzipped file's too. `closed` counts text after the
-// last newline as an entry.
-export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
-  const s = new EntrySplitter();
-  const hashes = new Entries();
-  const closing: FileEntries["closing"] = [];
-  let first: Buffer | undefined;
-  const take = (entries: Buffer[]): void => {
-    if (first === undefined && entries[0] !== undefined) first = Buffer.from(entries[0]);
+class Reading {
+  private readonly s = new EntrySplitter();
+  private readonly hashes = new Entries();
+  private readonly closing: FileEntries["closing"] = [];
+  private first: Buffer | undefined;
+
+  push(chunk: Buffer): void {
+    this.take(this.s.push(chunk));
+  }
+
+  get waiting(): number {
+    return this.s.waiting;
+  }
+
+  // `closed` counts text after the last newline as an entry.
+  end(closed: boolean): FileEntries {
+    if (closed) this.take(this.s.end());
+    return { hashes: this.hashes, unfinished: this.s.unfinished, first: this.first, closing: this.closing };
+  }
+
+  private take(entries: Buffer[]): void {
+    if (this.first === undefined && entries[0] !== undefined) this.first = Buffer.from(entries[0]);
     entries.forEach((e, i) => {
-      if (e.includes(SUCCESSOR_TYPE)) closing.push({ at: hashes.length + i, entry: Buffer.from(e) });
+      if (e.includes(SUCCESSOR_TYPE)) this.closing.push({ at: this.hashes.length + i, entry: Buffer.from(e) });
     });
-    hashes.take(entries);
-  };
+    this.hashes.take(entries);
+  }
+}
+
+const cantRead = (path: string, e: unknown): WitnessLogError => (e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: ${(e as NodeJS.ErrnoException).code ?? quoted((e as Error).message)}.`));
+
+// The hashes of one file's entries, a gzipped file's too.
+export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
+  const r = new Reading();
   let fd = -1;
   try {
     if (!statSync(path).isFile()) throw new Error("not a file");
     if (path.endsWith(".gz")) {
       const all = gunzipSync(readFileSync(path), { maxOutputLength: MAX_UNPACKED });
       for (let at = 0; at < all.length; at += CHUNK) {
-        take(s.push(all.subarray(at, at + CHUNK)));
+        r.push(all.subarray(at, at + CHUNK));
         yield;
       }
     } else {
       fd = openSync(path, "r");
       for (const c of chunksOf(fd)) {
-        take(s.push(c));
+        r.push(c);
         yield;
       }
     }
   } catch (e) {
-    throw new WitnessLogError(EXIT.usage, `Can't read ${path}: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}.`);
+    throw cantRead(path, e);
   } finally {
     if (fd >= 0) closeSync(fd);
   }
-  if (closed) take(s.end());
-  return { hashes, unfinished: s.unfinished, first, closing };
+  return r.end(closed);
+}
+
+// The bytes of a file that somebody handed over, a piece at a time and unpacked: a small
+// one can hold a great many.
+export async function* piecesOf(path: string): AsyncGenerator<Buffer, void> {
+  let fd = -1;
+  try {
+    if (!statSync(path).isFile()) throw new Error("not a file");
+    if (path.endsWith(".gz")) {
+      const gz = createGunzip({ chunkSize: CHUNK });
+      createReadStream(path).on("error", (e) => gz.destroy(e)).pipe(gz);
+      let size = 0;
+      for await (const c of gz as AsyncIterable<Buffer>) {
+        if ((size += c.length) > MAX_UNPACKED) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} unpacks to more than 1 GB.`);
+        yield c;
+      }
+    } else {
+      fd = openSync(path, "r");
+      yield* chunksOf(fd);
+    }
+  } catch (e) {
+    throw cantRead(path, e);
+  } finally {
+    if (fd >= 0) closeSync(fd);
+  }
+}
+
+// The same as entriesOf for whoever checks such a file.
+export async function readLog(path: string, closed: boolean): Promise<FileEntries> {
+  const r = new Reading();
+  for await (const c of piecesOf(path)) {
+    r.push(c);
+    if (r.waiting > MAX_ENTRY) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} has a line of more than 64 MB.`);
+  }
+  return r.end(closed);
 }
 
 // The entries of a file, or none when it can't be read: that is said where it matters.

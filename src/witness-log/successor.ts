@@ -95,11 +95,16 @@ export function readPredecessor(entryOne: Buffer): Predecessor | null {
 }
 
 export interface Link {
+  // By a key that nobody can have who only had a copy of the old log's folder.
   confirmed: boolean;
+  // What the witness holds, or the old log itself, says otherwise.
+  disproved: boolean;
   // The old log's receipts for more entries than the new log claims.
   later: number;
   text: string;
 }
+
+const COPY = "whoever had a copy of the old log's key could have done this";
 
 // How the claim in a new log's entry 1 stands. `receipts`: the witness's for the old log,
 // already verified. `closing`: what the old log's own file shows; undefined when that
@@ -108,20 +113,24 @@ export function checkLink(newId: string, p: Predecessor, receipts: readonly Witn
   const later = receipts.filter((r) => Number(r["count"]) > p.entries).length;
   const held = receipts.some((r) => objectHash(r) === p.receiptSha256 && r["count"] === String(p.entries) && r["last_entry_hash"] === p.root && `${r["kid"]}/${r["session_id"]}` === p.logId);
   const says = `Entry 1 says that this log goes on from ${p.logId} after its entry ${p.entries}`;
-  const no = (why: string): Link => ({ confirmed: false, later, text: `${says}. Not confirmed: ${why}` });
-  if (!held) return no("the witness holds no such receipt for that log.");
   const more = later > 0 ? ` The witness signed ${later} later receipt(s) for the old log: ${closing?.notices ? "after its end it announces erasures" : "it went on after that"}.` : "";
+  const open = (why: string): Link => ({ confirmed: false, disproved: false, later, text: `${says}. Not confirmed: ${why}` });
+  const no = (why: string): Link => ({ confirmed: false, disproved: true, later, text: `${says}. That is false: ${why}` });
+  if (!held) return no("the witness holds no such receipt for that log.");
+  if (closing != null && closing.successor !== newId) return no(`the old log names another successor, ${closing.successor}.${more}`);
+  if (p.reason === "closed" && closing != null && closing.entry !== p.entries) return no(`the old log was closed at its entry ${closing.entry}.${more}`);
+  if (closing != null && closing.after > 0) return open(`the old log went on after it was closed.${more}`);
   // A log whose key is gone gets no receipt for its closing line, so that line stands
-  // after the last receipt, and only a recovery key can vouch for it.
-  const ends = closing != null && closing.successor === newId && closing.after === 0 && (p.reason === "closed" ? closing.entry === p.entries : closing.recovery && closing.entry > p.entries);
-  if (ends) return { confirmed: true, later, text: `${says}. Confirmed by the old log's last entry: whoever holds that log's ${closing.recovery ? "recovery " : ""}key says that it goes on here.${more}` };
-  if (p.reason === "overtaken") return no(later > 0 ? `the record under the old ID goes on after entry ${p.entries} with a version that isn't this log. Either a copy or a thief got ahead, or this log was changed after entry ${p.entries}. The witness can't tell which.` : `the record under the old ID has nothing after entry ${p.entries}, so nobody got ahead of it there.`);
-  if (p.reason === "key_lost") return no(`its owner says that the old log's key was lost, and nothing signed shows it.${more}`);
-  if (closing === undefined) return no(`only the old log's own last entry can confirm it, and that log wasn't given.${more}`);
-  if (closing === null) return no(`the old log has no signed closing line.${more}`);
-  if (closing.successor !== newId) return no(`the old log names another successor, ${closing.successor}.${more}`);
-  if (closing.entry !== p.entries) return no(`the old log was closed at its entry ${closing.entry}.${more}`);
-  return no(`the old log went on after it was closed.${more}`);
+  // after the last receipt.
+  if (closing?.recovery && (p.reason === "closed" || closing.entry > p.entries)) return { confirmed: true, disproved: false, later, text: `${says}. Confirmed by the old log's last entry: whoever holds that log's recovery key says that it goes on here.${more}` };
+  if (p.reason === "overtaken") {
+    if (later === 0) return no(`the record under the old ID has nothing after entry ${p.entries}, so nobody got ahead of it there.`);
+    return open(`the record under the old ID goes on after entry ${p.entries} with a version that isn't this log. Either a copy or a thief got ahead, or this log was changed after entry ${p.entries}. The witness can't tell which.`);
+  }
+  if (p.reason === "key_lost") return open(`its owner says that the old log's key was lost, and nothing signed shows it: ${COPY}.${more}`);
+  if (closing === undefined) return open(`only the old log's own last entry can confirm it, and that log wasn't given.${more}`);
+  if (closing === null) return open(`the old log has no signed closing line.${more}`);
+  return open(`the old log's last entry says the same, signed with that log's own key, and ${COPY}. Only a recovery key, made when a log begins and kept elsewhere, can confirm it.${more}`);
 }
 
 export interface Chain {

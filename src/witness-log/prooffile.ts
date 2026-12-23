@@ -9,8 +9,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import { findDuplicateMember } from "../vendor/recorder/index.js";
 import type { WitnessReceipt } from "../witness.js";
 import { ERASED_TYPE, keyLines, readErased, type Erased } from "./erased.js";
+import { chunksOf } from "./files.js";
 import { FILE_TYPE, readFileLine, type FileStart } from "./partial.js";
 import { countOf } from "./receipt.js";
+import { quoted } from "./say.js";
 import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, type LogHeader, type SaltNode } from "./seal.js";
 import { isObject, type Strings } from "./signed.js";
 import { EXIT, WitnessLogError, hashOf, writeOver, type Identity, type Prefix } from "./state.js";
@@ -34,7 +36,6 @@ export interface Evidence {
   // Two contradicting statements of the witness's own record.
   statements: Strings[];
   files: FileStart[];
-  names: { first: number; name: string }[];
   keys: SaltNode[];
   // Entries whose key gave way to the owner's line that they were erased.
   erased: Map<number, Erased>;
@@ -42,37 +43,43 @@ export interface Evidence {
   keysThrough: number;
 }
 
-const nothing = (): Evidence => ({ receipts: [], proofs: [], handovers: [], statements: [], files: [], names: [], keys: [], erased: new Map(), keysThrough: 0 });
+const MAX_FILE = 256 << 20;
+const MAX_LINE = 1 << 20;
+const MAX_LINES = 1_000_000;
+
+// The lines of a file that somebody handed over, each with its number, and whether it ends
+// with a newline. One at a time: many small lines take many times the file's size in memory.
+function* linesOf(path: string): Generator<{ text: string; line: number; ended: boolean }> {
+  const name = quoted(path);
+  const much = (what: string): WitnessLogError => new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} ${what}, which is more than a check reads.`);
+  const fd = openSync(path, "r");
+  try {
+    if (fstatSync(fd).size > MAX_FILE) throw much("holds more than 256 MB");
+    let rest = Buffer.alloc(0);
+    let line = 0;
+    for (const c of chunksOf(fd)) {
+      const all = Buffer.concat([rest, c]);
+      let at = 0;
+      for (let nl = all.indexOf(10); nl >= 0; nl = all.indexOf(10, at)) {
+        if (++line > MAX_LINES) throw much("holds more than a million lines");
+        if (nl - at > MAX_LINE) throw much(`has more than 1 MB in line ${line}`);
+        yield { text: all.toString("utf8", at, nl), line, ended: true };
+        at = nl + 1;
+      }
+      rest = all.subarray(at);
+      if (rest.length > MAX_LINE) throw much(`has more than 1 MB in line ${line + 1}`);
+    }
+    if (rest.length > 0) yield { text: rest.toString("utf8"), line: line + 1, ended: false };
+  } finally {
+    closeSync(fd);
+  }
+}
 
 // Reads a proof file, one that somebody handed over (`given`), or the one beside a log, which
 // a program may be writing at this moment: there the last line may be half written.
 export function readEvidence(path: string, given: boolean): Evidence {
-  const out = nothing();
-  const rows: { v: Row; line: number; text: string }[] = [];
-  const text = readFileSync(path, "utf8");
-  const lines = text.split("\n");
-  lines.forEach((l, i) => {
-    if (l.trim() === "") return;
-    let v: unknown;
-    try {
-      v = JSON.parse(l);
-    } catch {
-      if (i === lines.length - 1 && !given) return;
-      throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is damaged${i === lines.length - 1 ? ": the file was cut short" : ""}. ${given ? "Ask for it again." : `If this is your own log, move the file away and run chirindo witness on the log: it is made again.`}`);
-    }
-    if (!isObject(v)) throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is not JSON of the kind this file holds.`);
-    const twice = findDuplicateMember(l);
-    if (twice !== null) throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} names a member twice, so it could be read in two ways.`);
-    rows.push({ v, line: i + 1, text: l });
-  });
-  const head = rows.find((r) => r.v["type"] === HEADER_TYPE);
-  if (head !== undefined) {
-    try {
-      out.header = checkHeader(head.v);
-    } catch (e) {
-      throw new WitnessLogError(EXIT.unreadable, `${path} can't be used: ${(e as Error).message}.`);
-    }
-  }
+  const out: Evidence = { receipts: [], proofs: [], handovers: [], statements: [], files: [], keys: [], erased: new Map(), keysThrough: 0 };
+  const name = quoted(path);
   const have = new Set<unknown>();
   const take = (r: unknown): void => {
     const sig = (r as WitnessReceipt)["signature"];
@@ -80,27 +87,45 @@ export function readEvidence(path: string, given: boolean): Evidence {
     have.add(sig);
     out.receipts.push(r as WitnessReceipt);
   };
-  for (const { v, line, text: l } of rows) {
+  for (const { text, line, ended } of linesOf(path)) {
+    if (text.trim() === "") continue;
+    let v: unknown;
+    try {
+      v = JSON.parse(text);
+    } catch {
+      if (!ended && !given) continue;
+      throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} is damaged${ended ? "" : ": the file was cut short"}. ${given ? "Ask for it again." : `If this is your own log, move the file away and run chirindo witness on the log: it is made again.`}`);
+    }
+    if (!isObject(v)) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} is not JSON of the kind this file holds.`);
+    if (findDuplicateMember(text) !== null) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} names a member twice, so it could be read in two ways.`);
     switch (v["type"]) {
+      case HEADER_TYPE:
+        if (out.header !== undefined) break;
+        try {
+          out.header = checkHeader(v);
+        } catch (e) {
+          throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} can't be used: ${(e as Error).message}.`);
+        }
+        break;
       case RECEIPT:
         take(v);
         break;
       case ANCHOR_PROOF:
-        if (!isObject(v["receipt"])) throw new WitnessLogError(EXIT.unreadable, `${path} line ${line} holds a Bitcoin proof without its receipt.`);
+        if (!isObject(v["receipt"])) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} holds a Bitcoin proof without its receipt.`);
         out.proofs.push(v);
         take(v["receipt"]);
         break;
       case READING_KEY_TYPE:
-        if (out.header === undefined) throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${path} holds a reading key without the header it belongs to. Ask the log's owner for the whole file.`);
+        if (out.header === undefined) throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${name} holds a reading key without the header it belongs to before it. Ask the log's owner for the whole file.`);
         try {
           out.keys.push(...checkReadingKeyLine(v, out.header));
         } catch (e) {
-          throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${path} line ${line}: ${(e as Error).message}. Ask the log's owner for the file again.`);
+          throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${name} line ${line}: ${(e as Error).message}. Ask the log's owner for the file again.`);
         }
         out.keysThrough = Math.max(out.keysThrough, Number(v["through"]));
         break;
       case ERASED_TYPE: {
-        const e = out.header === undefined ? null : readErased(Buffer.from(l), logIdOf(out.header));
+        const e = out.header === undefined ? null : readErased(Buffer.from(text), logIdOf(out.header));
         if (e === null) break;
         out.erased.set(e.entry, e);
         out.keysThrough = Math.max(out.keysThrough, e.entry);
@@ -115,7 +140,6 @@ export function readEvidence(path: string, given: boolean): Evidence {
       case FILE_TYPE: {
         const f = readFileLine(v);
         if (f !== null) out.files.push(f);
-        if (f !== null && typeof v["name"] === "string") out.names.push({ first: f.first, name: v["name"] });
         break;
       }
       default: // a kind that this version doesn't know

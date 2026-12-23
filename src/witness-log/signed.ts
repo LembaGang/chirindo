@@ -21,7 +21,8 @@ export const HEX32 = /^[0-9a-f]{64}$/;
 export const TAGGED = /^sha256:[0-9a-f]{64}$/;
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$/;
 
-export const isTime = (s: unknown): s is string => typeof s === "string" && TIME.test(s) && Number.isFinite(Date.parse(s));
+// Date.parse takes 30 February for 2 March, and 24:00 for the next day.
+export const isTime = (s: unknown): s is string => typeof s === "string" && TIME.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0, 19) === s.slice(0, 19);
 
 // A decimal number written in one way only, up to `max`; NaN for anything else.
 export function decimal(s: unknown, max = Number.MAX_SAFE_INTEGER): number {
@@ -32,8 +33,11 @@ export function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+// Half a surrogate pair is no text: RFC 8785 has no bytes for it.
+const HALF = /[\ud800-\udfff]/u;
+
 export function allStrings(v: unknown): v is Strings {
-  return isObject(v) && Object.values(v).every((x) => typeof x === "string");
+  return isObject(v) && Object.entries(v).every(([k, x]) => typeof x === "string" && !HALF.test(x) && !HALF.test(k));
 }
 
 // An entry that is a JSON object of this type, or of any that begins with it when it ends in
