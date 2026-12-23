@@ -39,6 +39,8 @@ import {
   hasState,
   loadIdentity,
   loadOrCreateIdentity,
+  mustAgree,
+  mustBeALog,
   aboutRecovery,
   readClosed,
   readErasing,
@@ -267,6 +269,7 @@ export class LogWriter {
   }
 
   static async open(o: OpenWriter): Promise<LogWriter> {
+    mustBeALog(o.path);
     const dir = stateDirFor(o.path);
     if (o.lock === undefined) needKey(dir, o.witness);
     const lock = o.lock ?? (await takeLock(dir, o.lockWaitMs ?? 1_000));
@@ -1710,6 +1713,7 @@ const GUEST_LOOKS_MS = 2_000;
 // one of them takes over when the first ends.
 export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promise<WitnessedLog> {
   const dir = stateDirFor(path);
+  mustBeALog(path);
   needKey(dir, o.witness);
   closeSync(openSync(path, "a", 0o600));
   const notice = o.onNotice ?? ((t: string) => void process.stderr.write(`chirindo: ${t}\n`));
@@ -1757,6 +1761,7 @@ export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promi
     await sleep(50);
   }
   const { logId } = loadIdentity(dir);
+  if (host === null) mustAgree(dir, { witness: o.witness, expect: o.id, name: o.name, recovery: o.recoveryKey, secret: o.secret });
 
   // Other processes' entries, a rotation and the end of the process that asks for
   // receipts are noticed without a call here.

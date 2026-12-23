@@ -2,18 +2,18 @@
 // (docs/spec/witness-log-1.md section 7). Every step can be repeated: what a stopped run
 // has done already is found and kept.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { collectReceiptsFromWitness, type WitnessReceipt } from "../witness.js";
 import { checkFiles, flagsFor } from "./check.js";
-import { entriesOf } from "./files.js";
+import { entriesOf, isRotatedName } from "./files.js";
 import { LogWriter, Pump, appendLine, explain, needKey, sentence } from "./log.js";
 import type { KeyObject } from "node:crypto";
 import { HEADLESS_ORACLE } from "./pins.js";
 import { evidenceBeside } from "./prooffile.js";
 import { inCommand, quoted } from "./say.js";
 import { countOf } from "./receipt.js";
-import { EXIT, WitnessLogError, chooseWitness, hasState, loadIdentity, readClosed, readRecoveryKey, stateDirFor, takeLock, writeClosed, type WitnessOptions } from "./state.js";
+import { EXIT, WitnessLogError, chooseWitness, hasState, loadIdentity, mustAgree, readClosed, readRecoveryKey, stateDirFor, takeLock, writeClosed, type WitnessOptions } from "./state.js";
 import { atOnce } from "./store.js";
 import { olderFiles } from "./older.js";
 import type { LogHeader } from "./seal.js";
@@ -31,6 +31,7 @@ export interface Succeed {
   notice(text: string): void;
 }
 
+const PREDECESSOR_START = '{"entries":"';
 const QUIET_MS = 1_500;
 const COVER_MS = 60_000;
 
@@ -39,9 +40,13 @@ export async function succeed(o: Succeed): Promise<number> {
   if (resolve(old) === resolve(next)) throw new WitnessLogError(EXIT.usage, "The new log needs a name of its own.");
   if (!existsSync(old)) throw new WitnessLogError(EXIT.usage, `There is no file ${quoted(old)}.`);
   needKey(stateDirFor(old), o.witness);
-  const first = existsSync(next) ? atOnce(entriesOf(next, false)).first : undefined;
-  const claim = first === undefined ? null : readPredecessor(first);
-  if (first !== undefined && claim === null) throw new WitnessLogError(EXIT.usage, `${quoted(next)} has entries already. The first entry of the new log has to name the old one: choose a new file.`);
+  if (isRotatedName(old, next)) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(next)} is a name that rotation gives an older file of ${quoted(old)}. Choose another one.`);
+  const there = existsSync(next) ? atOnce(entriesOf(next, false)) : undefined;
+  const claim = there?.first === undefined ? null : readPredecessor(there.first);
+  // Text without a newline is no entry yet, and would become entry 1. Only the start of the
+  // line that a stopped run was writing may stand there.
+  const half = there?.first === undefined && there?.unfinished.toString("utf8").startsWith(PREDECESSOR_START) === true;
+  if (there !== undefined && claim === null && !half && statSync(next).size > 0) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(next)} isn't empty${there.first === undefined ? "" : ": it has entries already"}. The first entry of the new log has to name the old one: choose a new file.`);
   const header = hasState(stateDirFor(old)) ? loadIdentity(stateDirFor(old)).header : evidenceBeside(old)?.header;
   const key = recoveryKeyOf(o, header);
   await nobodyWrites(old);
@@ -69,6 +74,10 @@ export async function succeed(o: Succeed): Promise<number> {
   if (claim !== null && !readFileSync(next).subarray(0, line.length).equals(Buffer.from(line))) throw new WitnessLogError(EXIT.usage, `${quoted(next)} names another log, or another state of ${quoted(old)}, as the one before it. Choose a new file.`);
   const log = await LogWriter.open({ path: next, make: true, witness: o.witness, expect: nextId, onNotice: o.notice });
   try {
+    if (half) {
+      if (!line.startsWith(there!.unfinished.toString("utf8"))) throw new WitnessLogError(EXIT.usage, `${quoted(next)} begins with something else than what this run writes there. Choose a new file.`);
+      truncateSync(next);
+    }
     if (claim === null) log.append(Buffer.from(line));
     if (existsSync(stateDirFor(old)) && readClosed(stateDirFor(old)) === null) writeClosed(stateDirFor(old), { successor: nextId, path: relative(dirname(resolve(old)), resolve(next)), entry: how === "closed" ? countOf(last) : 0 });
     await cover(log);
@@ -89,6 +98,7 @@ export async function succeed(o: Succeed): Promise<number> {
 // Makes the new log's keys, or finds those that a stopped run has made.
 async function idFor(o: Succeed): Promise<string> {
   const before = relative(dirname(resolve(o.next)), resolve(o.old));
+  if (hasState(stateDirFor(o.next)) && o.recovery !== undefined) mustAgree(stateDirFor(o.next), { recovery: o.recovery });
   const log = await LogWriter.open({ path: o.next, make: true, witness: o.witness, before, recovery: hasState(stateDirFor(o.next)) ? undefined : o.recovery, onNotice: o.notice });
   log.close();
   for (const t of log.news) o.notice(t);

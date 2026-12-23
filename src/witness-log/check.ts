@@ -23,7 +23,7 @@ import { checkAnchor, countOf, fetchAnchor, firstSeenNote, receiptFault, type An
 import { conclude, escaped, inCommand, quoted, quotedTo, type Finding } from "./say.js";
 import { SaltSource, checkHeader, logIdOf, readingKeyHash, sealInto, sessionIdOf, wholeTree, type Leaves, type LogHeader } from "./seal.js";
 import { objectHash, type Strings } from "./signed.js";
-import { EXIT, KEY_ENV, NAME_ENV, URL_ENV, WitnessLogError, chooseWitness, hasState, loadIdentity, parseLogId, readErasing, readPlace, stateDirFor, type Identity, type LogId, type WitnessChoice, type WitnessOptions } from "./state.js";
+import { EXIT, KEY_ENV, NAME_ENV, URL_ENV, WitnessLogError, chooseWitness, hasState, loadIdentity, parseLogId, readErasing, readPlace, realPath, stateDirFor, type Identity, type LogId, type WitnessChoice, type WitnessOptions } from "./state.js";
 import { atOnce, keptContents } from "./store.js";
 import { MAX_LOGS, checkLink, readPredecessor, readSuccessor, type Closing } from "./successor.js";
 import { HashList, LogTree, tagged } from "./tree.js";
@@ -361,6 +361,10 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
     const n = entries - through;
     found.push(not(EXIT.readingKey, `${s(n, "entry", "entries")} here NOT COMPARED: the witness has signed for ${range(1, top)}, and the reading keys given end at entry ${got.noKey! - 1}. Take ${n === 1 ? "it" : "them"} as unproven until the log's owner hands over the whole proof file.${through >= first ? ` ${Range(first, through)} ${first === through ? "is" : "are"} unchanged.` : ""}`));
   }
+  // A part that whoever checks asked for and that nobody has.
+  const end = got.entries + (got.openTail ? 1 : 0);
+  if (o.through !== undefined && o.through > end && !shorter) found.push(not(EXIT.waiting, `--through ${o.through} asks for entries that aren't here: the last one given is ${end}, and the witness signed for ${top}.`));
+  if (o.from !== undefined && o.from > end && !shorter) found.push(not(EXIT.waiting, `--from ${o.from} asks for entries that aren't here: the last one given is ${end}, and the witness signed for ${top}.`));
   if (through < first) {
     if (!shorter && !unread && !missing) found.push(not(EXIT.waiting, "no entry here has a receipt yet that it could be compared with."));
     return early();
@@ -720,7 +724,10 @@ export async function checkSilence(q: { id: string; maxAgeMs: number; witness?: 
 // Checks a log's files with what was handed over, or with what is kept beside them, and
 // the logs that it goes on from when their files are given.
 export async function checkFiles(q: CheckRequest): Promise<FilesResult> {
-  return checkOne(q, new Set());
+  const real = q.paths.map(realPath);
+  const twice = q.paths.find((_, i) => real.indexOf(real[i]!) !== i);
+  if (twice !== undefined) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: ${quoted(twice)} was named twice. Name each of the log's files once, oldest first.`);
+  return checkOne(q, new Set(), true);
 }
 
 // What there is beside the entries: the proof file, and without an ID given the log's own
@@ -774,7 +781,7 @@ function readBeside(q: CheckRequest, last?: Beside): Beside {
 // receipt is asked for, and its key and its receipt are in the proof file a moment after.
 const SETTLE_MS = 300;
 
-async function checkOne(q: CheckRequest, visited: Set<string>): Promise<FilesResult> {
+async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): Promise<FilesResult> {
   const log = q.paths.at(-1)!;
   const dir = stateDirFor(log);
   for (const p of q.paths) if (!existsSync(p)) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(p)}.`);
@@ -818,7 +825,9 @@ async function checkOne(q: CheckRequest, visited: Set<string>): Promise<FilesRes
     else if (warning !== null) notes.push(warning.text);
   }
   const closing = header === undefined ? undefined : closingOf(files, header, q.through ?? Infinity, seen);
+  const older = logsIn(q.before ?? []);
   await goOnFrom(q, id, witness, files, own, visited, seen);
+  if (asked) for (const b of older.filter((x) => x.logId === logId || !visited.has(x.logId))) found.push(await notBefore(q, b, logId, facts));
   if (!isPinned(witness)) notes.push(witnessLine(witness));
   return { ...finish(seen), id, witness, closing };
 }
@@ -856,7 +865,7 @@ async function goOnFrom(q: CheckRequest, id: LogId, witness: KnownWitness, files
     return;
   }
   const mine = own?.before === undefined ? [] : [resolve(dirname(q.paths.at(-1)!), own.before)];
-  const paths = [...logsIn(q.before ?? []), ...logsIn(mine)].find((l) => l.logId === p.logId)?.paths;
+  const paths = [...logsIn(q.before ?? []), ...logsIn(mine.filter((f) => existsSync(f) && existsSync(proofFileFor(f))))].find((l) => l.logId === p.logId)?.paths;
   const oldId = parseLogId(p.logId);
   const old = paths === undefined || visited.size >= MAX_LOGS ? undefined : await checkOne({ paths, id: p.logId, witness: q.witness, chosen: q.chosen, offline: q.offline, before: q.before, noLimits: q.noLimits, onWait: q.onWait }, visited);
   const list: Listed = old !== undefined ? { rows: old.used ?? [] } : await listOf(witness, oldId, q);
@@ -878,19 +887,37 @@ async function goOnFrom(q: CheckRequest, id: LogId, witness: KnownWitness, files
   found.push({ exit: old.exit, verdict: old.verdict, first: `${old.verdict}, in the log before this one, ${quoted(basename(paths!.at(-1)!))}: ${first.slice(old.verdict.length).replace(/^:? */, "")}`, more: more.map((l) => `  ${l}`) });
 }
 
+interface OlderLog {
+  paths: string[];
+  logId: string;
+}
+
 // The logs that these files make up, each named by the proof file beside its last one.
-function logsIn(files: readonly string[]): { paths: string[]; logId: string }[] {
-  const out: { paths: string[]; logId: string }[] = [];
+function logsIn(files: readonly string[]): OlderLog[] {
+  const out: OlderLog[] = [];
   let paths: string[] = [];
   for (const f of files) {
-    if (!existsSync(f)) continue;
+    if (!existsSync(f)) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(f)}, which --before names.`);
     paths.push(f);
     const logId = proofFileLogId(proofFileFor(f));
     if (logId === undefined) continue;
+    const same = out.find((l) => l.logId === logId);
+    if (same !== undefined) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: --before names two files of one log with a proof file beside each, ${quoted(same.paths.at(-1)!)} and ${quoted(f)}. Give one of them.`);
     out.push({ paths, logId });
     paths = [];
   }
+  if (paths.length > 0) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no proof file beside ${quoted(paths.at(-1)!)}, which --before names, so nothing says which log it is. Put ${quoted(`${basename(paths.at(-1)!)}.witness`)} beside it.`);
   return out;
+}
+
+// An older log that whoever checks named, and that this one doesn't go on from. What it reads by
+// itself is said, and counts for nothing here.
+async function notBefore(q: CheckRequest, { paths, logId }: OlderLog, mine: string, facts: Facts): Promise<Found> {
+  const name = quoted(basename(paths.at(-1)!));
+  if (logId === mine) return not(EXIT.unreadable, `${name}, which --before names, is a file of this very log. Name it with the log's other files, oldest first.`);
+  const why = facts.first > 1 ? "Entry 1 of this log, which would name the log before it, isn't in the files you gave" : facts.predecessor === undefined ? "Entry 1 of this log names no log before it" : `The logs before this one, as far as they name each other, are others`;
+  const alone = await checkOne({ paths, id: logId, witness: q.witness, chosen: q.chosen, offline: q.offline, noLimits: q.noLimits, onWait: q.onWait }, new Set());
+  return not(EXIT.unreadable, `${name}, which --before names, is the log ${logId}. ${why}, so nothing ties the two together. That log alone reads: ${alone.text.split("\n")[0]}`);
 }
 
 const notConfirmed = (why: string): Found => ({ exit: EXIT.waiting, verdict: "UNCHANGED", first: `UNCHANGED, but where it comes from is NOT CONFIRMED. ${why}` });

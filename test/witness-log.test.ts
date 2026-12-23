@@ -631,7 +631,7 @@ describe("recording from code", () => {
     await two.close();
     expect(readFileSync(proofFileFor(at("2")), "utf8")).toContain('"fork":"true"');
     expect((await runOld(["check", at("2")], { id: two.logId })).out).toContain("forked");
-    const r = await runOld(["receipt", at("2"), "1"]);
+    const r = await run(["receipt", at("2"), "1"], {}, { witness: w }); // under the address that this copy knows
     expect(r).toMatchObject({ code: 10, out: "" });
     await one.close();
     hide = false;

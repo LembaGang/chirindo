@@ -451,6 +451,9 @@ export function rotatedFiles(log: string): Rotated[] {
   return out.sort((a, b) => (a.mtime < b.mtime ? -1 : a.mtime > b.mtime ? 1 : 0));
 }
 
+// Whether rotation would give the log's files this name.
+export const isRotatedName = (log: string, path: string): boolean => dirname(resolve(log)) === dirname(resolve(path)) && readName(log, basename(path))?.how.startsWith("behind") === true;
+
 // Whether `a` was rotated later than `b`, by their names: agent.log.1 later than
 // agent.log.2, and the later date.
 export function later(a: Rotated, b: Rotated): boolean {

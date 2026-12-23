@@ -174,9 +174,14 @@ async function older(method: string, params: Record<string, unknown>, log: Witne
 
 async function callTool(params: Record<string, unknown>, log: WitnessedLog | Error | null, path: string | undefined, witness: WitnessOptions): Promise<Record<string, unknown>> {
   const name = params["name"];
-  const args = isObj(params["arguments"]) ? params["arguments"] : {};
-  if (!TOOLS.some((t) => t.name === name)) throw new Error(`Unknown tool: ${String(name)}`);
+  const given = params["arguments"] ?? {};
+  const tool = TOOLS.find((t) => t.name === name);
+  if (tool === undefined) throw new Error(`Unknown tool: ${String(name)}`);
+  const args = isObj(given) ? given : {};
   try {
+    const takes = Object.keys(tool.inputSchema.properties);
+    const other = Object.keys(args).find((k) => !takes.includes(k));
+    if (!isObj(given) || other !== undefined) throw new Error(`${other === undefined ? "The arguments are not an object" : `${tool.name} has no argument ${JSON.stringify(other)}`}, so nothing was done. It takes ${takes.length === 0 ? "none" : takes.join(", ")}.`);
     if (log === null || path === undefined) throw new Error(NO_LOG);
     if (log instanceof Error) throw log;
     const { text, data, bad } = await call(name as string, args, log, path, witness);

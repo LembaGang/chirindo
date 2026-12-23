@@ -4,7 +4,7 @@
 // folder, a new entry of the log announces it, the log's files get the lines that take the
 // entries' place, and then the keys and hashes with which a guess could be tested go.
 
-import { closeSync, fstatSync, linkSync, openSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, linkSync, openSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { spans } from "./check.js";
@@ -67,6 +67,8 @@ export async function erase(o: Erase): Promise<number> {
     for (const e of entries.erasedLines(logId)) if (o.entries.includes(e.entry)) wanted.set(e.entry, e);
     for (const a of entries.notices(1, logId)) announced.add(a.lineSha256);
   }
+  const other = [...wanted.values(), ...loadIdentity(dir).erased.values()].find((e) => o.entries.includes(e.entry) && o.reason !== undefined && e.reason !== o.reason);
+  if (other !== undefined) refuse(`entry ${other.entry} was erased ${other.reason === undefined ? "without a reason" : `with the reason ${other.reason}`}, and that stands in its line for good. Leave out --reason for it.`);
   if (o.yes && wanted.size > begun.length) writeErasing(dir, [...wanted.values()]);
 
   const log = await LogWriter.open({ path, lock, ending: true, onNotice: (t) => (t.startsWith("An erasure") ? undefined : o.notice(t)) });
@@ -77,6 +79,8 @@ export async function erase(o: Erase): Promise<number> {
     if (last > log.tree.size) refuse(`this log has ${log.tree.size} entries, and no entry ${last}.`);
     if (last > log.covered) throw new WitnessLogError(EXIT.waiting, `NOT DONE: entry ${last} has no receipt yet, so nothing outside shows that it ever stood there. Get one first: chirindo witness ${inCommand(path)}`);
     const targets = targetsFor(log, all.filter((n) => !erased.has(n)), o);
+    const idle = o.older.find((f) => !existsSync(f) || (!targets.some((t) => realpathSync(t.file) === realpathSync(f)) && !readable(f).erasedLines(logId).some((e) => all.includes(e.entry))));
+    if (idle !== undefined) refuse(existsSync(idle) ? `${quoted(idle)} holds none of ${spans(all)}. Leave it out.` : `there is no file ${quoted(idle)}.`);
     const shown: string[] = [];
     for (const t of targets) {
       const fd = openSync(t.file, "r");

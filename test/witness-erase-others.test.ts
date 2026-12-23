@@ -160,7 +160,7 @@ it("an older file that is named and found is one file; a second one with the sam
   copyFileSync(`${log}.1`, `${log}.2`);
   writeFileSync(`${log}.3.gz`, gzipSync(readFileSync(`${log}.1`)));
   const { mtimeMs } = statSync(`${log}.1`);
-  expect(await run(["erase", log, "3"], { yes: true, rotated: [relative(process.cwd(), `${log}.1`)] })).toMatchObject({ code: 0 });
+  expect(await run(["erase", log, "3"], { yes: true, rotated: relative(process.cwd(), `${log}.1`) })).toMatchObject({ code: 0 });
   for (const f of [`${log}.1`, `${log}.2`, `${log}.3.gz`]) expect(linesOf(f), f).toEqual([1, 2, 4].map(entry));
   expect(statSync(`${log}.1`).mtimeMs).toBeCloseTo(mtimeMs, 0);
 });

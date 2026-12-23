@@ -28,6 +28,7 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -133,6 +134,36 @@ export function stateDirFor(logPath: string): string {
 
 const file = (dir: string, name: string) => join(dir, name);
 
+// A path as it is on the disk, also when only its folder is there yet.
+export function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    try {
+      return join(realpathSync(dirname(resolve(path))), basename(path));
+    } catch {
+      return resolve(path);
+    }
+  }
+}
+
+// Whether a path leads into a log's private folder.
+export const isPrivate = (path: string): boolean => realPath(path).split(sep).includes(".witness");
+
+// Nothing may write a log's entries into the files that this package keeps for one.
+export function mustBeALog(path: string): void {
+  const real = realPath(path);
+  const of = real.slice(0, -".witness".length);
+  let proofs = real.endsWith(".witness") && (existsSync(of) || hasState(stateDirFor(of)));
+  if (!proofs && real.endsWith(".witness") && statSync(real, { throwIfNoEntry: false })?.isFile() === true) {
+    const fd = openSync(real, "r");
+    const b = Buffer.alloc(24);
+    proofs = b.subarray(0, readSync(fd, b, 0, 24, 0)).toString("latin1") === '{"type":"witness.log/1",';
+    closeSync(fd);
+  }
+  if (proofs || isPrivate(path)) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(path)} is ${proofs ? "a log's proof file" : "in the private folder of a log"}, and no log.`);
+}
+
 function readJson(path: string): Record<string, unknown> {
   let v: unknown;
   try {
@@ -179,6 +210,41 @@ function readWitness(v: unknown): WitnessChoice {
 
 const samePlace = (a: WitnessChoice, b: WitnessChoice): boolean => a.url === b.url && a.name === b.name;
 
+// A log keeps its witness. The key and the pledge that somebody names for it have to be those
+// it began with, or ones that a change in its proof file led to.
+function keepsWitness(dir: string, had: WitnessChoice, named: WitnessChoice): void {
+  if (!samePlace(named, had)) throw new WitnessLogError(EXIT.usage, `NOT DONE: this log's witness is ${quoted(had.name)} at ${quoted(had.url)}, and you named ${quoted(named.name)} at ${quoted(named.url)}. A log keeps its witness.`);
+  const proofs = join(dirname(dirname(dir)), `${basename(dir)}.witness`);
+  const changes = existsSync(proofs) ? readFileSync(proofs, "utf8") : "";
+  const { hex } = named.keys[0]!;
+  if (!had.keys.some((k) => k.hex === hex) && !changes.includes(`"to_key":"${hex}"`)) throw new WitnessLogError(EXIT.usage, `NOT DONE: this log's witness signs under the key ${had.keys.at(-1)?.hex}, and you named ${hex}. A log keeps the key that it began with, and follows the changes that the witness itself signs. Leave --witness-key and ${KEY_ENV} as they were.`);
+  if (named.next !== null && named.next !== had.next && !changes.includes(`"next_key_sha256":"${named.next}"`)) throw new WitnessLogError(EXIT.usage, `NOT DONE: this log began ${had.next === null ? "without the hash of its witness's next key" : `with ${had.next} for its witness's next key`}, and that can't be changed. Leave --witness-next-key and ${NEXT_ENV} as they were.`);
+}
+
+export interface Named {
+  witness?: WitnessOptions | undefined;
+  expect?: string | undefined;
+  name?: string | undefined;
+  recovery?: string | undefined;
+  secret?: string | undefined;
+}
+
+// What somebody names for a log that has begun must be what it has: nothing given is left out
+// of account without a word.
+export function mustAgree(dir: string, o: Named): void {
+  const id = loadIdentity(dir);
+  expected(id.logId, o.expect);
+  if (o.recovery !== undefined) keepsRecovery(id, o.recovery);
+  const secret = o.secret ?? process.env[SECRET_ENV];
+  if (o.name !== undefined) {
+    if (secret === undefined) throw new WitnessLogError(EXIT.usage, NAME_ALONE);
+    if (fromSecret(secret, o.name, { hash: id.header.recovery_key_sha256 }).logId !== id.logId) throw new WitnessLogError(EXIT.usage, `NOT DONE: this log ${id.secretName === undefined ? `wasn't made from ${SECRET_ENV}` : `began under the name ${JSON.stringify(id.secretName)}`}, so --log-name ${JSON.stringify(o.name)} isn't its name.`);
+  }
+  const choice = chooseWitness(o.witness);
+  if (choice !== undefined) keepsWitness(dir, id.witness, choice);
+}
+const NAME_ALONE = `--log-name goes with ${SECRET_ENV}: without that secret a log's keys are made at random and need no name.`;
+
 export interface Start {
   dir: string;
   choice?: WitnessChoice | undefined;
@@ -200,7 +266,7 @@ export interface Start {
 export function loadOrCreateIdentity(o: Start): { identity: Identity; created: boolean } {
   const { dir, choice } = o;
   const name = o.name ?? process.env[LOG_NAME_ENV];
-  if (o.name !== undefined && o.secret === undefined) throw new WitnessLogError(EXIT.usage, `--log-name goes with ${SECRET_ENV}: without that secret a log's keys are made at random and need no name.`);
+  if (o.name !== undefined && o.secret === undefined) throw new WitnessLogError(EXIT.usage, NAME_ALONE);
   let id = hasState(dir) ? loadIdentity(dir) : undefined;
   if (id !== undefined && o.recovery !== undefined) keepsRecovery(id, o.recovery);
   const recovery = id === undefined ? recoveryFor(dir, o.recovery) : { hash: id.header.recovery_key_sha256 };
@@ -216,7 +282,7 @@ export function loadOrCreateIdentity(o: Start): { identity: Identity; created: b
   if (id === undefined) return make(o, { privateKey: generateKeyPairSync("ed25519").privateKey, readingKey: randomBytes(32), recovery });
   expected(id.logId, o.expect);
   if (choice === undefined) return { identity: id, created: false };
-  if (o.hasReceipts && !samePlace(choice, id.witness)) throw new WitnessLogError(EXIT.usage, `This log already has receipts from the witness ${quoted(id.witness.name)} at ${quoted(id.witness.url)}. A log keeps its witness.`);
+  if (o.hasReceipts) keepsWitness(dir, id.witness, choice);
   if (o.hasReceipts || JSON.stringify(choice) === JSON.stringify(id.witness)) return { identity: id, created: false };
   id = { ...id, witness: choice };
   writeIdentity(dir, id);
@@ -261,6 +327,11 @@ function recoveryFor(dir: string, path: string | undefined): RecoveryKey {
   if (existsSync(path)) return readRecoveryKey(path);
   const key = generateKeyPairSync("ed25519").privateKey;
   return { key, hash: keyHash(keyHex(key)), file: real };
+}
+
+// What to say when the file named for a log's recovery key isn't there any more, as it should be.
+export function recoveryElsewhere(dir: string, path: string | undefined): string | null {
+  return path === undefined || !hasState(dir) || existsSync(path) || loadIdentity(dir).header.recovery_key_sha256 === "" ? null : `There is no file ${quoted(path)}. This log has had its recovery key since it began, so none was made: --recovery-key does nothing here.`;
 }
 
 // A log that has begun keeps the recovery key it has, or has none. The file itself may be, and

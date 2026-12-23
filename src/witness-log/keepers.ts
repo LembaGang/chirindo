@@ -298,7 +298,11 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
     else same.push(p.id);
     return p.id;
   };
-  if (q.proofs !== undefined) for (const p of readProofs(q.proofs)) take(p);
+  if (q.proofs !== undefined) {
+    const given = readProofs(q.proofs);
+    if (given.length === 0) bad.push(`there is none in ${quoted(q.proofs)}`);
+    for (const p of given) take(p);
+  }
 
   const read: ReturnType<typeof readEntry>[] = [];
   for (const [i, path] of q.paths.entries()) {
