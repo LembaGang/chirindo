@@ -451,11 +451,15 @@ chirindo witness trustnotch.log --follow
 chirindo witness keepers trustnotch.log --trustnotch-account <your account id>
 ```
 
-`keepers` checks both sides and says which entries both vouch for, which only one does, and whether
-TrustNotch vouches for an entry that isn't in the log. TrustNotch's receipt is for one entry by itself;
-the witness's is for the whole log, so it also shows an entry taken out of the log after its receipt. The entry is matched by
-the hash TrustNotch was given: SHA-256 of the whole line, or of its whole `payload` or `action`; one
-receipt counts for one entry. This is our own
+`keepers` checks both sides. `TWO KEEPERS` (exit 0) means that both vouch for everything in every entry given,
+and that no older file is missing. `PAYLOAD ONLY` (exit 5) means that TrustNotch saw only part of an entry, and it
+names the members that TrustNotch never saw: a receipt for `{"step":"refund approved"}` says nothing about an
+`amount` beside it. `record` adds a time and a nonce, so for a log written that way send TrustNotch the whole line.
+It prints TrustNotch's dates and doesn't count a receipt dated in the future, before the time that the entry gives,
+or more than an hour before the log held that entry. It also says whether TrustNotch vouches for an entry that
+isn't in the log. TrustNotch's receipt is for one entry by itself; the witness's is for the whole log, so it also
+shows an entry taken out of the log after its receipt. The entry is matched by the hash TrustNotch was given:
+SHA-256 of the whole line, or of its whole `payload` or `action`; one receipt counts for one entry. This is our own
 reading of their published format 1, tested with a key of our own because no whole real proof is
 published; TrustNotch has no part in it.
 

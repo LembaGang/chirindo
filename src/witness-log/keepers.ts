@@ -12,11 +12,13 @@ import { findDuplicateMember } from "../vendor/recorder/index.js";
 import { createHash, verify as cryptoVerify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { witnessPubFromRaw } from "../witness.js";
+import { collectReceiptsFromWitness, witnessPubFromRaw, type WitnessReceipt } from "../witness.js";
 import { checkFiles, type CheckRequest, type CheckResult } from "./check.js";
+import { EXIT_NOT_ASKED } from "./exit.js";
 import { EntrySplitter } from "./log.js";
 import { readOts } from "./ots.js";
-import { EXIT, HO_WITNESS, WitnessLogError } from "./state.js";
+import { countOf, receiptFault } from "./receipt.js";
+import { EXIT, HO_WITNESS, WitnessLogError, parseEvidence, readReceipts, stateDirFor } from "./state.js";
 import { leafHash, rootFromPath } from "./tree.js";
 
 // As served at https://api.trustnotch.com/v1/keys and as shipped in their package.
@@ -69,14 +71,18 @@ export function trustNotchLeaf(p: { id: string; account: string; contentHash: st
   return leafHash(Buffer.from(JSON.stringify({ account_id: p.account, content_hash: p.contentHash, created_at: p.createdAt, id: p.id }), "utf8"));
 }
 
+// Two clocks that are both right may differ by this much.
+const CLOCK_MS = 5 * 60_000;
+
 // Why TrustNotch's receipt can't be relied on, or null when it verifies.
-export function trustNotchFault(p: TrustNotchProof, keys: Readonly<Record<number, string>> = TRUSTNOTCH_KEYS): string | null {
+export function trustNotchFault(p: TrustNotchProof, keys: Readonly<Record<number, string>> = TRUSTNOTCH_KEYS, now = Date.now()): string | null {
   if (p.account === undefined) return "it doesn't name the TrustNotch account; add --trustnotch-account <id>";
   if (!UUID.test(p.id) || !UUID.test(p.account) || !HASH.test(p.contentHash) || !TIME.test(p.createdAt)) return "it is malformed";
   const key = keys[p.keyId];
   if (key === undefined) return `it was signed under TrustNotch key ${p.keyId}, which this version doesn't know`;
   const leaf = trustNotchLeaf({ ...p, account: p.account });
   if (!/^[0-9a-f]{128}$/.test(p.signature) || !cryptoVerify(null, leaf, witnessPubFromRaw(Buffer.from(key, "hex")), Buffer.from(p.signature, "hex"))) return "its signature does not verify";
+  if (!(Date.parse(p.createdAt) <= now + CLOCK_MS)) return `it is dated ${p.createdAt}, which is in the future by this computer's clock`;
   if (p.batch !== undefined) {
     const { index, size, root, path } = p.batch;
     if (!HASH.test(root) || path.length > 64 || !path.every((x) => HASH.test(x))) return "its batch part is malformed";
@@ -150,21 +156,33 @@ function hasFraction(json: string): boolean {
   return false;
 }
 
-// What an entry was sent to TrustNotch as: its own line's hash, or the payload that
-// is the whole entry, or its whole `payload` or `action`. Nothing smaller: a receipt
-// for "ok" says nothing about an amount beside it. And the answers the entry holds.
-function readEntry(line: Buffer): { hashes: Set<string>; held: TrustNotchProof[] } {
-  const hashes = new Set([createHash("sha256").update(line).digest("hex")]);
+// What an entry may have been sent to TrustNotch as.
+interface Sent {
+  hash: string;
+  // The members of the entry that were not in it.
+  unseen: string[];
+  // When that content says it was made, if it says.
+  time?: string | undefined;
+}
+
+// The whole line, the whole entry written out as a payload, or its whole `payload` or
+// `action`; the first of them says most. Nothing smaller: a receipt for "ok" says
+// nothing about an amount beside it. And the answers that the entry holds.
+function readEntry(line: Buffer): { sent: Sent[]; held: TrustNotchProof[] } {
+  const sent: Sent[] = [{ hash: createHash("sha256").update(line).digest("hex"), unseen: [] }];
   const held: TrustNotchProof[] = [];
-  if (line.length > MAX_COMPARED) return { hashes, held };
+  if (line.length > MAX_COMPARED) return { sent, held };
   const text = line.toString("utf8");
   let v: unknown;
   try {
     v = JSON.parse(text);
-    if (!isObj(v) || findDuplicateMember(text) !== null) return { hashes, held };
+    if (!isObj(v) || findDuplicateMember(text) !== null) return { sent, held };
   } catch {
-    return { hashes, held };
+    return { sent, held };
   }
+  const entry = v;
+  const timeOf = (x: unknown): string | undefined => (isObj(x) && typeof x["time"] === "string" ? x["time"] : undefined);
+  sent[0]!.time = timeOf(entry);
   const walk = (x: unknown, depth: number): void => {
     if (!isObj(x) || depth > 4) return;
     try {
@@ -175,19 +193,46 @@ function readEntry(line: Buffer): { hashes: Set<string>; held: TrustNotchProof[]
     }
     for (const y of Object.values(x)) walk(y, depth + 1);
   };
-  walk(v, 0);
-  if (hasFraction(text)) return { hashes, held };
-  const action = v["action"];
-  for (const m of [v, v["payload"], action, isObj(action) ? action["payload"] : undefined]) {
-    if (m === undefined) continue;
+  walk(entry, 0);
+  if (hasFraction(text)) return { sent, held };
+  const beside = (o: Obj, seen: string, prefix = ""): string[] => Object.keys(o).filter((k) => k !== seen).flatMap((k) => unsigned(o[k], prefix + k));
+  const add = (m: unknown, unseen: () => string[]): void => {
+    if (m === undefined) return;
     try {
-      const h = trustNotchPayloadHash(JSON.stringify(m));
-      if (h !== undefined) hashes.add(h);
+      const hash = trustNotchPayloadHash(JSON.stringify(m));
+      if (hash !== undefined) sent.push({ hash, unseen: unseen(), time: timeOf(m) });
     } catch {
       /* nested too deep to write out */
     }
+  };
+  const action = entry["action"];
+  add(entry, () => []);
+  add(entry["payload"], () => beside(entry, "payload"));
+  add(action, () => beside(entry, "action"));
+  if (isObj(action)) add(action["payload"], () => [...beside(entry, "action"), ...beside(action, "payload", "action.")]);
+  return { sent, held };
+}
+
+// The members of TrustNotch's own answer and proof. Anything else in one was put there
+// by someone else.
+const THEIRS = new Set([
+  "id", "account_id", "content_hash", "created_at", "receipt_signature", "receipt_key_id",
+  ...["version", "version.proof_format", "version.leaf_format", "entry", "entry.id", "entry.account_id", "entry.content_hash", "entry.created_at", "leaf_hash"],
+  ...["receipt", "receipt.signature", "receipt.key_id", "inclusion", "inclusion.leaf_index", "inclusion.tree_size", "inclusion.merkle_root", "inclusion.audit_path"],
+  ...["anchor", "anchor.ots_status", "anchor.bitcoin_block_height", "anchor.bitcoin_block_hash", "anchor.bitcoin_tx_id", "anchor.confirmations", "anchor.ots_proof"],
+]);
+
+// What a member adds to the entry that TrustNotch never saw: all of it, or, when it is
+// TrustNotch's own answer, whatever that holds beside its format.
+function unsigned(v: unknown, name: string): string[] {
+  try {
+    if (!isObj(v) || readTrustNotch(v) === undefined) return [name];
+  } catch {
+    return [name];
   }
-  return { hashes, held };
+  const extra = (o: Obj, at: string): string[] =>
+    Object.keys(o).flatMap((k) => (!THEIRS.has(at + k) ? [`${name}.${at}${k}`] : isObj(o[k]) ? extra(o[k], `${at}${k}.`) : []));
+  return extra(v, "");
 }
 const MAX_COMPARED = 1 << 20;
 
@@ -209,6 +254,13 @@ export interface KeepersResult {
   // The witness covers the entry and it holds a good TrustNotch receipt, but what that
   // receipt was given isn't in the entry, so it isn't counted as two keepers.
   unmatched: number[];
+  // The witness covers the entry, and TrustNotch saw only part of it: `unseen` names
+  // the members it never saw. Not counted as two keepers.
+  payloadOnly: { entry: number; unseen: string[] }[];
+  // TrustNotch's receipt is older than the entry can be. Not counted either.
+  misdated: number[];
+  // Entries in older files that weren't given.
+  notGiven: number;
   // Good TrustNotch receipts for content that no entry here has.
   strays: string[];
   witness: CheckResult;
@@ -258,47 +310,114 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   // Entries whose older files weren't given are left out of the comparison.
   const from = q.id === undefined && w.entries > entries.length ? w.entries - entries.length : 0;
   const covered = w.verdict === "UNCHANGED" ? w.coveredThrough : 0;
-  const groups = { both: [] as number[], witnessOnly: [] as number[], trustNotchOnly: [] as number[], neither: [] as number[], unmatched: [] as number[] };
+  const groups = { both: [] as number[], witnessOnly: [] as number[], trustNotchOnly: [] as number[], neither: [] as number[], unmatched: [] as number[], payloadOnly: [] as { entry: number; unseen: string[] }[], misdated: [] as number[] };
   const used = new Set<string>();
-  read.forEach(({ hashes, held }, i) => {
+  const early: string[] = [];
+  const before = good.size === 0 ? null : await seenBefore(q, w);
+  read.forEach(({ sent, held }, i) => {
     const n = from + i + 1;
-    // One receipt stands for one entry.
-    let id: string | undefined;
-    for (const h of hashes) id ??= byHash.get(h)?.find((x) => !used.has(x));
-    if (id !== undefined) {
-      used.add(id);
-      (n <= covered ? groups.both : groups.trustNotchOnly).push(n);
+    // One receipt stands for one entry; the one the entry holds comes first.
+    const own = held.filter((p) => good.has(p.id) && !used.has(p.id)).map((p) => p.id);
+    let match: { id: string; s: Sent; why: string | null } | undefined;
+    for (const s of sent) {
+      const ids = (byHash.get(s.hash) ?? []).filter((x) => !used.has(x)).sort((a, b) => Number(own.includes(b)) - Number(own.includes(a)));
+      for (const id of ids) {
+        if (match?.why === null) break;
+        const why = tooEarly(good.get(id)!, s, before?.(n));
+        if (match === undefined || why === null) match = { id, s, why };
+      }
+    }
+    if (match !== undefined) {
+      used.add(match.id);
+      if (match.why !== null) {
+        groups.misdated.push(n);
+        early.push(`entry ${n}: ${match.why}`);
+      } else if (n > covered) groups.trustNotchOnly.push(n);
+      else if (match.s.unseen.length > 0) groups.payloadOnly.push({ entry: n, unseen: match.s.unseen });
+      else groups.both.push(n);
       return;
     }
-    const own = held.find((p) => good.has(p.id) && !used.has(p.id));
-    if (own !== undefined) used.add(own.id);
-    (own !== undefined ? groups.unmatched : n <= covered ? groups.witnessOnly : groups.neither).push(n);
+    if (own[0] !== undefined) used.add(own[0]);
+    (own[0] !== undefined ? groups.unmatched : n <= covered ? groups.witnessOnly : groups.neither).push(n);
   });
   const strays = [...good.keys()].filter((id) => !used.has(id));
 
-  const total = entries.length;
-  const open = w.notCovered > 0 && total > 0 && w.entries === from + total && w.coveredThrough === w.entries; // text after the last newline
+  const total = from + entries.length;
+  const open = w.notCovered > 0 && entries.length > 0 && w.entries === total && w.coveredThrough === w.entries; // text after the last newline
   const known = w.witness.keyHex === HO_WITNESS.keyHex && w.witness.url === HO_WITNESS.url;
   const wName = known ? "Headless Oracle's witness" : `the witness ${w.witness.name}`;
   const all = total > 0 && groups.both.length === total && !open;
+  const part = groups.payloadOnly;
+  const partSpans = spans(part.map((p) => p.entry));
   const lines: string[] = [];
   if (all) lines.push(`TWO KEEPERS: ${wName} and TrustNotch both vouch for ${total === 1 ? "the one entry" : `all ${total} entries`}.${known ? " They are separate companies." : " Whether the two are separate is for you to judge."}`);
   else if (groups.both.length > 0) lines.push(`TWO KEEPERS FOR SOME: ${wName} and TrustNotch both vouch for ${spans(groups.both)}${groups.both.length < total ? `, not for all ${total}` : ""}.`);
+  else if (part.length > 0) lines.push(`PAYLOAD ONLY: ${wName} vouches for ${partSpans} whole, TrustNotch only for part of ${part.length === 1 ? "it" : "each"}.`);
   else lines.push("NOT TWO KEEPERS: no entry is vouched for by both.");
+  if (from > 0) lines.push(`NOT CHECKED: ${from === 1 ? "entry 1 is" : `entries 1 to ${from} are`} in older files that were not given. Give those files first.`);
+  if (part.length > 0) {
+    lines.push(`Payload only: ${partSpans}. TrustNotch never saw ${part.slice(0, 5).map((p) => `${names(p.unseen)} (entry ${p.entry})`).join("; ")}${part.length > 5 ? "; ..." : ""}. To have two keepers for all of an entry, send TrustNotch the whole line.`);
+  }
   if (groups.witnessOnly.length > 0) lines.push(`Only ${wName}: ${spans(groups.witnessOnly)}.`);
-  if (groups.trustNotchOnly.length > 0) lines.push(`Only TrustNotch: ${spans(groups.trustNotchOnly)}.`);
+  if (groups.trustNotchOnly.length > 0) lines.push(`Only TrustNotch, for all or part of it: ${spans(groups.trustNotchOnly)}.`);
   if (groups.unmatched.length > 0) lines.push(`A TrustNotch receipt is in the entry, but not for anything the entry says as a whole, so it doesn't count: ${spans(groups.unmatched)}. Keep the exact payload you sent beside it, as "payload".`);
   if (groups.neither.length > 0) lines.push(`Nobody outside: ${spans(groups.neither)}.`);
+  for (const e of early.slice(0, 5)) lines.push(`TrustNotch's date DOESN'T FIT, so its receipt doesn't count: ${e}.`);
+  if (early.length > 5) lines.push(`${early.length - 5} more dates don't fit.`);
   if (open) lines.push("There is more text after the last entry; nobody outside vouches for it.");
   if (strays.length > 0) lines.push(`TrustNotch vouches for ${strays.length} entr${strays.length === 1 ? "y" : "ies"} that ${strays.length === 1 ? "is" : "are"} not in this log (${strays.slice(0, 3).join(", ")}${strays.length > 3 ? ", ..." : ""}). They may belong to another log of the same account, or were left out or changed here.`);
   for (const b of bad.slice(0, 5)) lines.push(`TrustNotch receipt NOT USED: ${b}.`);
   if (bad.length > 5) lines.push(`${bad.length - 5} more TrustNotch receipts were not used.`);
-  if (good.size > 0) lines.push(`TrustNotch account: ${account}. Its receipts verify under TrustNotch's published key.`);
+  if (good.size > 0) {
+    const dates = [...good.values()].map((p) => p.createdAt).sort();
+    lines.push(`TrustNotch account: ${account}. Its receipts verify under TrustNotch's published key. ${dates.length === 1 ? `Its date: ${dates[0]}.` : `Their dates: ${dates[0]} to ${dates.at(-1)}.`}`);
+    if (before === null) lines.push("TrustNotch's dates were NOT COMPARED with the log's receipts, which could not be read again.");
+  }
   const blocks = [...good.values()].map(trustNotchBlock).filter((b) => b !== null);
   if (blocks.length > 0) lines.push(`${blocks.length} of ${good.size} TrustNotch proofs claim a Bitcoin block (first: ${blocks[0]!.height}, merkle root ${blocks[0]!.merkleRoot}). Compare it with any block explorer.`);
   lines.push("", `${wName}: ${w.text}`, "", "What each one shows: TrustNotch's receipt is for one entry by itself. The witness's is for the whole log so far, so it also shows each entry's place, and an entry taken out after its receipt.");
-  const exit = w.exit === EXIT.changed || w.exit === EXIT.shorter ? w.exit : all && strays.length === 0 && bad.length === 0 ? EXIT.ok : EXIT.waiting;
-  return { exit, text: lines.join("\n"), ...groups, strays, witness: w };
+  const fine = all && strays.length === 0 && bad.length === 0 && before !== null;
+  const exit = w.exit === EXIT.changed || w.exit === EXIT.shorter ? w.exit : !fine ? EXIT.waiting : w.offline === true ? EXIT_NOT_ASKED : EXIT.ok;
+  return { exit, text: lines.join("\n"), ...groups, notGiven: from, strays, witness: w };
+}
+
+// A program may ask TrustNotch first and write its entry afterwards, or export its log
+// now and then. More than this is another occasion with the same content.
+const WRITTEN_LATE_MS = 3_600_000;
+
+interface Seen {
+  count: number;
+  at: string;
+}
+
+// Why a TrustNotch receipt is older than the entry it is offered for, or null.
+function tooEarly(p: TrustNotchProof, s: Sent, before: Seen | undefined): string | null {
+  const at = Date.parse(p.createdAt);
+  if (s.time !== undefined && Date.parse(s.time) - at > CLOCK_MS) return `TrustNotch signed on ${p.createdAt}, and what it signed for says it was made on ${s.time}`;
+  if (before !== undefined && Date.parse(before.at) - at > WRITTEN_LATE_MS) return `TrustNotch signed on ${p.createdAt}, and on ${before.at} the log had ${before.count === 1 ? "1 entry" : `${before.count} entries`} and not this one, so that receipt is for an earlier entry that said the same`;
+  return null;
+}
+
+// For each entry, the last receipt from before it was in the log. Entries are asked for
+// in order. Null when the receipts can't be had.
+async function seenBefore(q: KeepersRequest, w: Awaited<ReturnType<typeof checkFiles>>): Promise<((n: number) => Seen | undefined) | null> {
+  let rows: readonly unknown[] = q.receipts !== undefined ? parseEvidence(q.receipts).receipts : q.id === undefined ? readReceipts(stateDirFor(q.paths.at(-1)!)) : [];
+  if (rows.length === 0 && q.offline !== true) {
+    const got = await collectReceiptsFromWitness(w.witness.url, w.id.kid, w.id.sessionId);
+    if (!got.ok) return null;
+    rows = got.receipts;
+  }
+  const seen = (rows.filter((r) => receiptFault(r, w.id, w.witness) === null) as WitnessReceipt[]).map((r) => ({ count: countOf(r), at: r["received_at"]! })).sort((a, b) => a.count - b.count);
+  let i = 0;
+  return (n) => {
+    while (i < seen.length && seen[i]!.count < n) i++;
+    return seen[i - 1];
+  };
+}
+
+function names(n: readonly string[]): string {
+  const shown = n.slice(0, 6).map((x) => JSON.stringify(x.length > 60 ? `${x.slice(0, 57)}...` : x));
+  return shown.join(", ") + (n.length > 6 ? ` and ${n.length - 6} more` : "");
 }
 
 // "entries 1 to 3, 7"

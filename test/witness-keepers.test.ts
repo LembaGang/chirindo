@@ -3,13 +3,13 @@
 // key made for the run; the leaf is checked against the example in their docs.
 
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
 import { checkKeepers, readTrustNotch, trustNotchFault, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
-import { openWitnessedLog } from "../src/witness-log/log.js";
+import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
 import { LogTree } from "../src/witness-log/tree.js";
 
 let root: string;
@@ -35,8 +35,9 @@ beforeEach(() => void (log = join(mkdtempSync(join(root, "t-")), "agent.log")));
 const sha = (x: string) => createHash("sha256").update(x, "utf8").digest("hex");
 let n = 0;
 // What POST /v1/logs answers, and the whole proof for it.
-function trustNotch(contentHash: string, others = 0) {
-  const e = { id: `01a015d7-2d97-74d2-9d02-${String(++n).padStart(12, "0")}`, account, contentHash, createdAt: "2026-12-22T17:06:58.582994Z" };
+const at = (ms = 0) => new Date(Date.now() + ms).toISOString().replace("Z", "000Z");
+function trustNotch(contentHash: string, others = 0, createdAt = at()) {
+  const e = { id: `01a015d7-2d97-74d2-9d02-${String(++n).padStart(12, "0")}`, account, contentHash, createdAt };
   const leaf = trustNotchLeaf(e);
   const sig = sign(null, leaf, k);
   const t = new LogTree();
@@ -96,11 +97,25 @@ describe("TrustNotch's format", () => {
   });
 });
 
+async function ids(p: string): Promise<string> {
+  const l = await LogWriter.open({ path: p, witness: opts });
+  l.close();
+  return l.logId;
+}
+
+// A log that another program writes.
+async function written(entries: unknown[]): Promise<void> {
+  writeFileSync(log, entries.map((e) => JSON.stringify(e) + "\n").join(""));
+  const l = await LogWriter.open({ path: log, witness: opts });
+  await l.cover();
+  l.close();
+}
+
 describe("two keepers for one log", () => {
   it("says so only when both vouch for every entry", async () => {
-    const got = await record([{ refund: "R-1" }, { refund: "R-2" }, "words"]);
+    await written([{ step: 1, refund: "R-1" }, { refund: "R-2" }, "words"]);
     // One sent as the line's hash, one as its payload, one as the hash of the words.
-    const proofs = [trustNotch(sha(got[0]!.line)), trustNotch(sha('{"refund":"R-2"}'), 3), trustNotch(sha('"words"'))].map((t) => t.proof);
+    const proofs = [trustNotch(sha('{"step":1,"refund":"R-1"}')), trustNotch(sha('{"refund":"R-2"}'), 3), trustNotch(sha('"words"'))].map((t) => t.proof);
     const file = log + ".proofs";
     writeFileSync(file, proofs.map((p) => JSON.stringify(p)).join("\n"));
     const all = await checkKeepers({ paths: [log], witness: opts, proofs: file, keys });
@@ -126,9 +141,9 @@ describe("two keepers for one log", () => {
   });
   it("a log that keeps the payload beside TrustNotch's answer needs no other file", async () => {
     const payload = { tool: "refund", id: "R-1" };
-    await record([{ payload, trustnotch: trustNotch(sha('{"id":"R-1","tool":"refund"}')).answer }]);
+    await written([{ payload, trustnotch: trustNotch(sha('{"id":"R-1","tool":"refund"}')).answer }]);
     const r = await checkKeepers({ paths: [log], witness: opts, account, keys });
-    expect(r).toMatchObject({ exit: 0, both: [1] });
+    expect(r).toMatchObject({ exit: 0, both: [1], payloadOnly: [] });
     expect(r.text).toContain(`TrustNotch account: ${account}`);
     const none = await checkKeepers({ paths: [log], witness: opts, keys });
     expect(none).toMatchObject({ exit: 5, both: [] });
@@ -154,6 +169,83 @@ describe("two keepers for one log", () => {
     const other = await checkKeepers({ paths: [log], witness: opts, proofs: file, account: account.replace("01a0", "01a1"), keys });
     expect(other.both).toEqual([]);
     expect(other.text).toContain("for another TrustNotch account");
+  });
+  it("says payload only when TrustNotch saw only part of an entry, and names the rest", async () => {
+    const ok = () => trustNotch(sha('"ok"')).answer;
+    const odd = { ...ok(), amount: "1000000.00" };
+    await written([
+      { payload: "ok", amount: "1000000.00", to: "someone", trustnotch: ok() },
+      { action: "ok", time: "2020-01-01T00:00:00Z", trustnotch: ok() },
+      { action: { payload: "ok", amount: "9" }, nonce: "x", trustnotch: ok() },
+      { payload: "ok", trustnotch: odd },
+      { payload: "ok", trustnotch: ok() },
+    ]);
+    const r = await checkKeepers({ paths: [log], witness: opts, account, keys });
+    expect(r).toMatchObject({
+      exit: 5,
+      both: [5],
+      payloadOnly: [
+        { entry: 1, unseen: ["amount", "to"] },
+        { entry: 2, unseen: ["time"] },
+        { entry: 3, unseen: ["nonce", "action.amount"] },
+        { entry: 4, unseen: ["trustnotch.amount"] },
+      ],
+    });
+    expect(r.text).toContain('Payload only: entries 1 to 4. TrustNotch never saw "amount", "to" (entry 1)');
+    await record([{ payload: "ok", trustnotch: ok() }]); // the time and the nonce are the log's own
+    expect((await checkKeepers({ paths: [log], witness: opts, account, keys })).payloadOnly.at(-1)).toEqual({ entry: 6, unseen: ["time", "nonce"] });
+  });
+  it("is never a yes while entries in older files are unchecked", async () => {
+    await written([{ n: 1 }, { n: 2 }]);
+    const l = await LogWriter.open({ path: log, witness: opts });
+    renameSync(log, log + ".1");
+    writeFileSync(log, JSON.stringify({ payload: "ok", trustnotch: trustNotch(sha('"ok"')).answer }) + "\n");
+    l.readNew(0);
+    await l.cover();
+    l.close();
+    const r = await checkKeepers({ paths: [log], witness: opts, account, keys });
+    expect(r).toMatchObject({ exit: 5, both: [3], notGiven: 2 });
+    expect(r.text).toContain("TWO KEEPERS FOR SOME");
+    expect(r.text).toContain("NOT CHECKED: entries 1 to 2 are in older files that were not given");
+    const whole = await checkKeepers({ paths: [log + ".1", log], witness: opts, account, keys });
+    expect(whole).toMatchObject({ exit: 5, both: [3], witnessOnly: [1, 2], notGiven: 0 });
+  });
+  it("prints TrustNotch's dates and counts none that can't be right", async () => {
+    const DAY = 86_400_000;
+    const file = log + ".proofs";
+    const give = (...t: ReturnType<typeof trustNotch>[]) => writeFileSync(file, JSON.stringify(t.map((x) => x.proof)));
+    const [first] = await record([{ step: "a" }]);
+    const good = trustNotch(sha(first!.line));
+    give(good);
+    const ok = await checkKeepers({ paths: [log], witness: opts, proofs: file, keys });
+    expect(ok.exit).toBe(0);
+    expect(ok.text).toContain(`Its date: ${good.proof.entry.created_at}`);
+    give(trustNotch(sha(first!.line), 0, at(2 * DAY)));
+    const future = await checkKeepers({ paths: [log], witness: opts, proofs: file, keys });
+    expect(future).toMatchObject({ exit: 5, both: [], witnessOnly: [1] });
+    expect(future.text).toContain("which is in the future");
+    give(trustNotch(sha(first!.line), 0, at(-DAY)));
+    const older = await checkKeepers({ paths: [log], witness: opts, proofs: file, keys });
+    expect(older).toMatchObject({ exit: 5, both: [], misdated: [1] });
+    expect(older.text).toContain("says it was made on");
+    // The second "ok" can't rest on a receipt from long before the log held it.
+    writeFileSync(log + "2", "ok\n");
+    for (const more of ["", "ok\n"]) {
+      writeFileSync(log + "2", readFileSync(log + "2", "utf8") + more);
+      const l = await LogWriter.open({ path: log + "2", witness: opts });
+      await l.cover();
+      l.close();
+    }
+    const old = trustNotch(sha("ok"), 0, at(-2 * DAY));
+    const id = await ids(log + "2");
+    give(old, trustNotch(sha("ok"), 0, at(-DAY)));
+    for (const auditor of [{}, { id }]) {
+      const r = await checkKeepers({ paths: [log + "2"], witness: opts, proofs: file, keys, ...auditor });
+      expect(r).toMatchObject({ exit: 5, both: [1], misdated: [2] });
+      expect(r.text).toContain("for an earlier entry that said the same");
+    }
+    give(old, trustNotch(sha("ok")));
+    expect(await checkKeepers({ paths: [log + "2"], witness: opts, proofs: file, keys })).toMatchObject({ exit: 0, both: [1, 2] });
   });
   it("goes on past anything crafted in the log or the proofs", async () => {
     const file = log + ".proofs";
