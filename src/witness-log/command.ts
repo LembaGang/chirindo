@@ -13,7 +13,7 @@ import { erase } from "./erase.js";
 import { REASONS, keyLines, readErased } from "./erased.js";
 import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog } from "./files.js";
 import { checkKeepers } from "./keepers.js";
-import { KnownWitness } from "./known.js";
+import { KnownWitness, keyUnknown } from "./known.js";
 import { LogWriter, POLL_MS, Pump, Reopen, TakenOver, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
 import { olderFiles } from "./older.js";
@@ -673,8 +673,8 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   return EXIT.ok;
 }
 
-const waiting = (io: WitnessCliIo) => (ms: number, got: number): void =>
-  io.err(`The witness asks to wait ${Math.ceil(ms / 1000)} s before it lists more of this log's receipts. ${got} read so far; going on by itself.\n`);
+const waiting = (io: WitnessCliIo) => (ms: number, got: number | null): void =>
+  io.err(`The witness asks to wait ${Math.ceil(ms / 1000)} s before it ${got === null ? "says whether its key was replaced. Going" : `lists more of this log's receipts. ${got} read so far; going`} on by itself.\n`);
 
 interface CheckFlags {
   from: number | undefined;
@@ -721,7 +721,7 @@ async function batches(path: string | undefined, json: boolean, w: WitnessOption
   const ev = path === undefined ? null : evidenceBeside(path);
   const witness = witnessNamed(w, dir === undefined ? undefined : loadIdentity(dir).witness);
   void witness.history; // says so when there is no key to check with
-  await witness.ask();
+  await witness.ask(undefined, undefined, (ms) => waiting(io)(ms, null));
   witness.learn(ev?.handovers ?? []);
   const known: Strings[] = dir === undefined || ev === null ? [] : [...keptStatements(dir), ...ev.statements, ...usableProofs(ev.proofs, ev.receipts, witness).good.map((g) => g.statement)];
   for (const s of known) {
@@ -798,7 +798,7 @@ async function verify(path: string, o: { entry: string | undefined; receipts: st
     throw new WitnessLogError(EXIT.usage, `NOT CHECKED: this receipt names the witness ${quoted(says)}. If you know that witness and its key, add --witness <url> --witness-key <key> --witness-name <name>.`);
   }
   void witness.history;
-  if (!o.offline) await witness.ask();
+  if (!o.offline) await witness.ask(undefined, undefined, (ms) => waiting(io)(ms, null));
   if (o.receipts !== undefined) witness.learn(readEvidence(o.receipts, true, !o.noLimits).handovers);
   // After a theft of the witness's key, the batches up to its last genuine one decide.
   const stolen = witness.history.eras.find((e) => e.end?.reason === "key_stolen")?.end;
@@ -836,7 +836,7 @@ async function verify(path: string, o: { entry: string | undefined; receipts: st
   if (o.offline) {
     base(EXIT.offline, " The witness was NOT asked.");
     notes.push("Not asked whether the witness's signing key has been replaced since.");
-  } else if (!witness.asked) found.push({ exit: EXIT.unreachable, verdict: "NOT CHECKED", first: `NOT CHECKED: it isn't known whether the witness's signing key has been replaced since: the witness gave no answer to that at ${quoted(witness.url)}. To check without it: --offline.` });
+  } else if (!witness.asked) found.push({ exit: EXIT.unreachable, verdict: "NOT CHECKED", first: `NOT CHECKED: ${keyUnknown(witness)}. To check without it: --offline.` });
   base(r.entryChecked ? EXIT.ok : EXIT.waiting);
   const { exit, verdict: said, text: all } = conclude(found, notes);
   if (o.json) {

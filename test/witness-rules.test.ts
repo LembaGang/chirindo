@@ -325,6 +325,21 @@ describe("a log that goes on from another", () => {
     expect(k.err).toContain("asks to wait 1 s");
     expect(k.code).toBe(5);
   });
+
+  it("the question about the witness's key waits too, and an answer that never comes is named", async () => {
+    const l = new SealedLog().add("a", "b");
+    const rows = honest(l, [2]);
+    w.rows = rows;
+    const path = put(fresh(), "a.log", textOf(l), proofRows(l, rows));
+    let asked = 0;
+    w.hook = (at) => (at === "/v1/witness/keys" && asked++ === 0 ? { status: 429, body: { error: "RATE_LIMITED" }, headers: { "retry-after": "1" } } : undefined);
+    const r = await check(path, { id: l.id });
+    expect(asked).toBe(2);
+    expect(r.err).toContain("The witness asks to wait 1 s before it says whether its key was replaced.");
+    expect(r.code).toBe(0);
+    w.hook = (at) => (at === "/v1/witness/keys" ? { status: 429, body: {}, headers: { "retry-after": "600" } } : undefined);
+    expect(await check(path, { id: l.id })).toMatchObject({ code: 3, first: expect.stringContaining("gave no answer to that (the witness answered 429)") });
+  });
 });
 
 describe("one worst finding", () => {

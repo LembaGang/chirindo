@@ -7,6 +7,7 @@ import { escaped, quoted } from "./say.js";
 import { allStrings, keyHash, objectHash, signatureHolds, type Strings } from "./signed.js";
 import { EXIT, WitnessLogError } from "./state.js";
 import { getJson } from "./fetch.js";
+import { MAX_WAITS, MAX_WAIT_MS } from "../witness.js";
 
 export class KnownWitness {
   private pins: PinnedWitness;
@@ -17,6 +18,8 @@ export class KnownWitness {
   private made: KeyHistory | undefined;
   // Whether the witness was asked for its key changes, and answered.
   asked = false;
+  // Why it didn't, in words of our own.
+  why = "its answer holds no list";
 
   constructor(pins: PinnedWitness, statements: readonly unknown[] = []) {
     this.pins = pins;
@@ -122,9 +125,18 @@ export class KnownWitness {
     return keyAt(this.history, r["received_at"]!).id === r["public_key_id"];
   }
 
-  // Asks the witness for every change of its key. Returns those that are new.
-  async ask(timeoutMs = 10_000, stop?: AbortSignal): Promise<Strings[]> {
-    const got = await getJson(`${this.url}/v1/witness/keys`, timeoutMs, 1 << 20, stop);
+  // Asks the witness for every change of its key. Returns those that are new. With onWait it
+  // waits when the witness asks for that, as the list of receipts does: both share one limit.
+  async ask(timeoutMs = 10_000, stop?: AbortSignal, onWait?: (ms: number) => void): Promise<Strings[]> {
+    let got = await getJson(`${this.url}/v1/witness/keys`, timeoutMs, 1 << 20, stop);
+    for (let waits = 0; onWait !== undefined && waits < MAX_WAITS && (got.status === 429 || got.status === 503); waits++) {
+      const ms = (got.kind === "none" ? got.waitMs : undefined) ?? 1_000 * 2 ** waits;
+      if (ms > MAX_WAIT_MS) break;
+      onWait(ms);
+      await new Promise((go) => setTimeout(go, ms));
+      got = await getJson(`${this.url}/v1/witness/keys`, timeoutMs, 1 << 20, stop);
+    }
+    if (got.kind === "none") this.why = got.why;
     const list = got.kind === "ok" ? got.body["handovers"] : undefined;
     // Another witness may do without this route: then it has never changed its key, as far as
     // it says. No other answer than a list says so.
@@ -132,6 +144,8 @@ export class KnownWitness {
     return Array.isArray(list) ? this.learn(list) : [];
   }
 }
+
+export const keyUnknown = (w: KnownWitness): string => `it isn't known whether the witness's signing key has been replaced since: the witness at ${quoted(w.url)} gave no answer to that (${w.why})`;
 
 export function noKey(p: { name: string }): string {
   return p.name === HEADLESS_ORACLE.name

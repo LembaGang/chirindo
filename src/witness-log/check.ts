@@ -14,7 +14,7 @@ import { hashOfLine, type Erased } from "./erased.js";
 import { Entries, readLog, type FileEntries } from "./files.js";
 import { judgeReceipts, type InBatch, type Judged } from "./handover.js";
 import { oneHistory, type History } from "./history.js";
-import { KnownWitness } from "./known.js";
+import { KnownWitness, keyUnknown } from "./known.js";
 import { comparePart, type FileStart } from "./partial.js";
 import { HEADLESS_ORACLE } from "./pins.js";
 import { evidenceBeside, proofFileFor, proofFileLogId, readEvidence, type Evidence } from "./prooffile.js";
@@ -61,8 +61,9 @@ export interface CheckInput {
   offline?: boolean | undefined;
   // What the owner's proof file is called, for the texts.
   proofFile?: string;
-  // Told when the witness asks to wait: how long, and how many receipts it has listed.
-  onWait?: ((ms: number, got: number) => void) | undefined;
+  // Told when the witness asks to wait: how long, and how many receipts it has listed, or null
+  // when it was asked about its key.
+  onWait?: ((ms: number, got: number | null) => void) | undefined;
 }
 
 // ERASED: the owner took the content of some entries out, and nothing else was changed.
@@ -184,11 +185,11 @@ async function listOf(witness: KnownWitness, id: LogId, o: Pick<CheckInput, "off
     if (e instanceof NoList) return { none: not(EXIT.unreachable, `the witness could not be asked (${quotedTo(400, e.message)}).`) };
     throw e;
   }
-  await witness.ask();
+  await witness.ask(undefined, undefined, (ms) => o.onWait?.(ms, null));
   return { rows };
 }
 
-const KEYS_UNASKED: Found = not(EXIT.unreachable, "it isn't known whether the witness's signing key has been replaced since: the witness gave no answer to that. If a key was stolen, only that answer shows it. Check again later.");
+const keysUnasked = (w: KnownWitness): Found => not(EXIT.unreachable, `${keyUnknown(w)}. If a key was stolen, only that answer shows it. Check again later.`);
 
 function age(facts: Facts, maxAgeMs: number): Found {
   const { lastSeen } = facts;
@@ -211,7 +212,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
     found.push({ ...list.none, more: [`With the log's proof file, ${quoted(o.proofFile ?? "<log>.witness")}, it can be checked without the witness: --offline.`] });
     return seen;
   }
-  if (!offline && !witness.asked) found.push(KEYS_UNASKED);
+  if (!offline && !witness.asked) found.push(keysUnasked(witness));
 
   // The receipts by themselves.
   const { aside, judged, unlisted } = await sortOut(o, list.rows);
@@ -699,7 +700,7 @@ export async function checkSilence(q: { id: string; maxAgeMs: number; witness?: 
   const list = await listOf(witness, id, q, true);
   if ("none" in list) found.push(list.none);
   else {
-    if (!witness.asked) found.push(KEYS_UNASKED);
+    if (!witness.asked) found.push(keysUnasked(witness));
     const { judged, aside } = await sortOut({ id, witness }, list.rows.slice(-1));
     const r = judged.good[0];
     if (r !== undefined) {

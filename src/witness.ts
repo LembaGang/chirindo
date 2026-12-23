@@ -446,8 +446,8 @@ export interface ListOptions {
 }
 
 // A longer wait than this is given up at once, and so is a page after three of them.
-const MAX_WAIT_MS = 120_000;
-const MAX_WAITS = 3;
+export const MAX_WAIT_MS = 120_000;
+export const MAX_WAITS = 3;
 
 // The witness's receipts for one log or chain, a page at a time. Throws NoList.
 export async function* receiptPages(baseUrl: string, kid: string, sessionId: string, o: ListOptions = {}): AsyncGenerator<unknown[], void> {
