@@ -291,6 +291,29 @@ describe("rotation", () => {
     expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining("agent.log.1.gz") });
     expect((await run([log], {}, [log + ".1.gz"])).out).toContain("WITNESSED: 4 entries");
   });
+  it("a log that was empty when it was last seen asks about a file that was written and rotated since", async () => {
+    writeFileSync(log, "");
+    await run([log]);
+    await new Promise((r) => setTimeout(r, 20));
+    writeFileSync(`${log}.new`, "a\n");
+    renameSync(`${log}.new`, `${log}.1`);
+    writeFileSync(`${log}.new`, "b\n");
+    renameSync(`${log}.new`, log);
+    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining('which files belong to it: "agent.log.1".') });
+  });
+  it("emptied in place beside two copies that begin like it: it asks which one it was", async () => {
+    writeFileSync(log, "a\nb\n");
+    const l = await LogWriter.open({ path: log, witness: w.opts });
+    try {
+      writeFileSync(`${log}.1`, "a\nb\nc\n");
+      writeFileSync(`${log}.2`, "a\nb\nd\n");
+      writeFileSync(log, "");
+      expect(() => l.readNew(0)).toThrow(/isn't certain which files belong to it: "agent\.log\.\d", "agent\.log\.\d"\./);
+      expect(l.tree.size).toBe(2);
+    } finally {
+      l.close();
+    }
+  });
   it("older files that are on record already are no question", async () => {
     writeFileSync(log, "service started\n");
     const l = await open();
