@@ -22,10 +22,10 @@ last entry when a receipt covers exactly it, since copying can drop a final newl
 
 ## 2. The hash
 
-The RFC 6962 section 2.1 Merkle tree over the entries, with SHA-256:
+The RFC 6962 section 2.1 Merkle tree over the SHA-256 hashes of the entries, with SHA-256:
 
 ```
-leaf(e)    = SHA-256(0x00 || e)
+leaf(e)    = SHA-256(0x00 || SHA-256(e))
 node(l, r) = SHA-256(0x01 || l || r)
 ```
 
@@ -129,7 +129,7 @@ its ID rules that out for the receipts compared, because only one version can fi
 **Neighbours.** A path contains the leaf hashes of other entries. Someone who can guess a whole
 neighbouring entry byte for byte can confirm the guess. Entries written by this package carry a
 random `nonce`, which prevents that. Add one to entries you write yourself if they are guessable. The
-same goes for a log of one entry: its root is that entry's hash, and anyone with the log ID can read it.
+same goes for a log of one entry: its root is made from that entry alone, and anyone with the log ID can read it.
 
 ## 4. Tying the witness's receipts to Bitcoin
 

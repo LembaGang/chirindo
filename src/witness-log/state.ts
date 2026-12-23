@@ -231,10 +231,11 @@ function writeIdentity(dir: string, privateKey: KeyObject, sessionId: string, w:
 
 // Written beside and renamed, so a stopped process never leaves half a file. The
 // name is new each time and the file must not exist, so a planted link isn't followed.
-export function replaceFile(dir: string, name: string, text: string | Buffer): void {
+// `flush`: on the disk before it returns.
+export function replaceFile(dir: string, name: string, text: string | Buffer, flush = false): void {
   const tmp = file(dir, `${name}.${randomUUID()}`);
   try {
-    writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+    writeFileSync(tmp, text, { mode: 0o600, flag: "wx", flush });
     renameSync(tmp, file(dir, name));
   } catch (e) {
     rmSync(tmp, { force: true });
@@ -412,7 +413,7 @@ export function readPlace(dir: string, id?: Identity): Place {
 
 export function writePlace(dir: string, id: Identity, p: Place): void {
   const o = { segment_start: p.start, file: p.file, next: p.next, starts: p.starts.slice(-50), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll };
-  replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n");
+  replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n", true);
 }
 
 function macOf(id: Identity, o: object): string {

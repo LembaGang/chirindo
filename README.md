@@ -129,6 +129,14 @@ check with it.
 Entries from the last hours have a receipt but no Bitcoin proof yet; `--bitcoin` then says up to which entry
 it confirms, and exits 5.
 
+**Long logs and busy witnesses.** The hashes of a log's entries are kept beside it, so a log of a million
+entries is gone on with in under a second (0.3 s and 90 MB on our test machine; `check` reads everything and took
+5 s). Before each receipt the current file is compared with what was read from it, and so is each file that was
+just rotated: an old entry that was changed meanwhile stops the log before anything new is signed. When the
+witness asks to wait (429 or 503), the program waits as told, says so, and goes on from the same place; after
+three waits in a row, or one of more than two minutes, it gives up with exit 3. It asks only for receipts it doesn't have yet, and once a
+day for all of them.
+
 **How many receipts.** Any number of entries is free: a receipt covers everything written until then. One
 log asks for at most 40 receipts at once and then one every three minutes. Headless Oracle's witness
 gives each log an allowance of its own for that, 600 new receipts a day, without an account (from the
@@ -137,13 +145,21 @@ that is busier still gets every entry covered, but an entry can wait up to three
 `require` refuses in the meantime. With two entries a refund, as above, that is 20 refunds in a burst. If your agent must not stop when the witness can't be reached or
 its safety limit over all free callers is used up, don't use `require`: the entry is written either way and the next receipt
 covers it. An [Evidence plan key](#witness-accounts-v05-optional) in `CHIRINDO_WITNESS_ACCOUNT_KEY`
-has a quota of its own.
+has a quota of its own, and the pace follows it: a fifth of the day's quota at once and the rest over the day. The key
+is sent only to Headless Oracle's address, or to a witness that you name on the command line, in the environment or
+in code. If only a log's folder names another witness, the key is held back and the program says so.
 
-**Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. The old
-file is read until it has been quiet for five seconds, and rotations that nothing watched are followed
-through the files beside the log (`agent.log.1`, `agent-20261222.log`, gzipped too). Files kept elsewhere or
-under other names are given with `--rotated <file>`, once for each, oldest first. Rotating by copying
-and emptying (`copytruncate`) can lose lines; don't use it. Whoever checks the log needs all its files.
+**Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. While the log is
+watched, the renamed file is read on until it has been quiet for five seconds, wherever it was moved, and no other
+file is. A rotation that nothing watched is followed when it is certain which file was read last (`agent.log.1`,
+`agent-20261222.log`, gzipped too, also in a folder beside the log). When other files may have come in between, or
+two look the same, it stops, names them and sends nothing: name those that belong to the log with
+`--rotated <file>`, once for each, oldest first. Files kept elsewhere or under other names are given the same way.
+Rotating by copying and emptying (`copytruncate`) can lose lines; don't use it. Whoever checks the log needs all its
+files.
+
+**Keep it running.** [`examples/keep-running`](examples/keep-running/) has a systemd unit and a container recipe. A
+second `--follow` on the same log waits and takes over when the first one ends.
 
 **Containers.** Keep the log, with the `.witness/` folder beside it, on a disk that lasts. If only that
 folder can be lost, because the log is written out whole each time (a database export), set
@@ -152,7 +168,7 @@ any machine. One log, one place. Several jobs may export the same table when its
 the order they commit, as in the Postgres example, since they then write the same log. Two different
 logs under one ID are a fork: the witness signs only for the one that comes first, and the other stops
 with a plain message. (An older witness signs for both. Then the copy that notices stops at once and the
-other at its next start or within 25 receipts, and the record can't be mended.)
+other within a day, and the record can't be mended.)
 
 **Two keepers.** A witness is one company with one key, ours included. When a log matters, let two
 keepers that have nothing to do with each other vouch for it: then neither can be leaned on, fail or

@@ -329,7 +329,9 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
       try {
         return await watch(path, older, witness, lock, () => stop, io);
       } catch (e) {
-        if (!(e instanceof TakenOver)) throw e;
+        // Between two files of a rotation: the program that writes the log makes the next.
+        const between = hasState(stateDirFor(path)) && !existsSync(path);
+        if (!(e instanceof TakenOver) && !between) throw e;
         looks = 0;
       }
       older = []; // taken in by now

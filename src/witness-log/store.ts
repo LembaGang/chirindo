@@ -10,7 +10,7 @@
 // `leaves` is written first. What a process stopped in the middle of a write leaves
 // behind is cut off, and what is missing in `tree` is made from `leaves`.
 
-import { closeSync, existsSync, fstatSync, ftruncateSync, openSync, readSync, statSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { EXIT, WitnessLogError, replaceFile } from "./state.js";
 import { HASH, HashList, HashTree, leafAt, nodeHash } from "./tree.js";
@@ -147,6 +147,11 @@ export class LogStore extends HashTree {
     this.leaves = open(join(this.dir, LEAVES));
     this.resume(0, "");
     yield* this.remake();
+  }
+
+  // Before anything says that these entries are on record. `tree` can be made again.
+  flush(): void {
+    fsyncSync(this.leaves);
   }
 
   // SHA-256 of the entries from+1 to `to`.

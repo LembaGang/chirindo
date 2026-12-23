@@ -74,6 +74,7 @@ const DAY_MS = 86_400_000;
 // takes a fraction of a second.
 const SHORT_ENTRIES = 20_000;
 const SHORT_RECEIPTS = 500;
+const SMALL_BYTES = 4 << 20;
 // Requests one receipt may take: the witness can name another last receipt than the
 // one kept here, and the proof is then made again from that one.
 const MAX_TRIES = 4;
@@ -183,8 +184,8 @@ export class LogWriter {
   private file = 0; // counts the files read, and one that was emptied as a new one
   private foreign = true; // another program wrote since the file was last compared
   // Files seen at the path since, still open, and how the one before each lost its name.
-  private next: { fd: number; ino: bigint; before: ReturnType<typeof fateOf> }[] = [];
-  private quietSince = 0; // since when nothing was added to the file that lost its name
+  private next: { fd: number; ino: bigint; before: ReturnType<typeof fateOf>; at: number }[] = [];
+  private grewAt = 0; // when something was last added to the current file
   private sinceAsked = Infinity; // receipts since the witness was asked for newer ones
   // Files read to their end, for a while: lines may still come, and an entry changed in
   // one shows before the next receipt.
@@ -344,8 +345,7 @@ export class LogWriter {
   }
 
   private rewind(): false {
-    closeSync(this.fd);
-    this.openFile();
+    this.openFile(false, this.fd);
     return false;
   }
 
@@ -502,8 +502,7 @@ export class LogWriter {
     this.have.add(r["signature"]);
   }
 
-  // `make`: a program that rotates the log may take the file away at any moment.
-  private openFile(make = true, fd?: number): void {
+  private openFile(make: boolean, fd?: number): void {
     try {
       this.fd = fd ?? openSync(this.path, make ? constants.O_RDONLY | constants.O_CREAT : "r", 0o600);
     } catch (e) {
@@ -560,6 +559,7 @@ export class LogWriter {
   // CHANGED or SHORTER when the file was rewritten: a rewritten log must not get
   // another receipt.
   readNew(graceMs = ROTATE_GRACE_MS): void {
+    if (this.fault !== null) throw this.fault;
     try {
       this.look(graceMs);
     } catch (e) {
@@ -578,10 +578,9 @@ export class LogWriter {
     const before = this.offset;
     this.take();
     if (this.next.length === 0) return;
-    if (this.quietSince === 0 || this.offset > before) this.quietSince = Date.now();
+    if (this.offset > before) this.grewAt = Date.now();
     if (graceMs > 0 && this.next.length === 1 && fstatSync(this.next[0]!.fd).size === 0) return; // nothing to go on with yet
-    if (Date.now() - this.quietSince < graceMs) return;
-    this.quietSince = 0;
+    if (Date.now() - Math.max(this.grewAt, this.next[0]!.at) < graceMs) return;
     atOnce(this.replaced());
     if (this.next.length > 0) this.look(graceMs);
   }
@@ -600,7 +599,7 @@ export class LogWriter {
     }
     const seen = fstatSync(fd, { bigint: true });
     if (seen.ino === newest.ino) return closeSync(fd);
-    this.next.push({ fd, ino: seen.ino, before: fateOf(newest.fd, this.path) });
+    this.next.push({ fd, ino: seen.ino, before: fateOf(newest.fd, this.path), at: Date.now() });
     this.place.next.push(fileId(seen));
     this.save();
   }
@@ -651,8 +650,8 @@ export class LogWriter {
     return h.digest().equals(want);
   }
 
-  // Nothing is signed for a log in which an old entry was changed meanwhile. Files that
-  // only this process wrote to need no look: any other write shows by the file's time.
+  // Nothing is signed for a log in which an old entry was changed meanwhile. A large file
+  // that only this process wrote to needs no look: any other write shows by its time.
   private async compareBeforeSigning(): Promise<void> {
     for (const o of [...this.old]) {
       if (!o.foreign || (await inSlices(this.stands(o)))) continue;
@@ -663,6 +662,7 @@ export class LogWriter {
       const same = now.sameUpTo(was);
       if (same < was.length) throw new WitnessLogError(EXIT.changed, `CHANGED: entry ${o.start + same + 1}, in the file before the current one, is not what was recorded. Nothing more is sent: a new receipt would vouch for the changed log.`);
     }
+    if (this.atLine.bytes <= SMALL_BYTES) this.foreign = true; // it takes no time
     while (this.foreign) {
       const same = await inSlices(this.stands());
       if (same === null) continue;
@@ -745,6 +745,7 @@ export class LogWriter {
     const { size } = this.tree;
     const { bytes, hash } = unread ? { bytes: 0, hash: createHash("sha256") } : this.atLine;
     this.place.sealed = { entries: size, root: size === 0 ? "" : this.tree.root().toString("hex"), read: { bytes, sha256: hash.copy().digest("hex") }, receipts: this.kept.seal };
+    this.tree.flush();
     writePlace(this.dir, this.identity, this.place);
   }
 
