@@ -1,9 +1,197 @@
 # Chirindo
 
+**Prove that an AI agent's log wasn't changed.** One command makes an audit log tamper-evident: a third
+party, the witness, signs a receipt for the entries as they are written. If one is later changed, removed or
+moved, a check of the log shows it, and whoever checks relies on the witness and not on you. The log never leaves
+your machine. No account, no key to set up.
+
+```
+npx -y @headlessoracle/chirindo witness agent.log --follow
+```
+
+It prints the log's ID. Give that to a customer, an insurer or an auditor on the first day; with it they check the
+audit trail themselves. The first line of what a check prints, for a log of three refunds, and again after
+somebody edited the amount in the second:
+
+```
+$ npx -y @headlessoracle/chirindo witness check agent.log --id <log ID>
+UNCHANGED: entries 1 to 3 are what the witness saw. All of them were on record by 2026-12-23T04:51:06.125Z; ...
+
+$ npx -y @headlessoracle/chirindo witness check agent.log --id <log ID>
+CHANGED: entry 2 was changed, removed, added or moved after the witness saw it on 2026-12-23T04:51:06.111Z. ...
+```
+
+It doesn't show that an entry is true, or what was never logged. As an MCP server the same log gives an agent four
+tools, `record_action`, `check_log`, `get_receipt` and `get_log_id`:
+
+```json
+{ "mcpServers": { "audit-log": { "command": "npx", "args": ["-y", "@headlessoracle/chirindo", "witness", "mcp", "/full/path/to/agent.log"] } } }
+```
+
+Two tools are in this package. Chirindo is Shona for "watchtower"; it is made by Headless Oracle.
+
+- **The witness**: outside receipts for any log. [All of it](#a-receipt-for-every-action).
+- **The gate**: a proxy in front of an MCP server that denies tool calls by policy, and denies them too when it
+  can't decide, with a signed receipt for each. [All of it](#the-gate).
+
+## A receipt for every action
+
+For any program that keeps a log of what it did: an agent that sends refunds, changes records or
+buys things. Each entry gets a receipt signed by an outside witness: within seconds, or within about
+three minutes when the log is busy. Needs version 0.8.0 or later.
+
+```
+chirindo witness agent.log --follow
+```
+
+or from code, before a step that must not happen unrecorded:
+
+```ts
+import { openWitnessedLog } from "@headlessoracle/chirindo/witness-log"; // ES module
+
+const log = await openWitnessedLog("agent.log"); // the folder must exist
+await log.record({ step: "refund approved", id: "R-1042", amount: "49.00" }, { require: true });
+const refund = await stripe.refunds.create(/* ... */); // not reached without a receipt
+await log.record({ step: "refund sent", id: "R-1042", stripe: refund.id }).catch(report); // the money has moved
+```
+
+`record` gives back `{ entry, line, receipt }`. With `require` it rejects with a `NoReceiptError` when there
+is no receipt within ten seconds (`timeoutMs`), or sooner when it is clear that none will come. **The
+entry is in the log then too, so don't record it again:** keep `error.recorded.entry` and ask with
+`log.waitFor(entry)`, which gives the receipt as soon as there is one. The entry is written whatever
+happens to receipts. If the log was changed, `record` rejects from then on, and it takes the original
+file and a restart to go on.
+
+| You have | Do this |
+|---|---|
+| a log file (one entry per line) | `chirindo witness agent.log --follow` |
+| a table in Postgres | [`examples/witness-postgres`](examples/witness-postgres/): the table, the export, one command |
+| Node | `openWitnessedLog(path).record(action)` |
+| another language | `chirindo witness record agent.log '{"refund":"R-1042"}'`: exit 0 means it has its receipt. On Windows give the entry on standard input: `record agent.log -` |
+| an agent that calls tools | `chirindo witness mcp /full/path/to/agent.log`: an MCP server with `record_action`, `check_log`, `get_receipt`, `get_log_id`. Without a path it starts and lists its tools, and each call says what to set |
+
+They can be used on the same log at the same time, by several processes on one machine or one shared
+disk: one asks for the receipts, the others write and wait for theirs, and another takes over when it
+ends.
+
+**On the first day**, give the log ID it prints to whoever may need to check the log one day: a
+customer, an insurer, an auditor. They then check a copy themselves, straight with the witness:
+
+```
+chirindo witness check agent.log --id <log ID>
+```
+
+`UNCHANGED` (exit 0) means that entries 1 to N are what the witness saw. `CHANGED` (10) and
+`SHORTER` (11) mean that they aren't: an entry was edited, removed, moved, added in the middle or
+cut off. A copy made before the last receipt also reads `SHORTER`, so check a fresh one.
+`NOT CHECKED` is never a verdict on the log. For one entry, `chirindo witness receipt
+agent.log 12 --out r12.json` makes a file that `chirindo witness verify r12.json --entry agent.log`
+checks offline. It holds the entry's number, so a missing entry leaves a visible hole.
+
+**What is sent to the witness:** a count, one hash (the root of an RFC 6962 tree over the entries),
+an id, a time, a public key and a signature; plus, as with any request, your network address. With
+`--bitcoin`, two block explorers (blockstream.info and mempool.space) are asked about a block.
+
+**One history.** The witness signs a new receipt only if the log extends the last version it signed for.
+The program proves that with a few hashes (an RFC 6962 consistency proof, sent by itself each time), and
+the signed receipt says it: `extends_count` is how many entries the receipt before was for, `"0"` for the
+first. So nobody, the log's owner included, can have a second version signed under the same log ID, not even
+at another length, and whoever holds a single receipt can rely on that offline. The limit: it is the witness
+that promises it. It can't show that the witness itself never signed two versions; checking the whole log
+against all its receipts is for that. A witness from before this rule still works, and the program says
+that this isn't covered. Headless Oracle's follows it from the release that serves spec 0.7.
+
+**Bitcoin.** A witness that supports it ties its own receipts to Bitcoin in batches through
+OpenTimestamps. `check` and `verify` then name the block and, with `--bitcoin`, compare it and its
+time. That shows the receipt existed by then, whoever holds the witness's key now or later. A block more than
+two hours older than the witness's own date is refused, since one of the two dates is then false.
+
+**The witness's own record.** Each batch is numbered and names the one before, so the witness can't quietly
+change what it published. `chirindo witness batches` reads all of them and checks that they form one chain:
+`ONE CHAIN` (exit 0) or `BROKEN` (10). While it saves proofs, the program also remembers the last batch it saw,
+and requires every later one to lead back to it. If the witness ever shows a second history, `check` says so and
+keeps both signed statements. Somebody who was only ever shown one history can't see that there is another, so
+compare the hash of the newest batch with somebody else's.
+
+**If the witness is ever gone.** While `--follow`, `mcp` or `openWitnessedLog` runs, the Bitcoin proofs are
+saved beside the log, about one every few hours; each covers every entry up to its number. Put the
+receipts and proofs in one file and hand it over with the log and its ID, or keep it with your backups:
+
+```
+chirindo witness evidence agent.log --out agent.evidence
+chirindo witness check agent.log --id <log ID> --receipts agent.evidence --offline --bitcoin
+```
+
+`--offline` never happens by itself, because it is weaker in one way: it goes by the receipts in the
+file, so a receipt that the owner left out would not show. That is why it exits 7, and not 0, when it finds no
+fault: a script that takes 7 for a yes has decided to rely on the owner's file. While the witness can be reached,
+check with it.
+Entries from the last hours have a receipt but no Bitcoin proof yet; `--bitcoin` then says up to which entry
+it confirms, and exits 5.
+
+**How many receipts.** Any number of entries is free: a receipt covers everything written until then. One
+log asks for at most 40 receipts at once and then one every three minutes. Headless Oracle's witness
+gives each log an allowance of its own for that, 600 new receipts a day, without an account (from the
+release that serves spec 0.7; before it, one pool shared by everyone). A log
+that is busier still gets every entry covered, but an entry can wait up to three minutes, and
+`require` refuses in the meantime. With two entries a refund, as above, that is 20 refunds in a burst. If your agent must not stop when the witness can't be reached or
+its safety limit over all free callers is used up, don't use `require`: the entry is written either way and the next receipt
+covers it. An [Evidence plan key](#witness-accounts-v05-optional) in `CHIRINDO_WITNESS_ACCOUNT_KEY`
+has a quota of its own.
+
+**Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. The old
+file is read until it has been quiet for five seconds, and rotations that nothing watched are followed
+through the files beside the log (`agent.log.1`, `agent-20261222.log`, gzipped too). Files kept elsewhere or
+under other names are given with `--rotated <file>`, once for each, oldest first. Rotating by copying
+and emptying (`copytruncate`) can lose lines; don't use it. Whoever checks the log needs all its files.
+
+**Containers.** Keep the log, with the `.witness/` folder beside it, on a disk that lasts. If only that
+folder can be lost, because the log is written out whole each time (a database export), set
+`CHIRINDO_LOG_SECRET` (`openssl rand -hex 32`): the same secret and file name give the same log ID on
+any machine. One log, one place. Several jobs may export the same table when its rows are numbered in
+the order they commit, as in the Postgres example, since they then write the same log. Two different
+logs under one ID are a fork: the witness signs only for the one that comes first, and the other stops
+with a plain message. (An older witness signs for both. Then the copy that notices stops at once and the
+other at its next start or within 25 receipts, and the record can't be mended.)
+
+**Two keepers.** A witness is one company with one key, ours included. When a log matters, let two
+keepers that have nothing to do with each other vouch for it: then neither can be leaned on, fail or
+disappear alone. If you use [TrustNotch](https://trustnotch.com), append what it answers to a file and
+witness that file, or witness the log you have. Keep the payload you sent beside each answer, for
+example `{"payload": {...}, "trustnotch": <their answer>}`:
+
+```
+chirindo witness trustnotch.log --follow
+chirindo witness keepers trustnotch.log --trustnotch-account <your account id>
+```
+
+`keepers` checks both sides. `TWO KEEPERS` (exit 0) means that both vouch for everything in every entry given,
+and that no older file is missing. `PAYLOAD ONLY` (exit 5) means that TrustNotch saw only part of an entry, and it
+names the members that TrustNotch never saw: a receipt for `{"step":"refund approved"}` says nothing about an
+`amount` beside it. `record` adds a time and a nonce, so for a log written that way send TrustNotch the whole line.
+It prints TrustNotch's dates and doesn't count a receipt dated in the future, before the time that the entry gives,
+or more than an hour before the log held that entry. It also says whether TrustNotch vouches for an entry that
+isn't in the log. TrustNotch's receipt is for one entry by itself; the witness's is for the whole log, so it also
+shows an entry taken out of the log after its receipt. The entry is matched by the hash TrustNotch was given:
+SHA-256 of the whole line, or of its whole `payload` or `action`; one receipt counts for one entry. This is our own
+reading of their published format 1, tested with a key of our own because no whole real proof is
+published; TrustNotch has no part in it.
+
+**What it doesn't show.** That an entry is true. What was never written to the log. Changes made
+before an entry had its receipt: `--follow` and `check` say which entries have none. A log its owner
+started again under a new ID, which is why the ID is handed over on day one. And that the witness itself
+kept to its rule and signed no other version of the log: checking the whole log compares it with every
+receipt that the witness lists, though not with one it leaves out of its list.
+
+The folder `.witness/` holds the log's private key, the entries' hashes and the receipts. Back it up;
+keep it out of git (it ignores itself). The format is
+[`docs/spec/witness-log-1.md`](docs/spec/witness-log-1.md). Another witness, for example
+[your own](#run-your-own-witness): `--witness <url> --witness-key <key>`.
+
+## The gate
+
 **A fail-closed cryptographic gate for the MCP tool-call boundary — the
 watchtower for your AI agents. By Headless Oracle.**
-
-> Chirindo — Shona for "watchtower."
 
 A stdio MCP proxy that intercepts `tools/call` requests from a real MCP
 client (Claude Desktop, Cursor), evaluates a policy, and either forwards
@@ -328,161 +516,6 @@ a deny rule is allowed. The shipped `policy.json` is `{"deny": []}` —
 records everything, blocks nothing, **observe-only by default**.
 Enforcement is opt-in (see step 6 below). **Fail-closed**: an
 unreadable or malformed policy file still denies all calls.
-
-## A receipt for every action
-
-For any program that keeps a log of what it did: an agent that sends refunds, changes records or
-buys things. Each entry gets a receipt signed by an outside witness: within seconds, or within about
-three minutes when the log is busy. The witness never gets the log. No account, no key to set up.
-Needs version 0.8.0 or later.
-
-```
-chirindo witness agent.log --follow
-```
-
-or from code, before a step that must not happen unrecorded:
-
-```ts
-import { openWitnessedLog } from "@headlessoracle/chirindo/witness-log"; // ES module
-
-const log = await openWitnessedLog("agent.log"); // the folder must exist
-await log.record({ step: "refund approved", id: "R-1042", amount: "49.00" }, { require: true });
-const refund = await stripe.refunds.create(/* ... */); // not reached without a receipt
-await log.record({ step: "refund sent", id: "R-1042", stripe: refund.id }).catch(report); // the money has moved
-```
-
-`record` gives back `{ entry, line, receipt }`. With `require` it rejects with a `NoReceiptError` when there
-is no receipt within ten seconds (`timeoutMs`), or sooner when it is clear that none will come. **The
-entry is in the log then too, so don't record it again:** keep `error.recorded.entry` and ask with
-`log.waitFor(entry)`, which gives the receipt as soon as there is one. The entry is written whatever
-happens to receipts. If the log was changed, `record` rejects from then on, and it takes the original
-file and a restart to go on.
-
-| You have | Do this |
-|---|---|
-| a log file (one entry per line) | `chirindo witness agent.log --follow` |
-| a table in Postgres | [`examples/witness-postgres`](examples/witness-postgres/): the table, the export, one command |
-| Node | `openWitnessedLog(path).record(action)` |
-| another language | `chirindo witness record agent.log '{"refund":"R-1042"}'`: exit 0 means it has its receipt. On Windows give the entry on standard input: `record agent.log -` |
-| an agent that calls tools | `chirindo witness mcp agent.log`: `record_action`, `check_log`, `get_receipt`, `get_log_id` |
-
-They can be used on the same log at the same time, by several processes on one machine or one shared
-disk: one asks for the receipts, the others write and wait for theirs, and another takes over when it
-ends.
-
-**On the first day**, give the log ID it prints to whoever may need to check the log one day: a
-customer, an insurer, an auditor. They then check a copy themselves, straight with the witness:
-
-```
-chirindo witness check agent.log --id <log ID>
-```
-
-`UNCHANGED` (exit 0) means that entries 1 to N are what the witness saw. `CHANGED` (10) and
-`SHORTER` (11) mean that they aren't: an entry was edited, removed, moved, added in the middle or
-cut off. A copy made before the last receipt also reads `SHORTER`, so check a fresh one.
-`NOT CHECKED` is never a verdict on the log. For one entry, `chirindo witness receipt
-agent.log 12 --out r12.json` makes a file that `chirindo witness verify r12.json --entry agent.log`
-checks offline. It holds the entry's number, so a missing entry leaves a visible hole.
-
-**What is sent to the witness:** a count, one hash (the root of an RFC 6962 tree over the entries),
-an id, a time, a public key and a signature; plus, as with any request, your network address. With
-`--bitcoin`, two block explorers (blockstream.info and mempool.space) are asked about a block.
-
-**One history.** The witness signs a new receipt only if the log extends the last version it signed for.
-The program proves that with a few hashes (an RFC 6962 consistency proof, sent by itself each time), and
-the signed receipt says it: `extends_count` is how many entries the receipt before was for, `"0"` for the
-first. So nobody, the log's owner included, can have a second version signed under the same log ID, not even
-at another length, and whoever holds a single receipt can rely on that offline. The limit: it is the witness
-that promises it. It can't show that the witness itself never signed two versions; checking the whole log
-against all its receipts is for that. A witness from before this rule still works, and the program says
-that this isn't covered. Headless Oracle's follows it from the release that serves spec 0.7.
-
-**Bitcoin.** A witness that supports it ties its own receipts to Bitcoin in batches through
-OpenTimestamps. `check` and `verify` then name the block and, with `--bitcoin`, compare it and its
-time. That shows the receipt existed by then, whoever holds the witness's key now or later. A block more than
-two hours older than the witness's own date is refused, since one of the two dates is then false.
-
-**The witness's own record.** Each batch is numbered and names the one before, so the witness can't quietly
-change what it published. `chirindo witness batches` reads all of them and checks that they form one chain:
-`ONE CHAIN` (exit 0) or `BROKEN` (10). While it saves proofs, the program also remembers the last batch it saw,
-and requires every later one to lead back to it. If the witness ever shows a second history, `check` says so and
-keeps both signed statements. Somebody who was only ever shown one history can't see that there is another, so
-compare the hash of the newest batch with somebody else's.
-
-**If the witness is ever gone.** While `--follow`, `mcp` or `openWitnessedLog` runs, the Bitcoin proofs are
-saved beside the log, about one every few hours; each covers every entry up to its number. Put the
-receipts and proofs in one file and hand it over with the log and its ID, or keep it with your backups:
-
-```
-chirindo witness evidence agent.log --out agent.evidence
-chirindo witness check agent.log --id <log ID> --receipts agent.evidence --offline --bitcoin
-```
-
-`--offline` never happens by itself, because it is weaker in one way: it goes by the receipts in the
-file, so a receipt that the owner left out would not show. That is why it exits 7, and not 0, when it finds no
-fault: a script that takes 7 for a yes has decided to rely on the owner's file. While the witness can be reached,
-check with it.
-Entries from the last hours have a receipt but no Bitcoin proof yet; `--bitcoin` then says up to which entry
-it confirms, and exits 5.
-
-**How many receipts.** Any number of entries is free: a receipt covers everything written until then. One
-log asks for at most 40 receipts at once and then one every three minutes. Headless Oracle's witness
-gives each log an allowance of its own for that, 600 new receipts a day, without an account (from the
-release that serves spec 0.7; before it, one pool shared by everyone). A log
-that is busier still gets every entry covered, but an entry can wait up to three minutes, and
-`require` refuses in the meantime. With two entries a refund, as above, that is 20 refunds in a burst. If your agent must not stop when the witness can't be reached or
-its safety limit over all free callers is used up, don't use `require`: the entry is written either way and the next receipt
-covers it. An [Evidence plan key](#witness-accounts-v05-optional) in `CHIRINDO_WITNESS_ACCOUNT_KEY`
-has a quota of its own.
-
-**Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. The old
-file is read until it has been quiet for five seconds, and rotations that nothing watched are followed
-through the files beside the log (`agent.log.1`, `agent-20261222.log`, gzipped too). Files kept elsewhere or
-under other names are given with `--rotated <file>`, once for each, oldest first. Rotating by copying
-and emptying (`copytruncate`) can lose lines; don't use it. Whoever checks the log needs all its files.
-
-**Containers.** Keep the log, with the `.witness/` folder beside it, on a disk that lasts. If only that
-folder can be lost, because the log is written out whole each time (a database export), set
-`CHIRINDO_LOG_SECRET` (`openssl rand -hex 32`): the same secret and file name give the same log ID on
-any machine. One log, one place. Several jobs may export the same table when its rows are numbered in
-the order they commit, as in the Postgres example, since they then write the same log. Two different
-logs under one ID are a fork: the witness signs only for the one that comes first, and the other stops
-with a plain message. (An older witness signs for both. Then the copy that notices stops at once and the
-other at its next start or within 25 receipts, and the record can't be mended.)
-
-**Two keepers.** A witness is one company with one key, ours included. When a log matters, let two
-keepers that have nothing to do with each other vouch for it: then neither can be leaned on, fail or
-disappear alone. If you use [TrustNotch](https://trustnotch.com), append what it answers to a file and
-witness that file, or witness the log you have. Keep the payload you sent beside each answer, for
-example `{"payload": {...}, "trustnotch": <their answer>}`:
-
-```
-chirindo witness trustnotch.log --follow
-chirindo witness keepers trustnotch.log --trustnotch-account <your account id>
-```
-
-`keepers` checks both sides. `TWO KEEPERS` (exit 0) means that both vouch for everything in every entry given,
-and that no older file is missing. `PAYLOAD ONLY` (exit 5) means that TrustNotch saw only part of an entry, and it
-names the members that TrustNotch never saw: a receipt for `{"step":"refund approved"}` says nothing about an
-`amount` beside it. `record` adds a time and a nonce, so for a log written that way send TrustNotch the whole line.
-It prints TrustNotch's dates and doesn't count a receipt dated in the future, before the time that the entry gives,
-or more than an hour before the log held that entry. It also says whether TrustNotch vouches for an entry that
-isn't in the log. TrustNotch's receipt is for one entry by itself; the witness's is for the whole log, so it also
-shows an entry taken out of the log after its receipt. The entry is matched by the hash TrustNotch was given:
-SHA-256 of the whole line, or of its whole `payload` or `action`; one receipt counts for one entry. This is our own
-reading of their published format 1, tested with a key of our own because no whole real proof is
-published; TrustNotch has no part in it.
-
-**What it doesn't show.** That an entry is true. What was never written to the log. Changes made
-before an entry had its receipt: `--follow` and `check` say which entries have none. A log its owner
-started again under a new ID, which is why the ID is handed over on day one. And that the witness itself
-kept to its rule and signed no other version of the log: checking the whole log compares it with every
-receipt that the witness lists, though not with one it leaves out of its list.
-
-The folder `.witness/` holds the log's private key, the entries' hashes and the receipts. Back it up;
-keep it out of git (it ignores itself). The format is
-[`docs/spec/witness-log-1.md`](docs/spec/witness-log-1.md). Another witness, for example
-[your own](#run-your-own-witness): `--witness <url> --witness-key <key>`.
 
 ## Witness
 
@@ -1776,4 +1809,4 @@ after N denials).
 
 ## License
 
-Apache-2.0. See `LICENSE`.
+Apache-2.0. See `LICENSE`, and `NOTICE` for the copyright notices.
