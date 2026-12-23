@@ -375,6 +375,7 @@ async function check(paths: string[], o: { id: string | undefined; receipts: str
 // with that log's proofs.
 async function batches(path: string | undefined, json: boolean, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
   const dir = path === undefined ? undefined : stateDirFor(path);
+  if (dir !== undefined && !hasState(dir)) throw new WitnessLogError(EXIT.usage, "This log has no witness yet, so nothing is kept beside it. Without a log: chirindo witness batches");
   const own = dir === undefined ? undefined : loadIdentity(dir).witness;
   const witness = chooseWitness(w) ?? own ?? HO_WITNESS;
   const known = dir === undefined ? [] : [...keptStatements(dir), ...usableProofs(readKeptProofs(dir), readReceipts(dir), witness).good.map((g) => g.statement)];

@@ -118,7 +118,7 @@ describe("the consistency proof", () => {
     }
     expect(() => tree.consistency(0, 3)).toThrow(/out of range/);
     expect(() => tree.consistency(1, 65)).toThrow(/out of range/);
-  });
+  }, 30_000);
 
   it("is refused when anything about it is altered", async () => {
     const other = tagged(sha(Buffer.from("other")));

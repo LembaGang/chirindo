@@ -145,6 +145,7 @@ describe("chirindo witness batches", () => {
   });
   it("never reads trouble as a chain", async () => {
     expect((await run(["batches"])).out).toContain("NO BATCHES");
+    expect(await run(["batches", log])).toMatchObject({ code: 2 });
     down = true;
     expect(await run(["batches"])).toMatchObject({ code: 3 });
   });
