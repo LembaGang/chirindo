@@ -11,7 +11,7 @@
 // Any number of processes may write the log. One of them asks for the receipts.
 
 import { createHash, randomBytes, type Hash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, rmSync, statSync, utimesSync, writeSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { buildCheckpointFromHead } from "../checkpoint.js";
 import { publicKeyFromPrivate } from "../vendor/recorder/index.js";
@@ -115,6 +115,12 @@ function looksEdited(known: HashList, now: HashList): boolean {
   let kept = 0;
   for (const h of says) if (had.has(h)) kept++;
   return kept >= 2 && kept * 2 >= says.size;
+}
+
+// Without a packed file whose plain twin is named too.
+function oneOfEach(older: readonly string[]): string[] {
+  const plain = new Set(older.map((f) => resolve(f)));
+  return older.filter((f) => !(f.endsWith(".gz") && plain.has(resolve(f).slice(0, -3)) && readable(f).bytes.equals(readable(f.slice(0, -3)).bytes)));
 }
 
 export interface CoverResult {
@@ -359,6 +365,7 @@ export class LogWriter {
     if (this.erasing.length > 0) takeLate(this.path);
     this.openFile(make);
     this.checkNamed(older);
+    older = oneOfEach(older);
     if (this.place.file === null) this.checkOrder(older);
     if (sealed === undefined) this.tree.resume(0, "");
     yield* this.tree.remake();
@@ -534,7 +541,7 @@ export class LogWriter {
   // Takes in the files that somebody named, oldest first. Those that are on record already say
   // where the others belong, and nothing else.
   private *takeNamed(beside: Beside, older: readonly string[], readings: readonly Reading[], now: Entries): Work<void> {
-    const paths = older.map((f) => resolve(f)).filter((f) => beside.entries({ path: f })?.length !== 0);
+    const paths = older.map((f) => beside.plain(resolve(f))).filter((f, i, all) => all.indexOf(f) === i && beside.entries({ path: f })?.length !== 0);
     for (const f of paths) if (beside.entries({ path: f }) === null) yield* entriesOf(f, true); // says why
     const place = beside.placeOf(paths, now);
     const fresh = paths.slice(place ?? 0);
@@ -1040,6 +1047,7 @@ export class LogWriter {
   private *replaced(): Work<void> {
     const { fd, before } = this.next.shift()!;
     const from = this.ino;
+    const since = fstatSync(this.fd, { bigint: true }).mtimeNs;
     this.old.push({ fd: this.fd, offset: this.offset, until: Date.now() + WATCH_OLD_MS, told: false, foreign: this.foreign, start: this.place.start, atLine: this.atLine });
     const gone = fateOf(this.fd, this.path) === "gone";
     yield* this.add(Entries.of(this.splitter.end()));
@@ -1065,15 +1073,14 @@ export class LogWriter {
       }
       if (seg.length > 0 && (gone || this.looksEdited(now))) this.differs(now);
     }
-    // Rotated more than once between two looks: by its name another file is newer than
-    // the one read last, and was never seen at the log's path.
-    const beside = rotatedFiles(this.path);
-    const last = beside.find((f) => f.ino === from);
-    const missed = last === undefined ? [] : beside.filter((f) => dirname(f.path) === dirname(last.path) && later(f, last) && f.mtime >= last.mtime && f.ino !== this.ino && !this.next.some((n) => n.ino === f.ino)).sort(byAge);
-    if (missed.length > 0) {
-      const all = this.beside(beside.filter((f) => f.ino !== this.ino && !this.next.some((n) => n.ino === f.ino)));
-      const readings = yield* all.readings(null, false, last!.id, [], 0n);
-      if (readings.length !== 1 || readings[0]!.fresh.some((f) => f !== last)) this.unsure(all, readings, now, "more than once between two looks at it");
+    // Rotated more than once between two looks: another file was written since, and was never
+    // seen at the log's path.
+    const all = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== this.ino && !this.next.some((n) => n.ino === f.ino)));
+    const last = all.files.find((f) => f.ino === from);
+    const { read, missed } = all.since(last, since);
+    if (missed) {
+      const readings = yield* all.readings(null, false, last?.id ?? null, [], since);
+      if (readings.length !== 1 || readings[0]!.fresh.some((f) => f !== read)) this.unsure(all, readings, now, "more than once between two looks at it");
     }
     yield* this.newFile(now, last === undefined ? "" : `${quoted(basename(last.path))} read to the end`, "");
     this.save();
@@ -1100,7 +1107,11 @@ export class LogWriter {
     this.place.sealed = this.loose.length > 0 ? undefined : { entries: size, root: size === 0 ? "" : this.tree.root().toString("hex"), read: { bytes, sha256: hash.copy().digest("hex") }, receipts: this.kept.seal };
     this.tree.flush();
     this.kept.flush();
+    // Its time says up to when no file can have been missed: not while another one waits.
+    const state = join(this.dir, "state.json");
+    const at = this.next.length === 0 ? undefined : statSync(state, { throwIfNoEntry: false })?.mtimeMs;
     writePlace(this.dir, this.identity, this.place);
+    if (at !== undefined) utimesSync(state, (at - 1) / 1000, (at - 1) / 1000);
   }
 
   // The same after a receipt came. It is in the proof file already, so a full disk costs only
