@@ -194,6 +194,12 @@ class Reading {
   }
 }
 
+// Read as it is, such a file would be taken for a few entries of odd bytes.
+const OTHERWISE = /\.(bz2|xz|zst)$/;
+function packed(path: string): void {
+  if (OTHERWISE.test(path)) throw new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: of packed files only gzip's are read. Unpack it first.`);
+}
+
 const cantRead = (path: string, e: unknown): WitnessLogError => (e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: ${(e as NodeJS.ErrnoException).code ?? quoted((e as Error).message)}.`));
 
 // The hashes of one file's entries, a gzipped file's too.
@@ -201,6 +207,7 @@ export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
   const r = new Reading();
   let fd = -1;
   try {
+    packed(path);
     if (!statSync(path).isFile()) throw new Error("not a file");
     if (path.endsWith(".gz")) {
       const all = gunzipSync(readFileSync(path), { maxOutputLength: MAX_UNPACKED });
@@ -228,6 +235,7 @@ export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
 export async function* piecesOf(path: string, limits: boolean): AsyncGenerator<Buffer, void> {
   let fd = -1;
   try {
+    packed(path);
     if (!statSync(path).isFile()) throw new Error("not a file");
     if (path.endsWith(".gz")) {
       const gz = createGunzip({ chunkSize: CHUNK });

@@ -1,5 +1,6 @@
 import { relative } from "node:path";
 import { readable, rotatedFiles } from "./files.js";
+import { byAge } from "./rotation.js";
 import { hasState, loadIdentity, readPlace, stateDirFor } from "./state.js";
 import { keptContents } from "./store.js";
 
@@ -10,10 +11,15 @@ export function olderFiles(path: string): string[] {
   const id = loadIdentity(dir);
   const { logId } = id;
   const { start, starts } = readPlace(dir, id);
-  const all = starts.length === 0 ? [] : rotatedFiles(path).map((f) => ({ path: f.path, hashes: readable(f.path) }));
-  return starts.flatMap((from, i) => {
+  const all = starts.length === 0 ? [] : rotatedFiles(path).sort(byAge).map((f) => ({ path: f.path, hashes: readable(f.path) }));
+  const out: string[] = [];
+  // From the newest on, each file once: two can say the same.
+  for (let i = starts.length - 1; i >= 0; i--) {
+    const from = starts[i]!;
     const want = keptContents(dir, from, starts[i + 1] ?? start);
-    const f = all.find((x) => x.hashes.length === want.length && x.hashes.kept(from + 1, logId).bytes.equals(want.bytes));
-    return f === undefined ? [] : [relative(process.cwd(), f.path)];
-  });
+    let at = all.length - 1;
+    while (at >= 0 && !(all[at]!.hashes.length === want.length && all[at]!.hashes.kept(from + 1, logId).bytes.equals(want.bytes))) at--;
+    if (at >= 0) out.unshift(relative(process.cwd(), all.splice(at, 1)[0]!.path));
+  }
+  return out;
 }

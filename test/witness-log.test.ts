@@ -270,11 +270,14 @@ describe("a log kept in several files", () => {
     await run([log]);
     copyFileSync(log, log + ".1");
     writeFileSync(log, lines(6).replace('"3.00"', '"0.03"') + lines(1, 7));
+    // Lines that every new file begins with look the same, so with a copy there it asks.
     const r = await run([log]);
-    expect(r.code).toBe(10);
-    expect(r.err).toContain("CHANGED: from entry 3 on");
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('If "agent.log" was changed instead, and "agent.log.1" is a copy from before, put that copy back in its place.');
     writeFileSync(log, lines(6).replace(/^.*"5.00".*\n/m, ""));
-    expect((await run([log])).code).toBe(10);
+    expect((await run([log])).code).toBe(2);
+    rmSync(log + ".1");
+    expect(await run([log])).toMatchObject({ code: 10, err: expect.stringContaining("CHANGED: from entry 5 on") });
   });
   it("takes in every file that came in between, or says which one is missing", async () => {
     writeFileSync(log, "service started\n");
