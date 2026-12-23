@@ -46,7 +46,7 @@ const TOOLS = [
     name: "check_log",
     title: "Check the log",
     annotations: { title: "Check the log", readOnlyHint: true, openWorldHint: true },
-    description: "Compare the whole log with what the outside witness saw. Answers UNCHANGED (and through which entry), CHANGED (and between which entries and after which time), SHORTER or NOT CHECKED.",
+    description: "Compare the whole log with what the outside witness saw. Answers UNCHANGED (and through which entry), CHANGED (and between which entries and after which time), SHORTER, ERASED (the log's owner took the content of some entries out) or NOT CHECKED.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {

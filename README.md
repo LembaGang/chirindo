@@ -169,7 +169,7 @@ one that is dead, or from a stopped `--follow`. So let something write an entry 
 ### Taking an entry's content out
 
 Sometimes what an entry said has to go: a customer's name, a password that was logged by mistake. Stop the program that writes the log and
-`--follow`, then:
+`--follow` (for an entry in an older file `--follow` alone), then:
 
 ```
 chirindo witness erase agent.log 12          shows what would go
