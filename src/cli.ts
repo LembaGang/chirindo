@@ -108,6 +108,7 @@ import { buildIssuerPack, checkIssuerPack, type Selection, type WitnessMode } fr
 import { formatIssuerProofResult, verifyIssuerProof, type ProofWitnessKey } from "./issuer-records/proof.js";
 import { DEFAULT_REFERENCE_NAME, startReferenceWitness } from "./reference-witness/node.js";
 import { formatKeyProofResult, verifyKeyProof } from "./issuer-records/key-proof.js";
+import { GATE_VERSION } from "./version.js";
 import { WITNESS_BOOLEAN_FLAGS, WITNESS_USAGE, runWitnessCli } from "./witness-log/command.js";
 
 // The Evidence plan key for the witness (v0.5) may come from this variable;
@@ -121,11 +122,18 @@ const TRIAL_DEFAULT_PORT = 7419;
 const PURCHASE_DEFAULT_PORT = 7420;
 
 function helpText(): string {
-  return `chirindo — fail-closed cryptographic gate at the MCP tools/call boundary
+  return `chirindo: an outside witness for any log, and a fail-closed gate for MCP tool calls
+
+A witness for any log (one entry per line):
+  chirindo witness <log> --follow            watch the log; each new entry gets a signed receipt from a third party
+  chirindo witness <log>                     one receipt that covers every entry so far
+  chirindo witness check <log> --id <ID>     compare a log with what the witness saw
+  chirindo witness mcp <log>                 the same as tools an agent can call
+  All its commands: chirindo witness --help. One of them: chirindo witness check --help
+
+Everything else, one command: chirindo <command> --help. The version: chirindo --version
 
 Usage:
-  chirindo witness     <log> [--follow]    an outside receipt for every entry of any log
-                       (all its commands: chirindo witness)
   chirindo init        [--dir <path>]
   chirindo export-jwks [--dir <path>] [--out <file>]
   chirindo proxy       --policy <file> --server-label <name>
@@ -1950,8 +1958,19 @@ async function cmdKeyHistoryCheck(args: ParsedArgs): Promise<number> {
   return r.verdict === "OK" ? 0 : 1;
 }
 
+// The usage lines of one command, out of the general help.
+function helpFor(command: string): string | null {
+  const usage = /\nUsage:\n([\s\S]*?)\n\n/.exec(helpText())![1]!;
+  const own = usage.split(/\n(?=  chirindo )/).filter((u) => u.startsWith(`  chirindo ${command} `));
+  return own.length === 0 ? null : `Usage:\n${own.join("\n")}\n\nMore about it, and the exit codes: chirindo --help\n`;
+}
+
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
+  if (args.command === "--version" || args.command === "-v" || args.command === "version") {
+    process.stdout.write(`${GATE_VERSION}\n`);
+    return 0;
+  }
   if (
     args.command === undefined ||
     args.command === "-h" ||
@@ -1960,6 +1979,13 @@ async function main(argv: string[]): Promise<number> {
   ) {
     process.stdout.write(helpText());
     return args.command === undefined ? 2 : 0;
+  }
+  if (args.flags.has("help") && args.command !== "witness") {
+    const own = helpFor(args.command);
+    if (own !== null) {
+      process.stdout.write(own);
+      return 0;
+    }
   }
   switch (args.command) {
     case "init":
