@@ -18,7 +18,7 @@ $ npx -y @headlessoracle/chirindo witness check agent.log --id <log ID>
 UNCHANGED: entries 1 to 3 are what the witness saw.
 
 $ npx -y @headlessoracle/chirindo witness check agent.log --id <log ID>
-CHANGED: Entry 1 fits the receipt of 2026-12-23T04:51:06.104Z. Something in entry 2 was changed, removed, added or moved after 2026-12-23T04:51:06.111Z.
+CHANGED: Entry 1 fits the receipt of 2026-12-23T04:51:06.104Z. Something in entry 2 was changed, removed, added or moved after 2026-12-23T04:51:06.111Z. Or the proof file doesn't belong to these entries. Either way the owner has to explain it.
 ```
 
 It doesn't show that an entry is true, or what was never logged. As an MCP server the same log gives an agent five
@@ -126,29 +126,35 @@ written before. `--id <log ID>` refuses that: it goes on with this ID or not at 
 ### What a check says
 
 `check` reads the log and compares it with every receipt. A copy, the ID and the proof file are enough. These are the
-exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 3, 9, 5, 8, 7 counts:
+exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 3, 9, 5, 8, 7 counts, and the first line is about that one:
 
 | exit | |
 |---|---|
-| 0 | fine: every entry given is covered by a receipt and unchanged |
+| 0 | fine: every entry given is covered by a receipt and unchanged, and the witness signed for no more |
 | 2 | usage |
-| 3 | the witness (or with `--bitcoin` a block explorer) wasn't reached |
-| 4 | a file, a receipt or a key can't be used, a receipt is missing, or the witness contradicts itself |
-| 5 | unchanged as far as compared, but some entries have no receipt yet or weren't given |
+| 3 | the witness (or with `--bitcoin` a block explorer) wasn't reached, or didn't say whether its signing key was replaced |
+| 4 | a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, or what entry 1 says of an earlier log is false |
+| 5 | unchanged as far as compared, but some entries have no receipt yet or weren't given, or nothing confirms the earlier log that entry 1 names |
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | `--offline`: fine, but the witness wasn't asked |
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
 | 9 | QUIET: `check --max-age`, and the newest receipt is older than that |
 | 10 | CHANGED (`batches`: the witness's own record is broken) |
-| 11 | SHORTER: entries are missing |
+| 11 | SHORTER: the witness signed for more entries than are here |
 | 12 | ERASED: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
 - **CHANGED** names the first range that no longer fits: `Entries 1 to 11 fit the receipt of 09:14. Something in entries 12
   to 13 was changed, removed, added or moved after 09:21.` Whoever holds a receipt for one of those entries can show what it said.
+- **SHORTER**: `entries 1 to 3 are unchanged, and the witness signed for 5, the last on 09:21.` An older copy and one whose end was cut
+  off look the same: ask for the rest. `--through 3` looks at entries 1 to 3 alone, if that is what you want to know.
 - **NOT COVERED**: `UNCHANGED through entry 3 of 60. 57 entries NOT COVERED: nobody outside vouches for them.`
 - **The newer files of a rotated log** can be checked by themselves. The answer says which entries weren't compared, exit 5.
 - **ERASED** counts and names the entries whose content the log's owner took out, and says when that came on record.
 - **NOT CHECKED** is never a verdict on the log.
+
+What was handed over with the log can make the answer worse, or name a cause, and not better. `check` asks Headless Oracle's witness, or the
+one that you name yourself, and never one that a file beside the log names. With `--id` the private folder isn't read at all. Names, entries and
+other text from outside stand in quotes.
 
 `--json` gives the same as fields.
 
@@ -228,7 +234,8 @@ successor --overtaken agent.log agent-2.log` goes on in a new log from the last 
 
 **Ending a log.** `chirindo witness successor agent.log agent-2.log` writes a last entry that names the new log, signed, and a
 first entry in the new one that names the old. Stop every program that writes the old log first. `chirindo witness check
-agent-2.log --before agent.log` follows the two, and says whether the old log confirms it. An entry added after the end reads CHANGED.
+agent-2.log --before agent.log` follows the two; what is wrong with the old log counts in full. The link reads NOT CONFIRMED (exit 5) unless the old log was
+closed with its recovery key: whoever had a copy of the log's own key could have closed it too. An entry added after the end reads CHANGED.
 
 **When the witness changes its key.** This package knows the witness's key and the hash of its next one. A change is one signed
 statement that has to fit that hash. The program fetches such statements by itself, keeps them in the proof file, and says when a key was

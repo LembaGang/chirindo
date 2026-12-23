@@ -6,7 +6,7 @@
 // whoever checks, never to a file that came with the log.
 
 import { existsSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, relative, resolve } from "node:path";
 import { NoList, receiptPages, type WitnessReceipt } from "../witness.js";
 import { batchWarning, batchesAfter, twoAmong } from "./batches.js";
 import { OVERDUE_MS, compareWithBitcoin } from "./bitcoin.js";
@@ -286,7 +286,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
     const says1 = (r: WitnessReceipt): string => `The receipt for ${range(1, countOf(r))} of ${r["received_at"]} ${got.fits(r) === undefined ? "is for more entries than are here" : got.fits(r) ? "fits this log" : "doesn't fit this log"}. `;
     found.unshift(says(says1(a) + says1(b)));
   }
-  const { first, through, tree } = got;
+  const { first, through } = got;
   const entries = Math.min(got.entries, upTo);
   const openTail = got.openTail && upTo > got.entries;
   Object.assign(facts, { first, entries, coveredThrough: through, notCovered: Math.max(0, entries - through) + (openTail ? 1 : 0), ...(got.fit === undefined ? {} : { lastFit: got.fit }) });
@@ -557,7 +557,6 @@ interface Compared {
   first: number;
   through: number; // the last entry that a receipt covers and that is unchanged; first-1 when none is
   entries: number; // the number of the last entry given
-  tree: LogTree;
   // Whether a receipt fits the entries given, or undefined when it is for more than those.
   fits(r: WitnessReceipt): boolean | undefined;
   fit?: WitnessReceipt | undefined;
@@ -606,7 +605,7 @@ function compare(o: CheckInput, salts: SaltSource, all: readonly WitnessReceipt[
   // Of two receipts that contradict each other, the one that this log doesn't fit says nothing
   // against it when it fits the other.
   const void_ = new Set(history.contradictions.flatMap(({ receipts: [a, b] }) => (fits(a) === true && fits(b) !== true ? [b] : fits(b) === true && fits(a) !== true ? [a] : [])));
-  const out: Compared = { first: 1, through: 0, entries, tree, fits, noKey, openTail, leaves: leaves(1) };
+  const out: Compared = { first: 1, through: 0, entries, fits, noKey, openTail, leaves: leaves(1) };
   for (const r of all) {
     const ok = void_.has(r) ? null : fits(r);
     if (ok === undefined) break;

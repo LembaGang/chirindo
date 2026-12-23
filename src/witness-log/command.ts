@@ -2,7 +2,7 @@
 // src/cli.ts dispatches here; the tests call runWitnessCli in the same process.
 
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, relative, resolve } from "node:path";
 import { findDuplicateMember, strictJsonParse } from "../vendor/recorder/index.js";
 import type { WitnessReceipt } from "../witness.js";
 import { GATE_VERSION } from "../version.js";
@@ -16,17 +16,16 @@ import { checkKeepers } from "./keepers.js";
 import { KnownWitness } from "./known.js";
 import { LogWriter, POLL_MS, Pump, TakenOver, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
-import { HEADLESS_ORACLE } from "./pins.js";
 import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLogId, readEvidence } from "./prooffile.js";
 import { ProofKeeper, usableProofs } from "./proofs.js";
 import { checkActionReceipt, checkStatement, countOf, fetchAnchor, receiptFault, type ActionReceipt } from "./receipt.js";
 import { conclude, quoted, refusal, word, type Finding } from "./say.js";
 import { sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
-import { EXIT, SECRET_ENV, WitnessLogError, chooseWitness, hasState, loadIdentity, loadOrCreateIdentity, readPlace, readStopped, stateDirFor, takeLock, tryLock, worst, type Lock, type WitnessOptions } from "./state.js";
+import { EXIT, SECRET_ENV, WitnessLogError, chooseWitness, hasState, loadIdentity, loadOrCreateIdentity, readPlace, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
 import { atOnce, keptContents, keptEntries } from "./store.js";
 import { succeed } from "./succeed.js";
-import { contentHash, tagged } from "./tree.js";
+import { tagged } from "./tree.js";
 
 export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin", "offline", "sealed", "whole", "lost-key", "overtaken", "yes"] as const;
 

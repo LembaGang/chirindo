@@ -20,15 +20,17 @@ moved after the witness saw it. The witness never sees an entry.
 - **Signatures** are Ed25519 (RFC 8032). A member `signature` is 128 lowercase hex characters over the JCS bytes of the
   object without `signature`. The one exception is `sig` in a checkpoint (section 2.1).
 - **Public keys** are their 32 bytes as 64 lowercase hex characters, unless a member is said to be a JWK's `x`.
-- **Numbers inside signed objects are strings**: decimal, no sign, no leading zero.
-- **Times** are `YYYY-MM-DDThh:mm:ss.sssZ`, in UTC. A verifier may accept another number of digits after the point.
+- **Numbers inside signed objects are strings**: decimal, no sign, no leading zero. A number elsewhere that isn't an integer up to
+  2^53 - 1 makes the object unreadable.
+- **Times** are `YYYY-MM-DDThh:mm:ss.sssZ`, in UTC, on a date that exists. A verifier may accept another number of digits after the point.
 - `||` joins bytes. `0x00` is one byte. A name in quotes stands for its ASCII bytes.
 - **Unknown members.** A verifier accepts members that it doesn't know in a receipt, a batch statement, a handover, a
   reading-key line and a closing line, if they are strings, and includes them in the signature check. A change that an
   old verifier must not overlook gets a new `type`. The header of a log (section 2) is the exception: it has exactly
   the members listed.
 - **Reserved types.** `type` values that start with `witness.` are reserved, also inside a log. Such an entry has an
-  effect only as sections 7 and 8.1 say: with a valid signature, or as entry 1. Any other is an entry like all the rest.
+  effect only as sections 7 and 8.1 say: with a valid signature, or as entry 1. Any other is an entry like all the rest. So is one whose `type`
+  is spelled with escapes (`witness.successor\/1`).
 - **Lines of a later version.** An entry that is a JSON object with a `type` that starts with `witness.` and that isn't in this
   document, whose `log_id` is this log's, whose `entry` is its own number, and that this log's key signed (`public_key` and
   `signature` as in section 7), was made by a later version. A verifier and a writer must stop and ask for an update: the
@@ -117,8 +119,8 @@ for all 2^40 entries is R itself, and must then fit `reading_key_sha256`. Severa
 entry between them was erased (section 8.1). An owner's tool gives out R only when told to
 in so many words, and says that it covers every future entry.
 
-If signed keys don't lead to what the witness signed, either the log was changed or the owner signed wrong keys. Both are
-for the owner to answer, and the result is "changed". If keys are missing, or are another log's, entries can't be
+If signed keys don't lead to what the witness signed, either the log was changed or the proof file doesn't belong to these entries.
+Either way the owner has to explain it, and the result is "changed". If keys are missing, or are another log's, entries can't be
 compared: that is a result of its own, never "changed" and never "unchanged". Counts, times and receipts can still be shown.
 
 ### 2.1 One history
@@ -415,14 +417,14 @@ enforce the close.
 fits. For `closed` that receipt covers the closing line, so the closing line gets its receipt before the new log begins.
 
 The opening line is always a claim by the new log. A checker asks the witness for the old log's receipts, requires the one named, and
-says if there are later ones. The claim is **confirmed** only when the old log's file is at hand and
+says if there are later ones. The claim is **confirmed** only when the old log's file is at hand and a closing line **signed by its recovery key**
+names exactly this log, and nothing follows it: for `closed` as its entry `entries`, for the others after that entry. (Such a line can have
+no receipt, since the log's own key is gone or in two hands.)
 
-- for `closed`: its entry `entries` is a valid closing line that names exactly this log, and nothing follows it;
-- for the others: a closing line signed by the recovery key, after entry `entries`, names exactly this log, and nothing follows it. (Such a
-  line can have no receipt, since the log's own key is gone or in two hands.)
-
-"Confirmed" means: whoever holds that key says that the log goes on here. A thief of the key can say it too, unless there is a recovery
-key. For `overtaken` a checker says: the record under the old ID goes on after entry n with a version that isn't this log. Either a copy
+"Confirmed" means: whoever holds the recovery key says that the log goes on here. Without a recovery key the answer is "not confirmed", exit 5:
+whoever had a copy of the old log's key could have done this. A claim that the witness or the old log contradicts is **false**, exit 4: the
+witness holds no such receipt, the old log names another successor or was closed at another entry, or nobody got ahead of it. When the old
+log's file is given, whatever is wrong with that log counts in full for this answer. For `overtaken` a checker says: the record under the old ID goes on after entry n with a version that isn't this log. Either a copy
 or a thief got ahead, or this log was changed after entry n. The witness can't tell which.
 
 If two old logs name one successor, its entry 1 names only one of them, and the other reads "not confirmed". A checker that follows logs
@@ -455,30 +457,49 @@ short and stops. Any other line that can't be read, or that names a member twice
 4. Compute the salts from the reading-key lines, the leaves of the entries given, and the root at the count of every receipt. Each must equal
    its `last_entry_hash`.
 5. If all fit, the entries up to the highest count are **unchanged** since the `received_at` of the first receipt that covers them. Entries after
-   that have no receipt: say how many. If the witness saw more entries than are given and the reading keys at hand reach past the last one
-   given, the log is **shorter**. If they end there, the owner handed over a state of the log and the keys for exactly that: the entries given
-   are unchanged, and the answer says up to which entry the record goes on. If a root doesn't fit, an entry
+   that have no receipt: say how many. If the witness signed for more entries than are given, the log is **shorter**, whatever the keys at
+   hand cover: say up to which entry it is unchanged, how many the witness signed for, and when. An older copy and one whose end was cut off
+   look the same. Only the checker's own user may ask for entries 1 to N alone. If a root doesn't fit, an entry
    after the last count that fits and up to this one was **changed**, removed, added or moved, or stood in another order. Name that range and the
    time of both receipts. Whoever holds a receipt for one of these entries, with the entry in it, can still show what it said (section 3).
-6. If the first receipt covers n entries, n > 1, say that they were first seen then and that earlier changes wouldn't show.
+6. If the first receipt covers n entries, n > 1, say that they were first seen then and that earlier changes wouldn't show. Name the largest
+   group of entries that one receipt was the first for, and the time since the receipt before it: a change in between wouldn't show either.
 7. Name every erased entry, whatever the answer is (section 8.1).
+
+**What an answer may rest on.** The entries, the ID and the witness's own answers. The proof file, a private folder, an older log and everything
+else that was handed over with the log may make the answer worse or name a cause. They never make it better, with the one exception that
+section 9 describes. So:
+
+- the witness that is asked, its address and its key come from the checker's own pins or from its user, never from a file beside the log. A folder that names
+  another witness than the pinned one is said, and nobody is asked;
+- the witness is asked before the files are read, so that a log that is being written isn't taken for a short one;
+- a statement in the proof file that doesn't apply (section 6) takes the place of none that does, however many there are;
+- if the witness doesn't say whether its key was replaced, the answer is "not checked", exit 3.
+
+**What an answer looks like.** Its first words are the verdict, and the first line, the exit code and the verdict in JSON are about the same finding: the
+worst one. The others follow. Any text from outside, such as a file name, an entry, a name of a witness or its error, stands in quotes on one line, with
+control characters and marks that reorder text shown as escapes, and cut at 200 characters.
+
+**Limits.** So that a small file can't stop a check: a proof file over 256 MB, over 1,000,000 lines or with a line over 1 MB; an entry over
+64 MB; a packed file that unpacks to more than 1 GB, or to more entries than 1,000,000 and one for each packed byte; and a list from the
+witness that is longer than its newest count allows. The answer is then "not checked", exit 4, with the reason.
 
 **Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 12, 4, 6, 3,
 9, 5, 8, 7 counts:
 
 | exit | |
 |---|---|
-| 0 | every entry given is covered by a receipt and unchanged |
+| 0 | every entry given is covered by a receipt and unchanged, and the witness signed for no more |
 | 2 | usage |
-| 3 | the witness wasn't reached |
-| 4 | a file, a receipt or a key can't be used; a receipt is missing; the witness contradicts itself |
-| 5 | unchanged as far as compared, but some entries have no receipt yet or weren't given |
+| 3 | the witness wasn't reached, or didn't say whether its signing key was replaced |
+| 4 | a file, a receipt or a key can't be used; a receipt is missing; the witness contradicts itself; what entry 1 says of an earlier log is false |
+| 5 | unchanged as far as compared, but some entries have no receipt yet or weren't given, or nothing confirms the earlier log that entry 1 names |
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | offline: fine, but the witness wasn't asked |
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
 | 9 | quiet: the newest receipt is older than the caller allows |
 | 10 | changed |
-| 11 | shorter: entries are missing |
+| 11 | shorter: the witness signed for more entries than are here |
 | 12 | erased: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
 Offline, the answer must say that the witness was not asked, and that newer receipts than the last one in the file would not show. A tool must
@@ -528,7 +549,7 @@ beside and renamed, so that a reader gets the old one or the new one.
    erase what they'd rather not show, so a script must not take it for a pass;
 2. count and name the erased entries, first of all when nothing else is wrong. It has nothing to compare their number with;
 3. look for the notice: an entry with a higher number that holds the line's hash. Name it, the first receipt that covers it and the one before that. When it has
-   no receipt yet, say so. When there is none, though all entries up to the last receipt are there, the result is "changed". When later entries are missing, say
+   no receipt yet, say so. When there is none, though all entries up to the last receipt are there, the result is "changed", also when the keys for some of them are missing. When later entries are missing, say
    that nothing in the files given announces it;
 4. when the proof file says that an entry was erased and the log given has anything else there, and no key for it is at hand, answer "changed": the log is older than
    the erasure, or a line was put there.
@@ -570,10 +591,15 @@ The complete subtrees over m entries have the sizes of the one-bits of m, larges
 up to the first that doesn't fit. Several starts can fit a receipt, since files often begin with the same line. Take the lowest start that fits all of
 them; if there is none, the one under which most of the entries are unchanged. A start counts as one that fits when the receipt for `first`-1 entries fits
 `before`, even if the first entries given are then found changed. If that isn't entry 1, the answer is about these entries alone: "entries 501 to 900 are unchanged. Entries 1 to 500
-are not in the files you gave and were not compared". If no start fits any receipt, the answer from entry 1 stands: changed, or shorter.
+are not in the files you gave and were not compared", exit 5, and the first line says so. A start counts only when a receipt fits with at least one
+entry given in it, or when it leaves fewer entries in doubt. If no start does, the answer from entry 1 stands: changed, or shorter. The checker
+may then say which number the proof file gives the first entry, and that nothing signed shows it. Lines of this kind that say the same are
+tried once, and the work for all of them together is limited.
 
 **Why the line needs no signature.** A receipt fixes the root, and with it, unless two inputs with one SHA-256 are found, both children of
 every node down to the leaves. So a root fits only with the true `before` and the true leaves. A false line can hide a good result. It can't make one.
+What it can do: when an entry says the same as an earlier one, a line can point to the later one, and a change after the earlier one is then among
+the entries that were "not covered" or "not compared". The first line says which those are.
 
 ## 10. Several logs from one secret
 

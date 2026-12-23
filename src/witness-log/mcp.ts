@@ -13,7 +13,7 @@ import { checkFacts, runWitnessCli } from "./command.js";
 import { openWitnessedLog, sentence, type WitnessedLog } from "./log.js";
 import { proofFileFor } from "./prooffile.js";
 import { refusal } from "./say.js";
-import { EXIT, WitnessLogError, type WitnessOptions } from "./state.js";
+import { EXIT, type WitnessOptions } from "./state.js";
 
 const MAX_ACTION = 65_536;
 const MODERN = "2026-07-28";
