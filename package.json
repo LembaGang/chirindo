@@ -78,6 +78,7 @@
     "dist",
     "docs/spec/witness-log-1.md",
     "examples/keep-running",
+    "examples/witness-details",
     "examples/witness-postgres",
     "README.md",
     "LICENSE",
