@@ -273,8 +273,8 @@ function keepsRecovery(id: Identity, path: string): void {
 
 // What to say of it when a log's keys were just made.
 export function aboutRecovery(id: Identity, path: string | undefined): string | null {
-  if (id.header.recovery_key_sha256 !== "") return `This log's recovery key is in ${quoted(path ?? "")}. Move it to where no agent can read it. Only that key can say which log goes on from this one, should this log's own key be stolen or lost.${id.secretName === undefined ? "" : ` Wherever the log's folder is made again from ${SECRET_ENV}, this file is needed too: without it the log gets another ID.`}`;
-  if (id.secretName !== undefined || id.before !== undefined) return null;
+  if (path !== undefined) return `This log's recovery key is in ${quoted(path)}. Move it to where no agent can read it. Only that key can say which log goes on from this one, should this log's own key be stolen or lost.${id.secretName === undefined ? "" : ` Wherever the log's folder is made again from ${SECRET_ENV}, this file is needed too: without it the log gets another ID.`}`;
+  if (id.secretName !== undefined || id.before !== undefined || id.header.recovery_key_sha256 !== "") return null;
   return "This log has no recovery key, and it can only get one at its first use, which is now: begin again under another name with --recovery-key <a file in another place>, before you give out the ID. Without one nobody can prove which log goes on from this one if its key is stolen or lost.";
 }
 
