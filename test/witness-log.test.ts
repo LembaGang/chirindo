@@ -12,6 +12,7 @@ import { gzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
 import { jcsBytes } from "../src/vendor/recorder/index.js";
+import { checkFiles } from "../src/witness-log/check.js";
 import { runWitnessCli, type WitnessCliIo } from "../src/witness-log/command.js";
 import { EntrySplitter, LogWriter, openWitnessedLog, Pump, type Recorded } from "../src/witness-log/log.js";
 import { NoReceiptError } from "../src/witness-log/index.js";
@@ -965,6 +966,7 @@ describe("the whole log, when the witness is gone", () => {
 
     const ok = await run(["check", log], { id, receipts: f, offline: true }, { witness: gone() });
     expect(ok.code).toBe(7); // no fault found, and the witness was not asked
+    expect(await checkFiles({ paths: [log], id, receipts: f, offline: true, witness: gone() })).toMatchObject({ exit: 7, verdict: "UNCHANGED" });
     expect(ok.out).toContain("UNCHANGED: entries 1 to 5 are what the witness saw");
     expect(ok.out).toContain("The witness was NOT asked");
     expect(ok.out).toContain("For entries 1 to 3: Bitcoin: the receipt is in batch 3, whose proof ends in block 900001");

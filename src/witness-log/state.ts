@@ -68,7 +68,9 @@ export class WitnessLogError extends Error {
   }
 }
 
-export const EXIT = { ok: 0, usage: 2, unreachable: 3, unreadable: 4, waiting: 5, changed: 10, shorter: 11 } as const;
+// `offline`: a check that found no fault but didn't ask the witness, so a receipt that
+// was left out would not show. 6 is taken for the log's reading key.
+export const EXIT = { ok: 0, usage: 2, unreachable: 3, unreadable: 4, waiting: 5, offline: 7, changed: 10, shorter: 11 } as const;
 
 export interface WitnessChoice {
   url: string;

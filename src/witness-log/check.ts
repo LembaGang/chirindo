@@ -145,7 +145,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   if (later > 0) lines.push(o.offline === true ? `${later} later ${later === 1 ? "entry has" : "entries have"} no receipt among those given: NOT CHECKED. The witness may hold one that shows a change.` : `${later} later ${later === 1 ? "entry has" : "entries have"} no receipt: nobody outside vouches for ${later === 1 ? "it" : "them"}.`);
   lines.push(historyLine(all));
   const ok = from < last;
-  const result: CheckResult = { ...base, ...facts, exit: ok ? EXIT.ok : EXIT.waiting, verdict: ok ? "UNCHANGED" : "NOT CHECKED", text: "", coveredThrough: last, notCovered: later, allSeen: whole };
+  const result: CheckResult = { ...base, ...facts, exit: !ok ? EXIT.waiting : o.offline === true ? EXIT.offline : EXIT.ok, verdict: ok ? "UNCHANGED" : "NOT CHECKED", text: "", coveredThrough: last, notCovered: later, allSeen: whole };
   if (o.offline === true) {
     lines.push("The witness was NOT asked. This goes by the receipts given: each is signed by the witness, and one that was left out would not show. When the witness can be reached, check without --offline.");
   }

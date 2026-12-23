@@ -971,7 +971,7 @@ export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promi
       const lock = tryLock(dir);
       if (lock === null) return false;
       const log = await LogWriter.open({ path, make: true, witness: o.witness, secret: o.secret, onNotice: notice, lock });
-      host = { log, pump: new Pump(log, { burst: o.burst, refillSeconds: o.refillSeconds }), proofs: new ProofKeeper(dir, log.identity.witness, () => log.receipts, () => log.holdsLock()) };
+      host = { log, pump: new Pump(log, { burst: o.burst, refillSeconds: o.refillSeconds }), proofs: new ProofKeeper(dir, log.identity.witness, () => log.receipts, () => log.holdsLock(), notice) };
       host.pump.kick(); // entries a stopped process left without a receipt
       return true;
     })().finally(() => (becoming = null)));

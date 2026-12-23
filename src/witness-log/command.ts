@@ -7,7 +7,6 @@ import { gunzipSync } from "node:zlib";
 import { findDuplicateMember, strictJsonParse } from "../vendor/recorder/index.js";
 import { batchWarning, checkBatches, keptStatements } from "./batches.js";
 import { checkFiles, unusable } from "./check.js";
-import { EXIT_NOT_ASKED } from "./exit.js";
 import { ProofKeeper, readKeptProofs, usableProofs } from "./proofs.js";
 import { checkKeepers } from "./keepers.js";
 import { EntrySplitter, LogWriter, POLL_MS, Pump, entryLine, explain, openWitnessedLog, receiptFromDisk } from "./log.js";
@@ -350,15 +349,15 @@ async function evidence(path: string, out: string | undefined, io: WitnessCliIo)
 async function check(paths: string[], o: { id: string | undefined; receipts: string | undefined; json: boolean; bitcoin: boolean; offline: boolean }, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
   const r = await checkFiles({ paths, id: o.id, receipts: o.receipts, offline: o.offline, witness: w });
   const { text, anchor, anchorFor, id, witness, keptList, ...facts } = r;
-  const btc = o.bitcoin && r.exit === EXIT.ok ? await compareWithBitcoin(anchor?.kind === "proof" ? anchor.check : undefined, anchorFor?.receivedAt ?? r.allSeen!) : undefined;
+  const fine = r.exit === EXIT.ok || r.exit === EXIT.offline;
+  const btc = o.bitcoin && fine ? await compareWithBitcoin(anchor?.kind === "proof" ? anchor.check : undefined, anchorFor?.receivedAt ?? r.allSeen!) : undefined;
   if (btc?.exit === EXIT.ok && anchorFor !== undefined && anchorFor.entries < r.coveredThrough) {
     btc.exit = EXIT.waiting;
     btc.text += ` That is for entries 1 to ${anchorFor.entries} ONLY: entries ${anchorFor.entries + 1} to ${r.coveredThrough} rest on the witness's signature.`;
   }
   const warning = o.id === undefined ? batchWarning(stateDirFor(paths.at(-1)!)) : null;
-  let exit = btc?.exit ?? r.exit;
-  if (exit === EXIT.ok && warning?.twoHistories === true) exit = EXIT.unreadable;
-  if (exit === EXIT.ok && r.offline === true) exit = EXIT_NOT_ASKED;
+  let exit = btc !== undefined && btc.exit !== EXIT.ok ? btc.exit : r.exit;
+  if (fine && exit === r.exit && warning?.twoHistories === true) exit = EXIT.unreadable;
   if (o.json) {
     io.out(jsonText({ ...facts, exit, log_id: `${id.kid}/${id.sessionId}`, witness: witness.name, witness_key: witness.keyHex, text, ...(anchor?.kind === "proof" ? { bitcoin_blocks: anchor.check.claims, bitcoin_through: anchorFor?.entries } : {}), ...(btc === undefined ? {} : { bitcoin: btc.text }), ...(warning === null ? {} : { batches: warning.text }) }));
     return exit;
@@ -366,8 +365,8 @@ async function check(paths: string[], o: { id: string | undefined; receipts: str
   io.out(text + "\n");
   if (btc !== undefined) io.out(btc.text + "\n");
   if (warning !== null) io.out(warning.text + "\n");
-  if (r.exit === EXIT.ok && o.id === undefined) io.out("Checked under the ID kept beside the log. If you were given an ID earlier, check with --id.\n");
-  if (r.exit === EXIT.ok && !keptList) io.out("This relies on the witness listing every receipt it signed. To rule out a gap, ask the log's owner for the receipts file and add --receipts <file>.\n");
+  if (fine && o.id === undefined) io.out("Checked under the ID kept beside the log. If you were given an ID earlier, check with --id.\n");
+  if (fine && !keptList) io.out("This relies on the witness listing every receipt it signed. To rule out a gap, ask the log's owner for the receipts file and add --receipts <file>.\n");
   return exit;
 }
 

@@ -14,7 +14,6 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { collectReceiptsFromWitness, witnessPubFromRaw, type WitnessReceipt } from "../witness.js";
 import { checkFiles, type CheckRequest, type CheckResult } from "./check.js";
-import { EXIT_NOT_ASKED } from "./exit.js";
 import { EntrySplitter } from "./log.js";
 import { readOts } from "./ots.js";
 import { countOf, receiptFault } from "./receipt.js";
@@ -377,7 +376,7 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   if (blocks.length > 0) lines.push(`${blocks.length} of ${good.size} TrustNotch proofs claim a Bitcoin block (first: ${blocks[0]!.height}, merkle root ${blocks[0]!.merkleRoot}). Compare it with any block explorer.`);
   lines.push("", `${wName}: ${w.text}`, "", "What each one shows: TrustNotch's receipt is for one entry by itself. The witness's is for the whole log so far, so it also shows each entry's place, and an entry taken out after its receipt.");
   const fine = all && strays.length === 0 && bad.length === 0 && before !== null;
-  const exit = w.exit === EXIT.changed || w.exit === EXIT.shorter ? w.exit : !fine ? EXIT.waiting : w.offline === true ? EXIT_NOT_ASKED : EXIT.ok;
+  const exit = w.exit === EXIT.changed || w.exit === EXIT.shorter ? w.exit : !fine ? EXIT.waiting : w.offline === true ? EXIT.offline : EXIT.ok;
   return { exit, text: lines.join("\n"), ...groups, notGiven: from, strays, witness: w };
 }
 

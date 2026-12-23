@@ -13,7 +13,7 @@ import { jcsBytes, publicKeyFromPrivate, rfc7638Thumbprint } from "../src/vendor
 import { BATCHES_FILE, checkBatches, statementHash, type Signed } from "../src/witness-log/batches.js";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { ProofKeeper } from "../src/witness-log/proofs.js";
-import { LogWriter } from "../src/witness-log/log.js";
+import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
 import { chooseWitness, readReceipts, stateDirFor, writeProofState, type WitnessChoice } from "../src/witness-log/state.js";
 import { LogTree, leafHash, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
@@ -247,6 +247,11 @@ describe("a log remembers the witness's batches", () => {
     expect((await run(["check", log])).out).not.toContain("WARNING");
     keeper(); // found again in the proofs that were kept
     expect((await run(["check", log])).out).toContain("WARNING, TWO HISTORIES");
+    // A program that uses the package is told too.
+    rmSync(join(stateDirFor(log), BATCHES_FILE));
+    const told: string[] = [];
+    await (await openWitnessedLog(log, { witness: { url: w.url, key: KEY_HEX, name: WIT }, onNotice: (t) => void told.push(t) })).close();
+    expect(told.join()).toContain("WARNING, TWO HISTORIES");
   });
   it("a witness that can't be asked costs nothing: no wait, one question per half hour, and it goes on later", async () => {
     list = chainOf(2);
