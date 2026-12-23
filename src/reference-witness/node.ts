@@ -37,6 +37,7 @@ export const DEFAULT_REFERENCE_NAME = "reference-witness.invalid";
 
 const HOP_HEADERS = new Set(["host", "connection", "keep-alive", "transfer-encoding", "content-length", "upgrade", "expect"]);
 
+// A witness log's receipts carry extends_count as well.
 const RECEIPT_MEMBERS =
   "checkpoint_sha256,checkpoint_ts,count,fork,kid,last_entry_hash,public_key_id,received_at,session_id,signature,type,witness";
 
@@ -64,7 +65,7 @@ export class FileWitnessStore extends MemoryWitnessStore implements WitnessStore
         typeof r !== "object" ||
         r === null ||
         Array.isArray(r) ||
-        Object.keys(r).sort().join(",") !== RECEIPT_MEMBERS ||
+        Object.keys(r).filter((k) => k !== "extends_count").sort().join(",") !== RECEIPT_MEMBERS ||
         !Object.values(r).every((v) => typeof v === "string")
       ) {
         throw new Error(`${path} line ${i + 1} is not a witness receipt; refusing to start`);

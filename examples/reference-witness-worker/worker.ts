@@ -16,6 +16,7 @@
 
 import {
   createReferenceWitness,
+  identityOf,
   importWitnessKey,
   isAfter,
   type CheckpointIdentity,
@@ -51,6 +52,11 @@ export const SQL = {
     "SELECT 1 AS x FROM receipts WHERE kid = ?1 AND session_id = ?2 AND count = ?3 AND last_entry_hash <> ?4 LIMIT 1",
   insert:
     "INSERT OR IGNORE INTO receipts (kid, session_id, count, last_entry_hash, receipt) VALUES (?1, ?2, ?3, ?4, ?5)",
+  latest:
+    "SELECT receipt FROM receipts WHERE kid = ?1 AND session_id = ?2 ORDER BY count DESC, last_entry_hash DESC LIMIT 1",
+  // One statement, so that two versions of a witness log can't both be stored.
+  insertAfter:
+    "INSERT OR IGNORE INTO receipts (kid, session_id, count, last_entry_hash, receipt) SELECT ?1, ?2, ?3, ?4, ?5 WHERE COALESCE((SELECT MAX(count) FROM receipts WHERE kid = ?1 AND session_id = ?2), 0) = ?6",
   list:
     "SELECT receipt FROM receipts WHERE kid = ?1 AND session_id = ?2 AND (count > ?3 OR (count = ?3 AND last_entry_hash > ?4)) ORDER BY count, last_entry_hash LIMIT ?5",
 } as const;
@@ -69,7 +75,7 @@ export class D1WitnessStore implements WitnessStore {
   }
 
   async insert(receipt: Receipt): Promise<{ receipt: Receipt; created: boolean }> {
-    const id = { kid: receipt["kid"]!, session_id: receipt["session_id"]!, count: Number(receipt["count"]), last_entry_hash: receipt["last_entry_hash"]! };
+    const id = identityOf(receipt);
     const res = await this.db
       .prepare(SQL.insert)
       .bind(id.kid, id.session_id, id.count, id.last_entry_hash, JSON.stringify(receipt))
@@ -78,6 +84,22 @@ export class D1WitnessStore implements WitnessStore {
     const stored = await this.get(id);
     if (stored === null) throw new Error("insert ignored but no row found");
     return { receipt: stored, created: false };
+  }
+
+  async latest(kid: string, sessionId: string): Promise<Receipt | null> {
+    const row = await this.db.prepare(SQL.latest).bind(kid, sessionId).first<{ receipt: string }>();
+    return row === null ? null : (JSON.parse(row.receipt) as Receipt);
+  }
+
+  async insertAfter(receipt: Receipt, after: number): Promise<{ receipt: Receipt; created: boolean } | null> {
+    const id = identityOf(receipt);
+    const res = await this.db
+      .prepare(SQL.insertAfter)
+      .bind(id.kid, id.session_id, id.count, id.last_entry_hash, JSON.stringify(receipt), after)
+      .run();
+    if (res.meta.changes === 1) return { receipt, created: true };
+    const stored = await this.get(id);
+    return stored === null ? null : { receipt: stored, created: false };
   }
 
   async list(kid: string, sessionId: string, after: { count: number; hash: string } | null, limit: number): Promise<Receipt[]> {

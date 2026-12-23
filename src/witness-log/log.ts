@@ -62,6 +62,9 @@ const RETRY_MAX_MS = 60_000;
 // The witness is asked for everything it holds for this log when a process starts
 // and after every so many receipts: a second copy of the log would show there.
 const ASK_EVERY = 25;
+// Requests one receipt may take: the witness can name another last receipt than the
+// one kept here, and the proof is then made again from that one.
+const MAX_TRIES = 4;
 // A new entry may wake a waiting retry, at most this often.
 const WAKE_AFTER_MS = 3_000;
 export const POLL_MS = 200;
@@ -233,6 +236,12 @@ export class LogWriter {
   readonly receipts: WitnessReceipt[];
   // Entries covered by a receipt.
   covered = 0;
+  // What the witness signed last for this log, as far as known: the next checkpoint
+  // must be shown to extend these entries (spec section 2.1).
+  private from = 0;
+  // Whether the witness asks for that. An older one doesn't know such a proof.
+  private proves = false;
+  private toldOld = false;
   private segment: Buffer[] = []; // the leaves of the current file
   private fd = -1;
   private ino = 0n;
@@ -383,7 +392,12 @@ export class LogWriter {
     if (r["fork"] === "true") throw new WitnessLogError(EXIT.changed, forked(n));
     if (n > this.tree.size) throw new WitnessLogError(EXIT.shorter, `SHORTER: the witness saw ${n} entries on ${r["received_at"]} and ${this.tree.size} are here. Nothing was sent. ${this.tree.size === 0 ? "If the log's disk is gone, bring back a copy of the log, or start a new log under another name." : ROTATED_HINT}`);
     if (tagged(this.tree.root(n)) !== r["last_entry_hash"]) throw new WitnessLogError(EXIT.changed, `CHANGED: ${n === 1 ? "entry 1" : `at least one of entries 1 to ${n}`} is not what the witness saw on ${r["received_at"]}. Nothing was sent.`);
-    this.covered = Math.max(this.covered, n);
+    if (n >= this.covered) this.signedFor(r);
+  }
+
+  private signedFor(r: WitnessReceipt): void {
+    this.covered = this.from = countOf(r);
+    this.proves = r["extends_count"] !== undefined;
   }
 
   // Compares the log with everything the witness holds for it, and takes in receipts
@@ -398,13 +412,42 @@ export class LogWriter {
       if (fault !== null) throw new WitnessLogError(EXIT.unreadable, `The witness returned a receipt that can't be used: ${fault}.`);
       const receipt = r as WitnessReceipt;
       if (have.has(receipt["signature"])) continue;
-      const n = countOf(receipt);
-      if (this.receipts.length > 0 && (n > this.tree.size || tagged(this.tree.root(n)) !== receipt["last_entry_hash"])) throw new WitnessLogError(EXIT.changed, forked(n));
-      this.fits(receipt);
-      appendReceipt(this.dir, receipt);
-      this.receipts.push(receipt);
+      if (this.receipts.length > 0 && !this.holds(receipt)) throw new WitnessLogError(EXIT.changed, forked(countOf(receipt)));
+      this.takeIn(receipt);
     }
     this.sinceAsked = 0;
+    return true;
+  }
+
+  // Whether this log has the entries that the receipt was signed for.
+  private holds(r: WitnessReceipt): boolean {
+    return countOf(r) <= this.tree.size && tagged(this.tree.root(countOf(r))) === r["last_entry_hash"];
+  }
+
+  private takeIn(r: WitnessReceipt): void {
+    this.fits(r);
+    appendReceipt(this.dir, r);
+    this.receipts.push(r);
+  }
+
+  // The witness signed nothing because its last receipt for this log isn't the one the
+  // checkpoint was made from: an answer was lost, or the log is written elsewhere too.
+  // False when what it names can't be used.
+  private goOnFrom(latest: unknown): boolean {
+    if (!this.lock.mine()) throw new TakenOver();
+    this.proves = true;
+    if (latest === null) {
+      if (this.from === 0) return false;
+      this.onNotice("The witness no longer holds the receipts it gave for this log. Those kept here still count; ask the witness why. It starts again with one for all entries so far.");
+      this.from = 0;
+      return true;
+    }
+    if (receiptFault(latest, this.identity, this.identity.witness) !== null) return false;
+    const r = latest as WitnessReceipt;
+    if (countOf(r) > this.tree.size) throw new WitnessLogError(EXIT.shorter, `SHORTER: the witness already signed for ${countOf(r)} entries of this log and ${this.tree.size} are here. Another copy of the log is ahead of this one, or entries were removed here. Nothing was sent.`);
+    if (!this.holds(r)) throw new WitnessLogError(EXIT.changed, forked(countOf(r)));
+    if (!this.receipts.some((x) => x["signature"] === r["signature"])) this.takeIn(r);
+    this.from = countOf(r);
     return true;
   }
 
@@ -562,26 +605,45 @@ export class LogWriter {
   async cover(timeoutMs = WITNESS_POST_TIMEOUT_MS, stop?: AbortSignal): Promise<CoverResult> {
     if (!this.lock.mine()) throw new TakenOver();
     if (this.sinceAsked >= ASK_EVERY && this.tree.size > this.covered && !(await this.askWitness(stop))) return { ok: false, error: "witness_unreachable" };
-    const count = this.tree.size;
-    if (count === 0 || count === this.covered) return { ok: true };
-    try {
-      if (this.fd >= 0) fsyncSync(this.fd); // lines other programs wrote, before anyone signs for them
-    } catch {
-      /* not on this system */
-    }
     const w = this.identity.witness;
     const accountKey = accountKeyOf();
-    const cp = buildCheckpointFromHead({ sessionId: this.identity.sessionId, count, lastEntryHash: tagged(this.tree.root(count)) }, this.identity);
     const target = { baseUrl: w.url, name: w.name, pinned: witnessPubOf(w), ...(accountKey === undefined ? {} : { accountKey }) };
-    const out = await witnessCheckpoint(cp, publicKeyFromPrivate(this.identity.privateKey), target, timeoutMs, stop);
-    if (out.receipt === null) return { ok: false, error: out.error };
-    if (receiptFault(out.receipt, this.identity, w) !== null) return { ok: false, error: "witness_receipt_mismatch" };
-    appendReceipt(this.dir, out.receipt);
-    this.receipts.push(out.receipt);
-    if (out.receipt["fork"] === "true") throw new WitnessLogError(EXIT.changed, forked(count));
-    this.covered = count;
-    this.sinceAsked++;
-    return { ok: true };
+    const deadline = Date.now() + timeoutMs;
+    for (let tries = 1; ; tries++) {
+      const count = this.tree.size;
+      if (count === 0 || count === this.covered) return { ok: true };
+      try {
+        if (this.fd >= 0) fsyncSync(this.fd); // lines other programs wrote, before anyone signs for them
+      } catch {
+        /* not on this system */
+      }
+      const cp = buildCheckpointFromHead({ sessionId: this.identity.sessionId, count, lastEntryHash: tagged(this.tree.root(count)) }, this.identity);
+      const proof = this.proves && this.from > 0 ? { from_count: this.from, path: this.tree.consistency(this.from, count).map(tagged) } : undefined;
+      const out = await witnessCheckpoint(cp, publicKeyFromPrivate(this.identity.privateKey), target, Math.max(1, deadline - Date.now()), stop, proof);
+      if (out.receipt !== null) {
+        if (receiptFault(out.receipt, this.identity, w) !== null) return { ok: false, error: "witness_receipt_mismatch" };
+        appendReceipt(this.dir, out.receipt);
+        this.receipts.push(out.receipt);
+        if (out.receipt["fork"] === "true") throw new WitnessLogError(EXIT.changed, forked(count));
+        this.signedFor(out.receipt);
+        this.sinceAsked++;
+        if (!this.proves && !this.toldOld) {
+          this.toldOld = true;
+          this.onNotice(`The witness ${w.name} is an older one: it doesn't check that each receipt extends the one before. If a second version of this log is ever signed under this ID, that shows only when the whole log is checked.`);
+        }
+        return { ok: true };
+      }
+      if (tries < MAX_TRIES) {
+        if (out.latest !== undefined && this.goOnFrom(out.latest) && this.from !== proof?.from_count) continue;
+        // A witness that was put back to an older version refuses the proof as such. One
+        // that knows it never signs without it.
+        if (out.error === "bad_request" && proof !== undefined) {
+          this.proves = false;
+          continue;
+        }
+      }
+      return { ok: false, error: out.error };
+    }
   }
 
   receiptFor(entry: number): ActionReceipt | null {
@@ -643,6 +705,12 @@ export function explain(error: string | undefined, url?: string): string {
       return "too many requests from this network address in the last minute";
     case "witness_receipt_mismatch":
       return "the answer was not a receipt from the witness this log names. Check the witness's address, key and name";
+    case "count_behind_latest":
+    case "other_log_at_count":
+    case "consistency_proof_required":
+    case "consistency_from_count_mismatch":
+    case "consistency_proof_invalid":
+      return `the witness says that this log doesn't extend the last version it signed (${error}), without showing one that differs from this log`;
     case "pacing":
       return "this log asked for many receipts in a short time";
     default:

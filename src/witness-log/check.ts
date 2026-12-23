@@ -2,7 +2,7 @@
 // has only the log and its ID, and for the log's owner.
 
 import { collectReceiptsFromWitness, type Collected, type WitnessReceipt } from "../witness.js";
-import { countOf, fetchAnchor, receiptFault, type AnchorAnswer } from "./receipt.js";
+import { countOf, extendsOf, fetchAnchor, receiptFault, type AnchorAnswer } from "./receipt.js";
 import { leavesOf } from "./log.js";
 import { readKeptProofs, usableProofs } from "./proofs.js";
 import {
@@ -143,6 +143,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   ];
   if (from > 0 && from < last) lines.push(`${from === 1 ? "Entry 1 is" : `Entries 1 to ${from} are`} in older files that were not given: NOT CHECKED. Give those files first to check them too.`);
   if (later > 0) lines.push(o.offline === true ? `${later} later ${later === 1 ? "entry has" : "entries have"} no receipt among those given: NOT CHECKED. The witness may hold one that shows a change.` : `${later} later ${later === 1 ? "entry has" : "entries have"} no receipt: nobody outside vouches for ${later === 1 ? "it" : "them"}.`);
+  lines.push(historyLine(all));
   const ok = from < last;
   const result: CheckResult = { ...base, ...facts, exit: ok ? EXIT.ok : EXIT.waiting, verdict: ok ? "UNCHANGED" : "NOT CHECKED", text: "", coveredThrough: last, notCovered: later, allSeen: whole };
   if (o.offline === true) {
@@ -224,6 +225,22 @@ export async function checkFiles(q: CheckRequest): Promise<CheckResult & { id: L
   }
   return { ...r, id, witness, keptList: kept !== undefined };
 }
+
+// What the witness's own check before each signature adds (spec section 2.1).
+function historyLine(all: readonly WitnessReceipt[]): string {
+  const at = all.findIndex((r) => extendsOf(r) !== undefined);
+  if (at < 0) return "One history: NOT CHECKED by the witness, which is an older one. That these receipts fit one log is shown by this comparison only.";
+  for (let i = at; i < all.length; i++) {
+    const before = extendsOf(all[i]!);
+    if (before === undefined) return `One history: the witness did not say of its receipt for ${upTo(countOf(all[i]!))} that it extends the one before. Ask the witness why.`;
+    const have = i === 0 ? 0 : countOf(all[i - 1]!);
+    if (before !== have) return `One history: the receipt for ${upTo(countOf(all[i]!))} extends one for ${upTo(before)}, and ${have === 0 ? "none before it is" : `the one before it here is for ${upTo(have)}, so that one isn't`} among these receipts. One is missing here, or the witness broke its own rule.`;
+  }
+  const since = at === 0 ? "each of its receipts" : `each of its receipts after the one for ${upTo(countOf(all[at - 1]!))}`;
+  return `One history: before signing, the witness checked that ${since} extends the one before. It can't show that the witness itself never signed a second version.`;
+}
+
+const upTo = (n: number): string => (n === 0 ? "nothing" : n === 1 ? "entry 1" : `entries 1 to ${n}`);
 
 export function anchorLine(a: AnchorAnswer): string {
   if (a.kind === "not_yet") return "Bitcoin: not yet. The witness ties its receipts to Bitcoin every few minutes and a block confirms them some hours later.";

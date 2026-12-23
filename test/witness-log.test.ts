@@ -22,6 +22,7 @@ import { chooseWitness, stateDirFor, type WitnessChoice } from "../src/witness-l
 import { ProofKeeper } from "../src/witness-log/proofs.js";
 import { LogTree, leafHash, nodeHash, rootFromPath, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
+import { startStubWitness } from "./witness-stub.js";
 
 const WIT = "witness.test";
 let root: string;
@@ -542,28 +543,34 @@ describe("recording from code", () => {
     await one.close();
     await two.close();
   });
-  it("a copy that got ahead stops the other one too, and a receipt marked as a fork is never handed out", async () => {
+  it("with an older witness, a copy that got ahead stops the other one too, and a receipt marked as a fork is never handed out", async () => {
+    // One that treats the hash as opaque and signs a second record with fork "true". A
+    // newer one refuses it: test/witness-log-history.test.ts.
+    const old = await startStubWitness({ name: WIT, clock: () => new Date().toISOString() });
+    const opts = { url: old.url, key: old.publicKeyHex, name: WIT };
+    const runOld = (p: string[], f: Record<string, string> = {}) => run(p, f, { witness: opts });
     const secret = createHash("sha256").update("fork 2").digest("hex");
     mkdirSync(join(dir, "1"));
     mkdirSync(join(dir, "2"));
     const at = (n: string) => join(dir, n, "log");
     let hide = true;
     // Until told otherwise the witness's list is empty, so each copy thinks it is alone.
-    const w = await front((p, _s, b) => (hide && p.startsWith("/v1/witness/checkpoints?") ? { status: 200, body: { ...b, receipts: [], next_after: undefined } } : undefined));
+    const w = await front((p, _s, b) => (hide && p.startsWith("/v1/witness/checkpoints?") ? { status: 200, body: { ...b, receipts: [], next_after: undefined } } : undefined), old, opts);
     const one = await openWitnessedLog(at("1"), { witness: w, secret });
     const two = await openWitnessedLog(at("2"), { witness: w, secret });
     await one.record("one");
     await expect(two.record("two", { require: true })).rejects.toThrow(/FORKED/);
     await two.close();
     expect(readFileSync(join(stateDirFor(at("2")), "receipts.ndjson"), "utf8")).toContain('"fork":"true"');
-    expect((await run(["check", at("2")], { id: two.logId })).out).toContain("forked");
-    const r = await run(["receipt", at("2"), "1"]);
+    expect((await runOld(["check", at("2")], { id: two.logId })).out).toContain("forked");
+    const r = await runOld(["receipt", at("2"), "1"]);
     expect(r).toMatchObject({ code: 10, out: "" });
     await one.close();
     hide = false;
     const again = await openWitnessedLog(at("1"), { witness: w, secret });
     await expect(again.record("one more")).rejects.toThrow(/FORKED/);
     await again.close();
+    await old.close();
   });
   it("writes the entry also when the file was rotated away and nobody made a new one", async () => {
     const l = await openWitnessedLog(log, { witness: opts, onNotice: () => {} });
@@ -728,7 +735,7 @@ describe("following a log", () => {
 });
 
 // A witness that lies, in front of the real one.
-async function front(change: (path: string, status: number, body: any) => { status: number; body: unknown } | undefined, behind: { url: string } = rw): Promise<typeof opts> {
+async function front(change: (path: string, status: number, body: any) => { status: number; body: unknown } | undefined, behind: { url: string } = rw, as: typeof opts = opts): Promise<typeof opts> {
   const s = createServer((q, a) => {
     const chunks: Buffer[] = [];
     q.on("data", (c) => chunks.push(c));
@@ -742,7 +749,7 @@ async function front(change: (path: string, status: number, body: any) => { stat
   });
   servers.push(s);
   await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
-  return { ...opts, url: `http://127.0.0.1:${(s.address() as AddressInfo).port}` };
+  return { ...as, url: `http://127.0.0.1:${(s.address() as AddressInfo).port}` };
 }
 
 describe("a witness that can't be trusted or reached", () => {

@@ -417,7 +417,11 @@ async function verify(path: string, entryFile: string | undefined, o: { json: bo
   } else if (r.anchor !== undefined && r.anchor.claims.length > 0) {
     lines.push(`It also claims Bitcoin block ${r.anchor.claims[0]!.height}, merkle root ${r.anchor.claims[0]!.merkleRoot}. Add --bitcoin to compare, or look the block up yourself.`);
   } else lines.push("It holds no Bitcoin block yet, so it rests on the witness's signature.");
-  lines.push("One receipt can't show that no other version of this log was signed. To rule that out, check the whole log: chirindo witness check <log> --id <log ID>.");
+  lines.push(
+    r.extends === undefined
+      ? "One receipt can't show that no other version of this log was signed. To rule that out, check the whole log: chirindo witness check <log> --id <log ID>."
+      : `${r.extends === 0 ? "It is the first receipt the witness signed for this log, and each later one must extend it" : `Before signing, the witness checked that these ${r.count} entries extend the ${r.extends} it had signed for before`}: one history, for whoever trusts the witness. That the witness itself signed no second version shows only when the whole log is checked: chirindo witness check <log> --id <log ID>.`,
+  );
   if (o.json) {
     const { anchor, ...facts } = r;
     io.out(jsonText({ verdict: "VALID", exit, ...facts, ...(anchor === undefined ? {} : { bitcoin_blocks: anchor.claims }), text: lines.join(" ") }));

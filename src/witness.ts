@@ -282,7 +282,16 @@ export type WitnessOutcome =
   | { receipt: WitnessReceipt; error: null }
   // `upgrade` is set only when the witness refused for a used-up pool and its
   // reply named a usable upgrade URL. It is never written to the sidecar.
-  | { receipt: null; error: string; upgrade?: string };
+  // `latest` is set only when the witness refused a witness log's checkpoint (409):
+  // the last receipt it holds for that log, unchecked, or null when it holds none.
+  | { receipt: null; error: string; upgrade?: string; latest?: unknown };
+
+// docs/spec/witness-log-1.md section 2.1: shows that a log's checkpoint extends the
+// one for its first `from_count` entries. Sent beside the checkpoint, not signed.
+export interface ConsistencyProof {
+  from_count: number;
+  path: string[];
+}
 
 function allStrings(o: Record<string, unknown>): o is Record<string, string> {
   return Object.values(o).every((v) => typeof v === "string");
@@ -301,11 +310,13 @@ export async function witnessCheckpoint(
   target: WitnessTarget,
   timeoutMs = WITNESS_POST_TIMEOUT_MS,
   stop?: AbortSignal,
+  consistency?: ConsistencyProof,
 ): Promise<WitnessOutcome> {
   const url = `${target.baseUrl}/v1/witness/checkpoints`;
   const body = JSON.stringify({
     checkpoint: cp,
     public_key_jwk: { kty: "OKP", crv: "Ed25519", x: publicKeyBase64Url(gatePub) },
+    ...(consistency === undefined ? {} : { consistency }),
   });
   const headers: Record<string, string> = { "content-type": "application/json" };
   // redirect: "error" below also means the key is never re-sent to a host the
@@ -346,6 +357,7 @@ export async function witnessCheckpoint(
       error === "quota_exceeded" || error === "witness_unavailable"
         ? upgradeUrlFrom(obj, target.accountKey)
         : undefined;
+    if (status === 409 && obj !== null && Object.hasOwn(obj, "latest")) return { receipt: null, error, latest: obj["latest"] };
     return upgrade !== undefined ? { receipt: null, error, upgrade } : { receipt: null, error };
   }
   if (obj === null || !allStrings(obj)) return { receipt: null, error: "bad_witness_response" };

@@ -30,6 +30,15 @@ export function countOf(r: WitnessReceipt): number {
   return typeof c === "string" && /^[1-9][0-9]{0,15}$/.test(c) && Number.isSafeInteger(Number(c)) ? Number(c) : 0;
 }
 
+// How many entries the receipt before this one was for (0: it is the log's first), when
+// the witness checked that this one extends it (spec section 2.1). Undefined when the
+// receipt doesn't say, NaN when what it says is malformed.
+export function extendsOf(r: WitnessReceipt): number | undefined {
+  const c = r["extends_count"];
+  if (c === undefined) return undefined;
+  return /^(0|[1-9][0-9]{0,15})$/.test(c) ? Number(c) : NaN;
+}
+
 // Why a witness receipt can't be relied on for this log, or null when it can.
 export function receiptFault(r: unknown, id: LogId, w: WitnessChoice): string | null {
   if (typeof r !== "object" || r === null || Array.isArray(r)) return "it is not a receipt";
@@ -44,6 +53,7 @@ export function receiptFault(r: unknown, id: LogId, w: WitnessChoice): string | 
   if (untag(o["last_entry_hash"]) === null) return "its hash is malformed";
   if (!/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(String(o["received_at"]))) return "its time is malformed";
   if (o["fork"] !== "true" && o["fork"] !== "false") return "it doesn't say whether it is a fork";
+  if (Object.hasOwn(o, "extends_count") && !(extendsOf(o as WitnessReceipt)! < countOf(o as WitnessReceipt))) return "what it says it extends is malformed";
   return null;
 }
 
@@ -115,6 +125,8 @@ export interface ActionCheck {
   entry: number;
   receivedAt: string;
   count: number;
+  // extendsOf the witness receipt.
+  extends?: number;
   entryChecked: boolean; // the entry's own bytes were given and match
   anchor?: AnchorCheck;
 }
@@ -146,6 +158,8 @@ export function checkActionReceipt(v: unknown, w: WitnessChoice, entryBytes?: Bu
   if (root === null || tagged(root) !== r["last_entry_hash"]) throw new Error("its proof does not lead to what the witness signed");
   if (entryBytes !== undefined && !leafHash(entryBytes).equals(leaf)) throw new Error("the entry given is not the one this receipt is for");
   const out: ActionCheck = { logId: o["log_id"], entry, receivedAt: r["received_at"]!, count, entryChecked: entryBytes !== undefined };
+  const before = extendsOf(r);
+  if (before !== undefined) out.extends = before;
   if (o["anchor"] !== undefined) {
     try {
       out.anchor = checkAnchor(o["anchor"], r, w);

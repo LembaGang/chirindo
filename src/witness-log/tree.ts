@@ -97,6 +97,28 @@ export class LogTree {
     return out.reverse();
   }
 
+  // RFC 6962 section 2.1.2: shows that the first `from` entries are the beginning of
+  // the first `size`. Needs 1 <= from < size.
+  consistency(from: number, size = this.size): Buffer[] {
+    if (!Number.isInteger(size) || size < 1 || size > this.size) throw new Error("tree size out of range");
+    if (!Number.isInteger(from) || from < 1 || from >= size) throw new Error("earlier size out of range");
+    const out: Buffer[] = [];
+    let lo = 0;
+    let hi = size;
+    while (hi > from) {
+      const mid = lo + split(hi - lo);
+      if (from <= mid) {
+        out.push(this.range(mid, hi));
+        hi = mid;
+      } else {
+        out.push(this.range(lo, mid));
+        lo = mid;
+      }
+    }
+    if (lo > 0) out.push(this.range(lo, hi)); // else it is the earlier root itself, which the verifier has
+    return out.reverse();
+  }
+
   // The hash of entries lo to hi-1. Every range asked for starts at a multiple
   // of the smallest power of two that is not below its length, so a range whose
   // length is a power of two is a stored subtree.
