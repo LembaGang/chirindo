@@ -75,10 +75,10 @@ export const TOOLS = [
 
 // Without a path it still starts and lists its tools, so that a directory or a client can
 // look at it; each call then says what to set.
-export async function runWitnessMcp(path: string | undefined, witness: WitnessOptions, input: Readable = process.stdin, output: Writable = process.stdout, name?: string): Promise<number> {
+export async function runWitnessMcp(path: string | undefined, witness: WitnessOptions, input: Readable = process.stdin, output: Writable = process.stdout, name?: string, recoveryKey?: string): Promise<number> {
   // A log that can't be used now is said in every answer: a server that ends tells its
   // agent nothing.
-  const log = path === undefined ? null : await openWitnessedLog(path, { witness, ...(name === undefined ? {} : { name }) }).catch((e: Error) => e);
+  const log = path === undefined ? null : await openWitnessedLog(path, { witness, ...(name === undefined ? {} : { name }), ...(recoveryKey === undefined ? {} : { recoveryKey }) }).catch((e: Error) => e);
   const send = (m: Record<string, unknown>): void => void output.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
   const running = new Set<Promise<void>>();
   const recording = new Set<Promise<void>>();

@@ -3,13 +3,14 @@
 // receipts are kept. The process that holds the log's lock adds to it (ProofFile), everyone
 // else reads it.
 
-import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, truncateSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, truncateSync } from "node:fs";
 import { createHash, type Hash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { findDuplicateMember } from "../vendor/recorder/index.js";
 import type { WitnessReceipt } from "../witness.js";
 import { ERASED_TYPE, keyLines, readErased, type Erased } from "./erased.js";
 import { FILE_TYPE, readFileLine, type FileStart } from "./partial.js";
+import { inCommand, quoted } from "./quoted.js";
 import { countOf } from "./receipt.js";
 import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, type LogHeader, type SaltNode } from "./seal.js";
 import { isObject, type Strings } from "./signed.js";
@@ -58,11 +59,11 @@ export function readEvidence(path: string, given: boolean): Evidence {
       v = JSON.parse(l);
     } catch {
       if (i === lines.length - 1 && !given) return;
-      throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is damaged${i === lines.length - 1 ? ": the file was cut short" : ""}. ${given ? "Ask for it again." : `If this is your own log, move the file away and run chirindo witness on the log: it is made again.`}`);
+      throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} line ${i + 1} is damaged${i === lines.length - 1 ? ": the file was cut short" : ""}. ${given ? "Ask for it again." : `If this is your own log, move the file away and run chirindo witness on the log: it is made again.`}`);
     }
-    if (!isObject(v)) throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is not JSON of the kind this file holds.`);
+    if (!isObject(v)) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} line ${i + 1} is not JSON of the kind this file holds.`);
     const twice = findDuplicateMember(l);
-    if (twice !== null) throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} names a member twice, so it could be read in two ways.`);
+    if (twice !== null) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} line ${i + 1} names a member twice, so it could be read in two ways.`);
     rows.push({ v, line: i + 1, text: l });
   });
   const head = rows.find((r) => r.v["type"] === HEADER_TYPE);
@@ -70,7 +71,7 @@ export function readEvidence(path: string, given: boolean): Evidence {
     try {
       out.header = checkHeader(head.v);
     } catch (e) {
-      throw new WitnessLogError(EXIT.unreadable, `${path} can't be used: ${(e as Error).message}.`);
+      throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} can't be used: ${(e as Error).message}.`);
     }
   }
   const have = new Set<unknown>();
@@ -86,16 +87,16 @@ export function readEvidence(path: string, given: boolean): Evidence {
         take(v);
         break;
       case ANCHOR_PROOF:
-        if (!isObject(v["receipt"])) throw new WitnessLogError(EXIT.unreadable, `${path} line ${line} holds a Bitcoin proof without its receipt.`);
+        if (!isObject(v["receipt"])) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} line ${line} holds a Bitcoin proof without its receipt.`);
         out.proofs.push(v);
         take(v["receipt"]);
         break;
       case READING_KEY_TYPE:
-        if (out.header === undefined) throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${path} holds a reading key without the header it belongs to. Ask the log's owner for the whole file.`);
+        if (out.header === undefined) throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${quoted(path)} holds a reading key without the header it belongs to. Ask the log's owner for the whole file.`);
         try {
           out.keys.push(...checkReadingKeyLine(v, out.header));
         } catch (e) {
-          throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${path} line ${line}: ${(e as Error).message}. Ask the log's owner for the file again.`);
+          throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${quoted(path)} line ${line}: ${(e as Error).message}. Ask the log's owner for the file again.`);
         }
         out.keysThrough = Math.max(out.keysThrough, Number(v["through"]));
         break;
@@ -145,7 +146,7 @@ export function proofFileLogId(path: string): string | undefined {
   try {
     return logIdOf(checkHeader(JSON.parse(first)));
   } catch (e) {
-    throw new WitnessLogError(EXIT.unreadable, `${path} doesn't begin with a log's header (${(e as Error).message}). It is this log's proof file: restore it, or move it away if it is something else.`);
+    throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} doesn't begin with a log's header (${e instanceof SyntaxError ? "it is not JSON" : (e as Error).message}). It is this log's proof file: restore it, or move it away if it is something else.`);
   }
 }
 
@@ -167,6 +168,8 @@ export class ProofFile {
   private keysThrough = 0;
   private hash: Hash;
   private bytes: number;
+  private torn = false; // half a write may stand at the end
+  private flushed = true;
 
   constructor(
     dir: string,
@@ -186,7 +189,7 @@ export class ProofFile {
     if (b.length === 0) this.write(row(id.header));
     else {
       const other = proofFileLogId(this.path);
-      if (other !== id.logId) throw new WitnessLogError(EXIT.unreadable, `${this.path} belongs to another log, ${other}. This log is ${id.logId}. Move that file away, or bring this log's own back.`);
+      if (other !== id.logId) throw new WitnessLogError(EXIT.unreadable, `${quoted(this.path)} belongs to another log, ${other}. This log is ${id.logId}. Move that file away, or bring this log's own back.`);
       this.read(b.toString("utf8"));
     }
     this.verified = sealed !== undefined && sealed.bytes <= b.length && hashOf(b.subarray(0, sealed.bytes)) === sealed.sha256 ? sealed.count : 0;
@@ -227,7 +230,7 @@ export class ProofFile {
       try {
         v = JSON.parse(l);
       } catch {
-        throw new WitnessLogError(EXIT.unreadable, `${this.path} line ${i + 1} is damaged. Move the file away and run chirindo witness ${basename(this.path).replace(/\.witness$/, "")}: it is made again from the log's key and the witness's list.`);
+        throw new WitnessLogError(EXIT.unreadable, `${quoted(this.path)} line ${i + 1} is damaged. Move the file away and run chirindo witness ${inCommand(basename(this.path).replace(/\.witness$/, ""))}: it is made again from the log's key and the witness's list.`);
       }
       const type = isObject(v) ? v["type"] : undefined;
       if (type === RECEIPT) this.receipts.push(v as WitnessReceipt);
@@ -236,15 +239,46 @@ export class ProofFile {
       else if (type === HANDOVER) this.handovers.push(v);
       else if (type === FILE_TYPE) this.noted.add(Number(v["first"]));
       else if (type === ANCHOR) this.statements.add(v["signature"]);
-      else if (type === undefined) throw new WitnessLogError(EXIT.unreadable, `${this.path} line ${i + 1} is not JSON of the kind this file holds.`);
+      else if (type === undefined) throw new WitnessLogError(EXIT.unreadable, `${quoted(this.path)} line ${i + 1} is not JSON of the kind this file holds.`);
     });
   }
 
+  // All of it or nothing: half a line would spoil the file for whoever reads it.
   private write(text: string): void {
-    appendFileSync(this.path, text, { mode: 0o600 });
+    if (this.torn) this.cut();
+    this.torn = true;
+    try {
+      appendFileSync(this.path, text, { mode: 0o600 });
+    } catch (e) {
+      try {
+        this.cut();
+      } catch {
+        /* tried again before the next write, and at the next start */
+      }
+      throw e;
+    }
+    this.torn = false;
+    this.flushed = false;
     const b = Buffer.from(text, "utf8");
     this.hash.update(b);
     this.bytes += b.length;
+  }
+
+  private cut(): void {
+    truncateSync(this.path, this.bytes);
+    this.torn = false;
+  }
+
+  // Before anything says that this much of it was compared.
+  flush(): void {
+    if (this.flushed) return;
+    const fd = openSync(this.path, "r+");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    this.flushed = true;
   }
 
   // The keys for exactly the entries that a receipt adds go in one write with it.

@@ -66,7 +66,7 @@ describe("a log that ends and goes on in another", () => {
     await run([log]);
     const a = await id();
     const r = await run(["successor", log, next()]);
-    expect(r).toMatchObject({ code: 0, first: `CLOSED: ${log} ends with its entry 4, which names the new log and has its receipt.` });
+    expect(r).toMatchObject({ code: 0, first: `CLOSED: "${log}" ends with its entry 4, which names the new log and has its receipt.` });
     const b = await id(next());
     expect(r.out).toContain(`New log ID: ${b}`);
     add(2, 1, next());
@@ -114,7 +114,7 @@ describe("a log that ends and goes on in another", () => {
     add(1, 4);
     expect(await run([log])).toMatchObject({ code: 4, first: expect.stringContaining("successor --lost-key") });
     const r = await run(["successor", log, next()], { "lost-key": true });
-    expect(r).toMatchObject({ code: 0, first: `${log} ended at its entry 3, the last that its receipts vouch for. 1 later entry has no receipt of this log: if it matters, add it to the new one.` });
+    expect(r).toMatchObject({ code: 0, first: `"${log}" ended at its entry 3, the last that its receipts vouch for. 1 later entry has no receipt of this log: if it matters, add it to the new one.` });
     const both = await run(["check", next()], { before: log });
     expect(both.out).toContain(a);
     expect(both.out).toMatch(/not confirmed|nothing .*confirms|NOT CONFIRMED/i);
@@ -132,7 +132,7 @@ describe("a log that ends and goes on in another", () => {
     add(2, 3);
     expect((await run([log])).code).not.toBe(0);
     const r = await run(["successor", log, next()], { overtaken: true });
-    expect(r).toMatchObject({ code: 0, first: `${log} ended at its entry 2, the last that its receipts vouch for. 2 later entries have no receipt of this log: if they matter, add them to the new one.` });
+    expect(r).toMatchObject({ code: 0, first: `"${log}" ended at its entry 2, the last that its receipts vouch for. 2 later entries have no receipt of this log: if they matter, add them to the new one.` });
   });
 });
 

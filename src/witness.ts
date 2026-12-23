@@ -174,7 +174,8 @@ export function parseWitnessKeyArg(arg: string): { raw: Buffer; jwkKid?: string 
 }
 
 // http is allowed only for loopback hosts (spec section 5 step 3); everything
-// else must be https. Returns the base with trailing slashes removed.
+// else must be https. Returns the address as it was understood (parsing drops line breaks, for
+// example), with trailing slashes removed.
 export function checkWitnessBaseUrl(base: string): string {
   let u: URL;
   try {
@@ -189,7 +190,7 @@ export function checkWitnessBaseUrl(base: string): string {
   if (u.protocol !== "https:" && !(u.protocol === "http:" && loopback)) {
     throw new Error(`witness URL must be https:// (http only for loopback): ${base}`);
   }
-  return base.replace(/\/+$/, "");
+  return u.href.replace(/\/+$/, "");
 }
 
 function errMessage(e: unknown): string {

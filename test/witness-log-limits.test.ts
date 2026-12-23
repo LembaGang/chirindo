@@ -282,7 +282,7 @@ describe("an account key", () => {
     appendFileSync(log, lines(1, 2));
     const r = await run([log], {}, { named: false });
     expect(r.code).toBe(0);
-    expect(r.err).toContain(`$CHIRINDO_WITNESS_ACCOUNT_KEY was NOT sent: only this log's own folder names the witness headlessoracle.com at ${w.url}`);
+    expect(r.err).toContain(`$CHIRINDO_WITNESS_ACCOUNT_KEY was NOT sent: only this log's own folder names the witness "headlessoracle.com" at "${w.url}"`);
     await (await openWitnessedLog(log, { onNotice: () => {} })).close();
     expect(seen()).toEqual([]);
     expect(JSON.parse(readFileSync(state("pace.json"), "utf8")).turns).toBeLessThan(40); // the pace of a log without one

@@ -7,6 +7,7 @@ import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSyn
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, gunzipSync } from "node:zlib";
 import { fromLaterVersion, readErased, readNotice, type Announced, type Erased } from "./erased.js";
+import { quoted } from "./quoted.js";
 import { NONE } from "./seal.js";
 import { EXIT, WitnessLogError } from "./state.js";
 import { atOnce, type Work } from "./store.js";
@@ -164,7 +165,7 @@ export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
       }
     }
   } catch (e) {
-    throw new WitnessLogError(EXIT.usage, `Can't read ${path}: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}.`);
+    throw new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}.`);
   } finally {
     if (fd >= 0) closeSync(fd);
   }
