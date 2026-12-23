@@ -177,12 +177,15 @@ export class Beside {
       yield;
       // Some programs give the newest file the highest number. Then the times fall.
       const rise = f.every((x, i) => i === 0 || x.mtime >= f[i - 1]!.mtime);
-      const turned = f.length > 1 && f[0]!.name.number >= 0 && (!rise || usual.some((c) => c.fresh.some((x) => x !== f[c.before.length]))) ? from([...f].reverse(), true, rise).filter((c) => c.fresh.every((x, i) => i === 0 || !wrongWay(c.fresh[i - 1]!, x))) : [];
+      // So they do when one written since would have to be older than the record, or one to take
+      // in wasn't written since.
+      const late = usual.some((c) => c.before.some((x) => x.mtime > since && !this.empty(x) && this.onRecordAs(x.path) === null) || c.fresh.some((x) => x !== f[c.before.length] && x.mtime < since));
+      const turned = f.length > 1 && f[0]!.name.number >= 0 && (!rise || late || usual.some((c) => c.fresh.some((x) => x !== f[c.before.length]))) ? from([...f].reverse(), true, rise && !late && !usual.some((c) => c.fresh.length > 1)).filter((c) => late || c.fresh.length < 2 || c.fresh.every((x, i) => i === 0 || !wrongWay(c.fresh[i - 1]!, x))) : [];
       // Without any entry to go by, a name inside which a number stands may be another log's.
       if (byId === undefined && seg.length === 0 && !surelyOurs(f[0]!) && f[0]!.name.number >= 0 && !f.some((x) => x.mtime > since) && !f.some((x) => this.parts.some((_, i) => this.isPart(x, i)))) continue;
       all.push(...usual, ...turned);
     }
-    if (seg.length > 0 && all.every((c) => c.fresh.length === 0 || all.length === 1)) return all.slice(0, 1).map((c) => ({ fresh: c.fresh, known: [], missing: 0, extra: 0, byId: c.byId }));
+    if (seg.length > 0 && all.every((c) => c.fresh.length === 0 || all.length === 1)) return all.slice(0, 1).map((c) => (c.fresh.length > 1 ? this.readingOf(c) : { fresh: c.fresh, known: [], missing: 0, extra: 0, byId: c.byId }));
 
     let left = all.map((c) => this.readingOf(c));
     const least = Math.min(...left.filter((r) => !r.against).map((r) => r.missing));
@@ -236,8 +239,13 @@ export class Beside {
     if (most === undefined) return undefined;
     const further = goesOn(now) ? now!.slice(seg.length) : (now ?? new HashList());
     const twice = (f: Pick<Rotated, "path">): boolean => this.repeats(this.entries(f)!, further, [f]);
-    // One to take in that says what is on record, in a log that says nothing twice.
-    if (files.slice(most).some((f) => this.onRecordAs(f.path) !== null && !twice(f))) return null;
+    // One to take in that says what is on record, in a log that says nothing twice. The first
+    // may say what an older file said at its start, and be the file read last all the same.
+    const taken = (f: Pick<Rotated, "path">, i: number): boolean => {
+      const on = this.onRecordAs(f.path);
+      return on !== null && !(i === 0 && on.late && seg.length > on.to - on.from + 1) && !twice(f);
+    };
+    if (files.slice(most).some(taken)) return null;
     // All files from entry 1 on, and more: only one place is left for each.
     if (fit.length === 1 || (most === this.parts.length && most < files.length && (starts[0] ?? start) === 0)) return most;
     return files.slice(fit.at(-1), most).some(twice) ? null : most;

@@ -398,6 +398,60 @@ describe("which files belong to a log, after a gap", () => {
     expect((await run([log], {}, said(r.err)[0])).out).toContain("WITNESSED: 7 entries");
     expect(await checks(id, [3, 2, 1].map((n) => `${log}.${n}`))).toBe(0);
   });
+  it("where the highest number is the newest, a file written since is never left out without a word, also when an older one was saved anew", async () => {
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const id = (await run(["id", log])).out.trim();
+    renameSync(log, `${log}.1`);
+    await pause(20);
+    writeFileSync(`${log}.2`, "two\nthree\n");
+    await pause(20);
+    utimesSync(`${log}.1`, new Date(), new Date());
+    writeFileSync(log, "four\n");
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 2, out: "" });
+    expect(said(r.err)).toContainEqual([`${log}.1`, `${log}.2`]);
+    expect((await run([log], {}, [`${log}.1`, `${log}.2`])).out).toContain("WITNESSED: 4 entries");
+    expect(await checks(id, [`${log}.1`, `${log}.2`])).toBe(0);
+  });
+  it("a file from before the record that comes after the newest one by its number is asked about with both answers", async () => {
+    writeFileSync(`${log}.1`, "old\n");
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const id = (await run(["id", log])).out.trim();
+    await pause(20);
+    utimesSync(`${log}.1`, new Date(), new Date());
+    renameSync(log, `${log}.2`);
+    writeFileSync(log, "two\n");
+    const r = await run([log]);
+    expect(r.code).toBe(2);
+    expect(said(r.err)).toEqual(expect.arrayContaining([[`${log}.2`], [`${log}.2`, `${log}.1`]]));
+    expect((await run([log], {}, [`${log}.2`])).out).toContain("WITNESSED: 2 entries");
+    expect(await checks(id, [`${log}.2`])).toBe(0);
+  });
+  it("in a log that says the same all the time there is a command for every answer", async () => {
+    for (const texts of [["ok\nok\n", "ok\n"], ["ok\nok\n"]]) {
+      dir = mkdtempSync(join(root, "t-"));
+      log = join(dir, "agent.log");
+      for (const t of texts) {
+        writeFileSync(log, t);
+        await run([log]);
+        if (t !== texts.at(-1)) shift();
+        await pause();
+      }
+      const id = (await run(["id", log])).out.trim();
+      shift();
+      writeFileSync(log, "ok\n");
+      shift();
+      writeFileSync(log, "ok\n");
+      const r = await run([log]);
+      expect(r.err).not.toContain("can't be told apart");
+      const answer = said(r.err).find((x) => x.slice(-2).join() === `${log}.2,${log}.1`);
+      expect(answer, r.err).toBeDefined();
+      expect((await run([log], {}, answer)).code).toBe(0);
+      expect(await checks(id, [3, 2, 1].map((n) => `${log}.${n}`).filter((f) => existsSync(f)))).toBe(0);
+    }
+  });
   it("moved while its newest file is empty: the older file is on record, with or without being named", async () => {
     for (const name of [false, true]) {
       writeFileSync(log, "one\ntwo\n");

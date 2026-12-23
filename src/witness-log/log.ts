@@ -359,6 +359,7 @@ export class LogWriter {
     if (this.erasing.length > 0) takeLate(this.path);
     this.openFile(make);
     this.checkNamed(older);
+    if (this.place.file === null) this.checkOrder(older);
     if (sealed === undefined) this.tree.resume(0, "");
     yield* this.tree.remake();
     if (!(yield* this.holdsAll(this.receipts.slice(this.kept.verified)))) return yield* this.repair(older);
@@ -511,9 +512,7 @@ export class LogWriter {
     const refuse = (why: string): never => {
       throw new WitnessLogError(EXIT.usage, `NOT DONE: ${why} Nothing was sent.`);
     };
-    const beside = rotatedFiles(this.path);
     const seen = new Set<string>();
-    let before: Rotated | undefined;
     for (const f of older) {
       const st = statSync(f, { bigint: true, throwIfNoEntry: false });
       if (st === undefined) refuse(`there is no file ${quoted(f)}.`);
@@ -521,10 +520,15 @@ export class LogWriter {
       if (fileId(st!) === this.id) refuse(`${quoted(f)} is the log's current file. --rotated takes the older ones.`);
       if (seen.has(id)) refuse(`${quoted(f)} was named twice.`);
       seen.add(id);
-      const r = beside.find((b) => b.path === resolve(f));
-      if (r !== undefined && before !== undefined && wrongWay(before, r)) refuse(`${quoted(basename(r.path))} is older than ${quoted(basename(before.path))}, going by their names and their times. Name the oldest first.`);
-      before = r;
     }
+  }
+
+  private checkOrder(older: readonly string[]): void {
+    const files = rotatedFiles(this.path);
+    older.map((f) => files.find((b) => b.path === resolve(f))).forEach((r, i, all) => {
+      const before = all[i - 1];
+      if (r !== undefined && before !== undefined && wrongWay(before, r)) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(basename(r.path))} is older than ${quoted(basename(before.path))}, going by their names and their times. Name the oldest first. Nothing was sent.`);
+    });
   }
 
   // Takes in the files that somebody named, oldest first. Those that are on record already say
@@ -535,6 +539,7 @@ export class LogWriter {
     const place = beside.placeOf(paths, now);
     const fresh = paths.slice(place ?? 0);
     const agreed = readings.some((r) => r.fresh.length === fresh.length && r.fresh.every((f, i) => f.path === fresh[i]));
+    if (!agreed) this.checkOrder(older);
     if (this.place.file === this.id && !agreed && fresh.length > 0 && this.same(now) === this.segment.length) throw new WitnessLogError(EXIT.usage, `NOT DONE: the log's file is still the one that was read last, so nothing came between that ${quoted(basename(fresh[0]!))} could hold. Nothing was sent. Run it without --rotated.`);
     if (place == null) {
       const known = paths.map((f) => ({ f, on: beside.onRecordAs(f) })).filter((x) => x.on !== null);
