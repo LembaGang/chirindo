@@ -436,6 +436,9 @@ export interface ListOptions {
   stop?: AbortSignal | undefined;
   // Only receipts after this place in the list: "<count>:<last_entry_hash>".
   after?: string | undefined;
+  // Only the newest receipt. A witness that doesn't know this gives its whole list instead,
+  // whose last receipt is the newest.
+  latest?: boolean | undefined;
   // Told before each wait, with the number of receipts listed so far. When it is given, a
   // 429 or 503 is waited out as the witness asks, and the same page is asked for again.
   onWait?: ((ms: number, got: number) => void) | undefined;
@@ -452,6 +455,7 @@ export async function* receiptPages(baseUrl: string, kid: string, sessionId: str
   for (let page = 0; page < MAX_GET_PAGES; page++) {
     const q = new URLSearchParams({ kid, session_id: sessionId });
     if (after !== undefined) q.set("after", after);
+    else if (o.latest === true) q.set("latest", "1");
     const url = `${baseUrl}/v1/witness/checkpoints?${q.toString()}`;
     let body: unknown;
     for (let waits = 0; ; waits++) {

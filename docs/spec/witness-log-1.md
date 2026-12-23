@@ -198,6 +198,9 @@ its key was used elsewhere. Section 7 has the way out (`overtaken`).
 returns `{ "receipts": [...], "next_after"? }`, ordered by count. While `next_after` is there, more follow. An answer of 429 or
 503 means wait and ask again, never "no receipts".
 
+With `latest=1` in place of `after` the answer has the newest receipt only, or none. A witness that doesn't know `latest` answers with
+the list from its start: then the last receipt of its last page is the newest.
+
 ## 3. The receipt for one entry: `witness.action/1`
 
 ```
@@ -481,7 +484,7 @@ short and stops. Any other line that can't be read, or that names a member twice
 Offline, the answer must say that the witness was not asked, and that newer receipts than the last one in the file would not show. A tool must
 not work offline unless told to: when the witness can't be reached, the answer is "not checked".
 
-**Silence.** A tool may be told how old the newest receipt may be, with the log or with the log ID alone. When it is older, the answer is
+**Silence.** A tool may be told how old the newest receipt may be, with the log or with the log ID alone (`latest=1` is enough for that). When it is older, the answer is
 "quiet". That shows that no new entry came on record since. It doesn't show why: an idle log and a program that stopped look the same, unless
 something writes an entry now and then. A witness that held a receipt back would be read as silence, which is the safe side.
 

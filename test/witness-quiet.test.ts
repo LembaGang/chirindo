@@ -4,7 +4,8 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
+import { MemoryWitnessStore, createReferenceWitness, generateWitnessJwk, importWitnessKey } from "../src/reference-witness/core.js";
+import { serveHandler, startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { readEvidence, proofFileFor } from "../src/witness-log/prooffile.js";
 
@@ -29,7 +30,7 @@ async function run(positional: string[], flags: Record<string, string | true> = 
   return { code, out, err, first: (out || err).split("\n")[0]! };
 }
 const later = (hours: number): void => void vi.useFakeTimers({ now: Date.now() + hours * 3_600_000, toFake: ["Date"] });
-const HOLDS = "The witness holds 1 receipt for entries 1 to 3, from ";
+const HOLDS = "The newest receipt covers entries 1 to 3. No log was given, so nothing was compared.";
 
 it("without the log: exit 0 while receipts come, 9 when none came for longer, and nothing said of the entries", async () => {
   const id = (await run(["id", log])).out.trim();
@@ -41,16 +42,54 @@ it("without the log: exit 0 while receipts come, 9 when none came for longer, an
   const now = await ask();
   expect(now).toMatchObject({ code: 0, first: `NOT QUIET: the newest receipt is from ${seen}, 0 minutes ago.` });
   expect(now.out).toContain(HOLDS);
-  expect(now.out).toContain("No log was given, so nothing was compared.");
   expect(now.out).not.toContain("UNCHANGED");
   later(23.9);
   expect((await ask()).code).toBe(0);
   later(8);
   expect(await ask()).toMatchObject({ code: 9, first: `QUIET: no new entry was put on record for 31 hours: the newest receipt is from ${seen}. Either nothing was logged, or the program that gets the receipts stopped.` });
-  expect(JSON.parse((await ask("24h", { json: true })).out)).toMatchObject({ exit: 9, quiet: true, verdict: "NOT CHECKED", receipts: 1, lastSeen: seen });
+  const json = JSON.parse((await ask("24h", { json: true })).out) as object;
+  expect(json).toMatchObject({ exit: 9, quiet: true, verdict: "NOT CHECKED", coveredThrough: 3, lastSeen: seen });
+  for (const f of ["receipts", "firstSeen", "missing"]) expect(json).not.toHaveProperty(f); // one receipt can't tell
   expect((await ask("2d")).code).toBe(0);
   expect(JSON.parse((await ask("2d", { json: true })).out)).toMatchObject({ exit: 0, quiet: false });
   expect((await ask("1800m")).code).toBe(9);
+});
+
+// CHANGED: it read the witness's whole list, 61 pages for 30,000 receipts, at every turn of a timer.
+it("without the log it asks for one receipt, however many there are; an older witness gives its list, and the last one counts", async () => {
+  const key = await importWitnessKey(await generateWitnessJwk());
+  const handler = createReferenceWitness({ name: WIT, key, store: new MemoryWitnessStore(), pageSize: 2 });
+  let old = false;
+  const asked: string[] = [];
+  const served = await serveHandler((req) => {
+    const u = new URL(req.url);
+    if (old) u.searchParams.delete("latest");
+    if (req.method === "GET") asked.push(new URL(req.url).pathname.split("/").at(-1)! + (new URL(req.url).searchParams.get("latest") ?? ""));
+    return handler(new Request(u, req));
+  });
+  try {
+    const on = { witness: served.url, "witness-key": key.publicKeyHex };
+    const id = (await run(["id", log], on)).out.trim();
+    for (let i = 1; i <= 7; i++) {
+      appendFileSync(log, `entry ${i}\n`);
+      expect((await run([log], on)).code).toBe(0);
+    }
+    const seen = readEvidence(proofFileFor(log), true).receipts.at(-1)!["received_at"]!;
+    asked.length = 0;
+    const now = await run(["check"], { id, "max-age": "24h", ...on });
+    expect(now).toMatchObject({ code: 0, first: `NOT QUIET: the newest receipt is from ${seen}, 0 minutes ago.` });
+    expect(now.out).toContain("The newest receipt covers entries 1 to 7.");
+    expect(asked).toEqual(["checkpoints1", "keys"]);
+    old = true;
+    asked.length = 0;
+    expect((await run(["check"], { id, "max-age": "24h", ...on })).out).toBe(now.out);
+    expect(asked).toEqual(["checkpoints1", "checkpoints", "checkpoints", "checkpoints", "keys"]);
+    // Under another key the one receipt can't be used, and that is no silence.
+    const other = await importWitnessKey(await generateWitnessJwk());
+    expect(await run(["check"], { id, "max-age": "24h", ...on, "witness-key": other.publicKeyHex })).toMatchObject({ code: 4, out: expect.stringMatching(/^NOT CHECKED: the newest receipt can't be used\.\nNOT USED: a receipt from the witness for entries 1 to 7: /) });
+  } finally {
+    await served.close();
+  }
 });
 
 it("with the log: QUIET comes first when nothing worse is wrong, and is said when something is", async () => {

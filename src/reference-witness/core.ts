@@ -647,13 +647,15 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
     const kid = u.searchParams.get("kid");
     const sid = u.searchParams.get("session_id");
     const after = u.searchParams.get("after");
+    const newest = u.searchParams.get("latest");
     if (
       kid === null ||
       sid === null ||
       !/^[A-Za-z0-9_-]{43}$/.test(kid) ||
       sid.length < 1 ||
       sid.length > 128 ||
-      (after !== null && !/^\d+:sha256:[0-9a-f]{64}$/.test(after))
+      (after !== null && !/^\d+:sha256:[0-9a-f]{64}$/.test(after)) ||
+      (newest !== null && (newest !== "1" || after !== null))
     ) {
       return fail(400, "bad_request", origin);
     }
@@ -666,6 +668,10 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
     }
     let rows: Receipt[];
     try {
+      if (newest !== null) {
+        const r = await store.latest(kid, sid);
+        return json(200, { kid, session_id: sid, receipts: r === null ? [] : [r] });
+      }
       rows = await store.list(kid, sid, a, pageSize + 1);
     } catch {
       return fail(503, "witness_unavailable", origin);
@@ -689,7 +695,7 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
     public_key_jwk: { kty: "OKP", crv: "Ed25519", x: key.x, kid: key.keyId },
     endpoints: {
       submit: "POST /v1/witness/checkpoints",
-      read: "GET /v1/witness/checkpoints?kid=<thumbprint>&session_id=<id>[&after=<count>:<last_entry_hash>]",
+      read: "GET /v1/witness/checkpoints?kid=<thumbprint>&session_id=<id>[&after=<count>:<last_entry_hash> | &latest=1]",
       keys: "GET /v5/keys",
       key_changes: "GET /v1/witness/keys",
     },

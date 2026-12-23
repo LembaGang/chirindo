@@ -164,7 +164,8 @@ witness, with the log ID alone:
 
 `QUIET: no new entry was put on record for 31 hours` is exit 9; exit 3 means that the witness couldn't be asked. It can't tell an agent that had nothing to do from
 one that is dead, or from a stopped `--follow`. So let something write an entry now and then, for example `chirindo witness record agent.log
-'{"heartbeat":true}'` once a day. Without the log it says only how many entries there were and when. We send no alerts.
+'{"heartbeat":true}'` once a day. Without the log it asks the witness for the newest receipt alone, and says only how many
+entries that one covers and when it came. We send no alerts.
 
 ### Taking an entry's content out
 

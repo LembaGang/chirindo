@@ -103,7 +103,7 @@ The log's proof file (<log>.witness) is found beside the last file.
   --reading-key <key>    the log's reading key, or the file that id --reading-key printed
   --before <older log>   a log that this one goes on from, with its proof file beside it; once for each
   --offline              don't ask the witness: go by the proof file alone
-  --max-age <24h>        QUIET (exit 9) when the newest receipt is older than that: minutes (90m), hours (24h) or days (7d). With --id and no log it says only how many entries there were and when, which is what a timer needs
+  --max-age <24h>        QUIET (exit 9) when the newest receipt is older than that: minutes (90m), hours (24h) or days (7d). With --id and no log it asks the witness for the newest receipt alone, and says how many entries that one covers and when it came: what a timer needs
   --bitcoin              also compare the Bitcoin block with two block explorers
   --json                 the answer as JSON
 

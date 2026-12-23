@@ -295,6 +295,14 @@ describe("reference witness: refuses what it must not countersign", () => {
     expect(first["next_after"]).toBe("2:sha256:" + "2".repeat(64));
     const all = await collectReceiptsFromWitness(served.url, iss.kid, "session-1");
     expect(all.ok && all.receipts.map((r) => (r as Record<string, string>)["count"])).toEqual(["1", "2", "3", "4", "5"]);
+    // latest=1: the newest only, in the same form. Not together with after, and no other value.
+    const get = async (q: string) => {
+      const r = await fetch(`${served.url}/v1/witness/checkpoints?kid=${iss.kid}&${q}`);
+      return [r.status, (await r.json()) as unknown];
+    };
+    expect(await get("session_id=session-1&latest=1")).toEqual([200, { kid: iss.kid, session_id: "session-1", receipts: all.ok && all.receipts.slice(-1) }]);
+    expect(await get("session_id=other&latest=1")).toEqual([200, { kid: iss.kid, session_id: "other", receipts: [] }]);
+    for (const q of ["latest=0", "latest=", `latest=1&after=${first["next_after"]}`]) expect((await get(`session_id=session-1&${q}`))[0], q).toBe(400);
   });
 });
 

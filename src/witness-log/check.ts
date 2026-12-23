@@ -51,8 +51,6 @@ export interface CheckInput {
   statements?: readonly Strings[];
   // Don't ask the witness, which may be gone: go by `kept` alone.
   offline?: boolean;
-  // No log is at hand: say only what the witness holds.
-  noLog?: boolean;
   // What the owner's proof file is called, for the texts.
   proofFile?: string;
   // Told when the witness asks to wait: how long, and how many receipts it has listed.
@@ -69,7 +67,8 @@ export interface CheckResult {
   entries: number;
   coveredThrough: number;
   notCovered: number;
-  receipts: number;
+  // How many there are. Not told without the log.
+  receipts?: number;
   firstSeen?: string;
   lastSeen?: string;
   // When the witness first signed for all the covered entries.
@@ -129,16 +128,20 @@ function ago(ms: number): string {
 
 export async function checkLog(o: CheckInput): Promise<CheckResult> {
   const r = await compareLog(o);
-  if (o.maxAgeMs === undefined || (r.lastSeen === undefined && r.exit !== EXIT.usage)) return r;
+  return o.maxAgeMs === undefined ? r : withAge(r, o.maxAgeMs, false);
+}
+
+function withAge(r: CheckResult, maxAgeMs: number, alone: boolean): CheckResult {
+  if (r.lastSeen === undefined && r.exit !== EXIT.usage) return r;
   const age = r.lastSeen === undefined ? Infinity : Date.now() - Date.parse(r.lastSeen);
-  const quiet = age > o.maxAgeMs;
+  const quiet = age > maxAgeMs;
   const line = r.lastSeen === undefined
     ? "QUIET: the witness holds no receipt for this log ID at all. Either nothing was ever logged, or no program watches the log, or the ID is wrong."
     : quiet
       ? `QUIET: no new entry was put on record for ${ago(age)}: the newest receipt is from ${r.lastSeen}. Either nothing was logged, or the program that gets the receipts stopped.`
       : `NOT QUIET: the newest receipt is from ${r.lastSeen}, ${ago(age)} ago.`;
   const exit = worst(r.lastSeen === undefined ? EXIT.ok : r.exit, quiet ? EXIT.quiet : EXIT.ok);
-  const first = exit === EXIT.quiet || (o.noLog === true && exit === EXIT.ok);
+  const first = exit === EXIT.quiet || (alone && exit === EXIT.ok);
   return { ...r, quiet, exit, text: r.lastSeen === undefined ? line : first ? `${line}\n${r.text}` : `${r.text}\n${line}` };
 }
 
@@ -161,7 +164,7 @@ async function compareLog(o: CheckInput): Promise<CheckResult> {
   const { aside, judged } = sorted;
   const all = [...judged.good].sort((a, b) => countOf(a) - countOf(b) || (a["received_at"]! < b["received_at"]! ? -1 : 1));
   const used = aside.length === 0 ? {} : { aside: aside.map(({ receipt: r, why }) => ({ count: countOf(r), received_at: String(r["received_at"]), why })) };
-  const asideText = aside.slice(0, 5).map(({ receipt: r, why, from }) => `NOT USED: a receipt ${from}${countOf(r) > 0 ? ` for ${range(1, countOf(r))}` : ""}: ${why}.`).concat(aside.length > 5 ? [`${aside.length - 5} more receipts were not used.`] : []);
+  const asideText = aside.slice(0, 5).map(notUsed).concat(aside.length > 5 ? [`${aside.length - 5} more receipts were not used.`] : []);
   if (all.length === 0) {
     const why = aside.length > 0 ? `none of the receipts can be used.\n${asideText.join("\n")}` : offline ? "there are no receipts to check with. Give the log's proof file: --receipts <file>." : "the witness holds no receipts for this log ID.";
     return not(aside.length > 0 ? EXIT.unreadable : EXIT.usage, why, used);
@@ -182,18 +185,13 @@ async function compareLog(o: CheckInput): Promise<CheckResult> {
     ...changesOf(witness),
     offline
       ? "The witness was NOT asked. This goes by the receipts given: each is signed by the witness, but a newer one that was left out would not show, nor whether the witness's signing key has been replaced since. When it can be reached, check without --offline."
-      : witness.asked ? "" : "Not asked whether the witness's signing key has been replaced since: it gave no answer to that.",
+      : witness.asked ? "" : NOT_ASKED,
   ].filter((l) => l !== "");
   const more = [...faults, ...notes];
   if (lost.length > 0) Object.assign(facts, { missing: lost });
   const faulty = faults.length > 0 ? EXIT.unreadable : EXIT.ok;
 
   const twice = history.contradictions[0];
-  if (o.noLog === true) {
-    const contradicts = twice === undefined ? [] : [`THE WITNESS CONTRADICTS ITSELF: ${twice.why}. Keep both receipts:`, ...twice.receipts.map((r) => JSON.stringify(r))];
-    const text = [...contradicts, ...faults, `The witness holds ${s(all.length, "receipt")} for ${range(1, top)}, from ${facts.firstSeen} to ${facts.lastSeen}. No log was given, so nothing was compared.`, ...notes].join("\n");
-    return { ...base, ...facts, coveredThrough: top, ...(twice === undefined ? {} : { contradiction: twice.receipts }), exit: twice === undefined ? faulty : EXIT.unreadable, verdict: "NOT CHECKED", text };
-  }
   // When something is wrong, an erased entry may stand elsewhere than at its own number.
   const signed = [...new Map(o.entries.erasedLines(logId).map((e) => [e.entry, fact(e)])).values()].sort((a, b) => a.entry - b.entry);
   const wrong = signed.length === 0 ? {} : { erased: signed };
@@ -321,9 +319,11 @@ interface Aside {
   fault: boolean;
 }
 
+const notUsed = ({ receipt: r, why, from }: Aside): string => `NOT USED: a receipt ${from}${countOf(r) > 0 ? ` for ${range(1, countOf(r))}` : ""}: ${why}.`;
+
 // Which receipts count: those of the witness's list and those the owner kept, under the
 // keys that the witness had.
-async function sortOut(o: CheckInput, list: readonly unknown[]): Promise<{ judged: Judged; aside: Aside[]; unlisted: number }> {
+async function sortOut(o: Pick<CheckInput, "id" | "witness" | "kept" | "proofs" | "statements" | "offline">, list: readonly unknown[]): Promise<{ judged: Judged; aside: Aside[]; unlisted: number }> {
   const aside: Aside[] = [];
   const good = new Map<string, WitnessReceipt>();
   const take = (rows: readonly unknown[], from: string): number => {
@@ -371,6 +371,8 @@ async function sortOut(o: CheckInput, list: readonly unknown[]): Promise<{ judge
   for (const { receipt, why } of judged.setAside) aside.push({ receipt, why, from: "that no longer counts", fault: false });
   return { judged, aside, unlisted: o.offline === true ? 0 : fresh };
 }
+
+const NOT_ASKED = "Not asked whether the witness's signing key has been replaced since: it gave no answer to that.";
 
 function changesOf(w: KnownWitness): string[] {
   return w.history.applied.map((h) => `The witness changed its signing key from ${h["from_key_id"]} to ${h["to_key_id"]} on ${h["effective_at"]} (${h["reason"]!.replace("_", " ")}).${w.asked ? "" : " This comes from the log's owner, and is signed as this version expects."}`);
@@ -506,14 +508,31 @@ export interface FilesResult extends CheckResult {
   predecessor?: { log_id: string; confirmed: boolean } | undefined;
 }
 
-// How long ago the newest receipt for a log ID came, without the log.
+// How long ago the newest receipt for a log ID came, without the log. It goes by that one
+// receipt, so that a timer costs the witness one row however long the log is.
 export async function checkSilence(q: { id: string; maxAgeMs: number; witness?: WitnessOptions | undefined; onWait?: CheckRequest["onWait"] }): Promise<FilesResult> {
   const id = parseLogId(q.id);
   const witness = new KnownWitness(chooseWitness(q.witness) ?? HEADLESS_ORACLE);
-  const r = await checkLog({ id, witness, entries: new Entries(), unfinished: Buffer.alloc(0), salts: null, keysThrough: 0, noLog: true, maxAgeMs: q.maxAgeMs, onWait: q.onWait });
-  const out: FilesResult = { ...r, id, witness, keptList: false };
+  const out: FilesResult = { ...withAge(await newestOnly(id, witness, q.onWait), q.maxAgeMs, true), id, witness, keptList: false };
   if (!witness.isHeadlessOracle || q.witness?.url !== undefined) out.text += `\nWitness: ${witness.name} at ${witness.url}, key ${witness.key}.`;
   return out;
+}
+
+async function newestOnly(id: LogId, witness: KnownWitness, onWait: CheckRequest["onWait"]): Promise<CheckResult> {
+  const not = (exit: number, text: string, more: Partial<CheckResult> = {}): CheckResult => ({ first: 1, entries: 0, coveredThrough: 0, notCovered: 0, ...more, exit, verdict: "NOT CHECKED", text });
+  void witness.history; // a witness without a key, or with two that contradict each other, ends it here
+  const got = await collectReceiptsFromWitness(witness.url, id.kid, id.sessionId, { latest: true, onWait: onWait ?? (() => {}) });
+  if (!got.ok) return not(EXIT.unreachable, `NOT CHECKED: the witness could not be asked (${got.reason}).`);
+  await witness.ask();
+  const { judged, aside } = await sortOut({ id, witness }, got.receipts.slice(-1));
+  const r = judged.good[0];
+  if (r === undefined) return aside[0] === undefined ? not(EXIT.usage, "") : not(EXIT.unreadable, `NOT CHECKED: the newest receipt can't be used.\n${notUsed(aside[0])}`);
+  const text = [
+    `The newest receipt covers ${range(1, countOf(r))}. No log was given, so nothing was compared.`,
+    ...changesOf(witness),
+    ...(witness.asked ? [] : [NOT_ASKED]),
+  ].join("\n");
+  return not(EXIT.ok, text, { coveredThrough: countOf(r), lastSeen: r["received_at"]! });
 }
 
 // Checks a log's files with what was handed over, or with what is kept beside them, and
