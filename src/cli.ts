@@ -509,7 +509,8 @@ function parseArgs(argv: string[]): ParsedArgs {
         flags.set(a.slice(2), true);
       } else {
         const next = argv[i + 1];
-        if (next === undefined || next.startsWith("--") || next === "--") {
+        // One log ID in 4,096 begins with two dashes.
+        if (next === undefined || (next.startsWith("--") && !/^[\w-]{43}\/wl1-[\w-]{43}$/.test(next))) {
           flags.set(a.slice(2), true);
         } else {
           setFlag(a.slice(2), next);

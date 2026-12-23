@@ -261,7 +261,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   const says = (more: string): Found => not(EXIT.unreadable, `THE WITNESS CONTRADICTS ITSELF: ${contradiction!.why}. That is the witness's own fault, and says nothing against this log. ${more}Keep both receipts: they show it to anyone who has the witness's key.`, ...contradiction!.receipts.map((r) => escaped(JSON.stringify(r))));
   if (contradiction !== undefined) facts.contradiction = contradiction.receipts;
   if (o.salts === null) {
-    if (contradiction !== undefined) found.push(says(""));
+    if (contradiction !== undefined) found.unshift(says(""));
     found.push(not(
       EXIT.readingKey,
       `this log's reading key is missing, so its entries can't be compared with the witness's receipts. Ask the log's owner for the file ${quoted(o.proofFile ?? "<log>.witness")}, or for what this prints: chirindo witness id <log> --reading-key. The log's ID was made from that key on the first day, so the owner had it. Until then treat the log as unproven, like one without receipts.`,
@@ -284,7 +284,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   if (contradiction !== undefined) {
     const [a, b] = contradiction.receipts;
     const says1 = (r: WitnessReceipt): string => `The receipt for ${range(1, countOf(r))} of ${r["received_at"]} ${got.fits(r) === undefined ? "is for more entries than are here" : got.fits(r) ? "fits this log" : "doesn't fit this log"}. `;
-    found.push(says(says1(a) + says1(b)));
+    found.unshift(says(says1(a) + says1(b)));
   }
   const { first, through, tree } = got;
   const entries = Math.min(got.entries, upTo);
@@ -347,7 +347,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
     return early();
   }
 
-  const silently = shorter || unread ? [] : gone.filter((e) => e.notice === undefined).map((e) => e.entry);
+  const silently = shorter ? [] : gone.filter((e) => e.notice === undefined).map((e) => e.entry);
   if (silently.length > 0) {
     const at = (all.find((r) => countOf(r) >= silently[0]!) ?? all.at(-1)!)["received_at"]!;
     facts.changed = { from: silently[0]!, through: silently.at(-1)!, after: at };
@@ -407,7 +407,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   if (gone.length > 0) {
     const given = entries - first + 1;
     const what = gone.length === given ? (given === 1 ? "the only entry" : `all ${given} entries`) : gone.length === 1 ? spans([gone[0]!.entry]) : `${gone.length} of ${given} entries`;
-    const rest = open > 0 ? `For the rest: ${headline}` : gone.length === given ? "Only their numbers and times are left to compare." : `The other entries, ${first} to ${through}, are what the witness saw.${older}`;
+    const rest = (open > 0 ? `For the rest: ${headline}` : gone.length === given ? "Only their numbers and times are left to compare." : `The other entries, ${first} to ${through}, are what the witness saw.${older}`) + (unread ? ` ${Range(through + 1, entries)} NOT COMPARED.` : "");
     found.push({ exit: EXIT.erased, verdict: "ERASED", first: `ERASED: the log's owner removed what ${what} said${gone.length > 1 && gone.length < given ? ` (${spans(gone.map((e) => e.entry))})` : ""}. ${rest}` });
   } else if (!shorter && !unread) found.push(...buts.map((b) => ({ ...b, first: headline })));
   return seen;
@@ -862,8 +862,8 @@ function readKey(given: string, id: LogId): Pick<Evidence, "keys" | "erased"> & 
   }
   if (!existsSync(given)) throw new WitnessLogError(EXIT.usage, "--reading-key takes 64 lowercase hex characters, or the file that chirindo witness id <log> --reading-key printed.");
   const ev = readEvidence(given, true);
-  if (ev.header === undefined || ev.keys.length === 0) throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${given} holds no reading key.`);
-  if (logIdOf(ev.header) !== logId) throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${given} holds the reading key of another log, ${logIdOf(ev.header)}.`);
+  if (ev.header === undefined || ev.keys.length === 0) throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${quoted(given)} holds no reading key.`);
+  if (logIdOf(ev.header) !== logId) throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${quoted(given)} holds the reading key of another log, ${logIdOf(ev.header)}.`);
   return { header: ev.header, keys: ev.keys, erased: ev.erased, through: ev.keysThrough };
 }
 

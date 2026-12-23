@@ -168,6 +168,10 @@ class Reading {
     return this.s.waiting;
   }
 
+  get count(): number {
+    return this.hashes.length;
+  }
+
   // `closed` counts text after the last newline as an entry.
   end(closed: boolean): FileEntries {
     if (closed) this.take(this.s.end());
@@ -223,7 +227,7 @@ export async function* piecesOf(path: string): AsyncGenerator<Buffer, void> {
       createReadStream(path).on("error", (e) => gz.destroy(e)).pipe(gz);
       let size = 0;
       for await (const c of gz as AsyncIterable<Buffer>) {
-        if ((size += c.length) > MAX_UNPACKED) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} unpacks to more than 1 GB.`);
+        if ((size += c.length) > MAX_UNPACKED) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} unpacks to more than 1 GB. If you expect that, unpack it first.`);
         yield c;
       }
     } else {
@@ -240,8 +244,11 @@ export async function* piecesOf(path: string): AsyncGenerator<Buffer, void> {
 // The same as entriesOf for whoever checks such a file.
 export async function readLog(path: string, closed: boolean): Promise<FileEntries> {
   const r = new Reading();
+  // Text that differs from line to line takes more than a byte an entry, packed.
+  const most = path.endsWith(".gz") ? 1_000_000 + (statSync(path, { throwIfNoEntry: false })?.size ?? 0) : Infinity;
   for await (const c of piecesOf(path)) {
     r.push(c);
+    if (r.count > most) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} unpacks to more than ${most} entries, too many for a file of its size. If you expect that, unpack it first.`);
     if (r.waiting > MAX_ENTRY) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} has a line of more than 64 MB.`);
   }
   return r.end(closed);
