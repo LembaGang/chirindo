@@ -44,7 +44,7 @@ describe("the skill", () => {
       }
       if (positional[0] === "erase" || positional[0] === "receipt") for (const f of ["witness", "witness-key", "witness-name"]) flags.delete(f);
       let out = "";
-      const code = await runWitnessCli({ positional, flags }, { out: (t) => void (out += t), err: (t) => void (out += t), stdin: () => Buffer.alloc(0), stopped: () => Promise.resolve() });
+      const code = await runWitnessCli({ positional, flags }, { out: (t) => void (out += t), err: (t) => void (positional[0] === "id" || (out += t)), stdin: () => Buffer.alloc(0), stopped: () => Promise.resolve() });
       if (positional[0] === "id") id = out.trim();
       return { code, out };
     };

@@ -637,6 +637,9 @@ export interface CheckRequest extends Pick<CheckInput, "through" | "maxAgeMs" | 
   before?: readonly string[] | undefined;
   // Another witness than Headless Oracle's, which only whoever checks can name.
   witness?: WitnessOptions | undefined;
+  // The one to ask in any case. Only for what the log's owner does with their own log: they go
+  // by the witness that its folder names.
+  chosen?: WitnessChoice | undefined;
 }
 
 export interface FilesResult extends CheckResult {
@@ -752,7 +755,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>): Promise<FilesRes
   const { id } = beside;
   const logId = `${id.kid}/${id.sessionId}`;
   visited.add(logId);
-  const witness = witnessNamed(q.witness, beside.own?.witness);
+  const witness = q.chosen === undefined ? witnessNamed(q.witness, beside.own?.witness) : new KnownWitness(q.chosen);
   const before = new Set(beside.ev?.receipts.map((r) => r["signature"]));
   // The witness first, then the files: so nothing that was written in between reads as missing.
   const list = await listOf(witness, id, q);

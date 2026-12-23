@@ -1,0 +1,162 @@
+// A disk that is full for a moment, at each place where a log's own process writes: nothing
+// half written stays, and it goes on by itself once there is room.
+
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const disk = vi.hoisted(() => ({ full: null as null | ((what: string, args: unknown[]) => boolean) }));
+vi.mock("node:fs", async (original) => {
+  const fs = { ...(await original<typeof import("node:fs")>()) } as Record<string, any>;
+  const real = { appendFileSync: fs["appendFileSync"], writeSync: fs["writeSync"], writeFileSync: fs["writeFileSync"], truncateSync: fs["truncateSync"] };
+  for (const name of ["writeFileSync", "writeSync", "appendFileSync", "truncateSync"] as const) {
+    fs[name] = (...a: unknown[]) => {
+      if (disk.full === null || !disk.full(name, a)) return real[name](...a);
+      // What still fits is written, as a real disk does it.
+      if (name === "appendFileSync") real.appendFileSync(a[0], String(a[1]).slice(0, 700));
+      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+    };
+  }
+  return fs;
+});
+
+const { runWitnessCli } = await import("../src/witness-log/command.js");
+const { openWitnessedLog } = await import("../src/witness-log/log.js");
+const { proofFileFor, readEvidence } = await import("../src/witness-log/prooffile.js");
+const { startReferenceWitness } = await import("../src/reference-witness/node.js");
+
+let dir: string;
+let log: string;
+let w: { url: string; key: string; name: string };
+let close: () => Promise<void>;
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "wdf-"));
+  log = join(dir, "agent.log");
+  const rw = await startReferenceWitness({ name: "witness.test" });
+  w = { url: rw.url, key: rw.publicKeyHex, name: "witness.test" };
+  close = rw.close;
+});
+afterEach(async () => {
+  disk.full = null;
+  await close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function run(positional: string[], flags: Record<string, string | true> = {}, io: { stopped?: Promise<void>; onText?: (t: string) => void } = {}) {
+  let text = "";
+  const add = (t: string): void => {
+    text += t;
+    io.onText?.(t);
+  };
+  const code = await runWitnessCli({ positional, flags: new Map<string, string | true>([["witness", w.url], ["witness-key", w.key], ["witness-name", w.name], ...Object.entries(flags)]) }, { out: add, err: add, stdin: () => Buffer.alloc(0), stopped: () => io.stopped ?? new Promise(() => {}) });
+  return { code, text };
+}
+const inLog = () => readFileSync(log, "utf8").trim().split("\n").map((l) => (JSON.parse(l) as { action: unknown }).action);
+
+it("half a line in the proof file is cut off, for the owner and for whoever checks", async () => {
+  const said: string[] = [];
+  const l = await openWitnessedLog(log, { witness: w, onNotice: (t) => void said.push(t) });
+  await l.record(1);
+  disk.full = (what, [to]) => what === "appendFileSync" && to === proofFileFor(log);
+  const two = await l.record(2, { timeoutMs: 600 });
+  expect(two).toMatchObject({ entry: 2, receipt: null, why: expect.stringContaining("ENOSPC") });
+  expect(readEvidence(proofFileFor(log), true).receipts).toHaveLength(1);
+  disk.full = null;
+  expect(await l.waitFor(2)).toMatchObject({ entry: 2 });
+  expect((await l.record(3)).receipt).not.toBeNull();
+  await l.close();
+  expect(readEvidence(proofFileFor(log), true).receipts).toHaveLength(3);
+  expect((await run(["check", log])).code).toBe(0);
+  expect((await run([log])).code).toBe(0);
+});
+
+it("the same when it can't even be cut off at that moment: the next write does it first", async () => {
+  const l = await openWitnessedLog(log, { witness: w, onNotice: () => {} });
+  await l.record(1);
+  const file = proofFileFor(log);
+  const { length } = readFileSync(file);
+  disk.full = (what, [to]) => (what === "appendFileSync" || what === "truncateSync") && to === file;
+  await l.record(2, { timeoutMs: 600 });
+  expect(readFileSync(file).length).toBeGreaterThan(length);
+  disk.full = null;
+  expect(await l.waitFor(2)).toMatchObject({ entry: 2 });
+  await l.close();
+  expect(readEvidence(file, true).receipts).toHaveLength(2);
+  // A process that was stopped at that moment leaves half a line. The next one cuts it off.
+  appendFileSync(file, '{"type":"witness.checkpoint/1","count":"9');
+  expect((await run([log])).code).toBe(0);
+  expect((await run(["check", log])).code).toBe(0);
+});
+
+for (const [what, full] of [
+  ["the hashes beside the log", (name: string, a: unknown[]) => name === "writeSync" && a.length === 5],
+  ["everything beside the log", (name: string, a: unknown[]) => (name === "writeSync" && a.length === 5) || (name === "writeFileSync" && String(a[0]).includes(".witness")) || name === "appendFileSync"],
+] as const) {
+  it(`a program goes on after ${what} couldn't be written, and each entry is in the log once`, async () => {
+    const said: string[] = [];
+    const l = await openWitnessedLog(log, { witness: w, onNotice: (t) => void said.push(t) });
+    try {
+      await l.record(1);
+      disk.full = full;
+      const held = [await l.record(2, { timeoutMs: 500 }), await l.record(3, { timeoutMs: 500 })];
+      for (const r of held) expect(r).toMatchObject({ receipt: null, why: expect.stringContaining("ENOSPC") });
+      await expect(l.record(4, { require: true, timeoutMs: 500 })).rejects.toThrow(/The entry is in the log.*ENOSPC/);
+      await new Promise((r) => setTimeout(r, 2_500)); // and its own looks in between
+      disk.full = null;
+      const five = await l.record(5, { timeoutMs: 8_000 });
+      expect(five).toMatchObject({ entry: 5, receipt: { entry: 5 } });
+      for (const n of [2, 3, 4]) expect(l.receipt(n)).toMatchObject({ entry: n });
+      expect(said.filter((t) => t.includes("ENOSPC"))).toHaveLength(1);
+    } finally {
+      await l.close();
+    }
+    expect(inLog()).toEqual([1, 2, 3, 4, 5]);
+    expect((await run(["check", log])).code).toBe(0);
+  }, 30_000);
+}
+
+it("an entry that didn't get into the log is refused, and the next one goes on", async () => {
+  const l = await openWitnessedLog(log, { witness: w, onNotice: () => {} });
+  await l.record(1);
+  disk.full = (what, a) => what === "writeSync" && a.length === 3;
+  await expect(l.record(2)).rejects.toThrow("ENOSPC");
+  disk.full = null;
+  expect(await l.record(3)).toMatchObject({ entry: 2, receipt: { entry: 2 } });
+  await l.close();
+  expect(inLog()).toEqual([1, 3]);
+});
+
+it("only the note of how far all was compared: the receipt counts at once", async () => {
+  const l = await openWitnessedLog(log, { witness: w, onNotice: () => {} });
+  disk.full = (what, [to]) => what === "writeFileSync" && String(to).includes("state.json");
+  const from = Date.now();
+  expect((await l.record(1)).receipt).not.toBeNull();
+  expect(Date.now() - from).toBeLessThan(900); // the first retry comes after 1,000
+  disk.full = null;
+  await l.close();
+  expect((await run([log])).code).toBe(0);
+});
+
+it("--follow says so once and goes on when there is room; one that never ran ends with the reason", async () => {
+  writeFileSync(log, "a\n");
+  let stop = (): void => {};
+  const stopped = new Promise<void>((r) => (stop = r));
+  let text = "";
+  const running = run([log], { follow: true }, { stopped, onText: (t) => void (text += t) });
+  await expect.poll(() => text, { timeout: 5_000 }).toContain("entry 1: receipt signed");
+  disk.full = (name, a) => (name === "writeSync" && a.length === 5) || (name === "writeFileSync" && String(a[0]).includes(".witness"));
+  appendFileSync(log, "b\n");
+  await new Promise((r) => setTimeout(r, 3_000));
+  disk.full = null;
+  await expect.poll(() => text, { timeout: 8_000 }).toContain("entry 2: receipt signed");
+  stop();
+  expect((await running).code).toBe(0);
+  expect(text.match(/ENOSPC/g)).toHaveLength(1);
+
+  const other = join(dir, "other.log");
+  writeFileSync(other, "a\n");
+  disk.full = (name, a) => name === "writeFileSync" && String(a[0]).includes("key.json");
+  expect(await run([other], { follow: true })).toMatchObject({ code: 2, text: expect.stringContaining("ENOSPC") });
+  expect(existsSync(proofFileFor(other))).toBe(false);
+}, 30_000);

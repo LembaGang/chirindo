@@ -107,7 +107,7 @@ describe("erasing an entry", () => {
     await witness(4, 4);
     const salt = saltOf(5);
     const before = readFileSync(log);
-    expect(await run(["erase", log, "5"])).toMatchObject({ code: 2, out: `NOTHING ERASED YET. This would go, for good:\n  5 in ${log}: ${entry(5)}\nTo do it, run the same again with --yes.\n` });
+    expect(await run(["erase", log, "5"])).toMatchObject({ code: 2, out: `NOTHING ERASED YET. This would go, for good:\n  5 in "${log}": '${entry(5)}'\nTo do it, run the same again with --yes.\n` });
     expect(readFileSync(log)).toEqual(before);
     const older = join(dir, "older");
     cpSync(home, older, { recursive: true });
@@ -211,7 +211,7 @@ describe("what stands in the way", () => {
     const holder = spawn(process.execPath, ["-e", `require("fs").openSync(${JSON.stringify(log)},"a");console.log(1);setInterval(()=>{},1e6)`], { stdio: ["ignore", "pipe", "inherit"] });
     closers.push(() => holder.kill());
     await new Promise((r) => holder.stdout.once("data", r));
-    expect(await erase(1)).toMatchObject({ code: 2, first: `NOT DONE: process ${holder.pid} has ${log} open for writing. Stop it first, erase, and start it again.` });
+    expect(await erase(1)).toMatchObject({ code: 2, first: `NOT DONE: process ${holder.pid} has "${log}" open for writing. Stop it first, erase, and start it again.` });
     expect(lines()).toEqual([entry(1), entry(2)]);
     // In an older file it doesn't matter who writes the newest.
     holder.kill();

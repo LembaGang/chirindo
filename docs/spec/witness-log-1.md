@@ -64,7 +64,8 @@ line 12. A file with content and no newline has no finished entry: a tool must w
   `{"crv":"Ed25519","kty":"OKP","x":"<the key's 32 bytes, base64url without padding>"}`.
 - `R`, the **reading key**, is 32 random bytes. It is secret.
 - `recovery_key_sha256` names a key kept elsewhere. When it isn't empty, only that key can name the log's successor
-  (section 7).
+  (section 7). It is part of the ID, so it can't be added later. A tool must not write that key beside the log, and must say at a
+  log's first use that this is the only moment for it.
 
 The header holds no secret. A checker that finds other members in it must stop and ask for a newer version.
 
@@ -191,8 +192,9 @@ null when it holds none. Nothing is stored or counted against an allowance.
 | 400 | `bad_consistency` | `consistency` is malformed |
 | 400 | `unknown_log_version` | the session ID starts with `wl`, digits and `-` and isn't a `wl1-` one |
 
-**The writer** must refuse a receipt that names another receipt before it than the one it holds. After a 409 or 422 it
-verifies `latest` like any receipt and compares it with its own tree. If it fits, an answer was lost: the writer keeps that
+**The writer** must refuse a receipt that names another receipt before it than the one it holds or, when an answer was lost, finds in the
+witness's list. Such a receipt must not count for any entry, in a later run either. It is kept, since it shows the witness's fault. After a 409 or 422 it
+verifies `latest` like any receipt, after asking for changes of the witness's key if it doesn't know the one that signed it, and compares it with its own tree. If it fits, an answer was lost: the writer keeps that
 receipt and sends a new proof from its count. If it doesn't, the writer stops: two versions of the log are being written, or
 its key was used elsewhere. Section 7 has the way out (`overtaken`).
 
@@ -390,7 +392,7 @@ statement seen once, stop it.
 
 ## 7. A log's successor
 
-A log ends when its key is lost, when a copy or a thief got ahead of it, or when its owner closes it. The new log says where it comes
+A log ends when its key is lost, when a copy or a thief got ahead of it, when its file isn't what was recorded any more, or when its owner closes it. The new log says where it comes
 from, and the old one, if it can, where it goes on.
 
 **The closing line** is the old log's last entry:
@@ -417,14 +419,18 @@ enforce the close.
 fits. For `closed` that receipt covers the closing line, so the closing line gets its receipt before the new log begins.
 
 The opening line is always a claim by the new log. A checker asks the witness for the old log's receipts, requires the one named, and
-says if there are later ones. The claim is **confirmed** only when the old log's file is at hand and a closing line **signed by its recovery key**
-names exactly this log, and nothing follows it: for `closed` as its entry `entries`, for the others after that entry. (Such a line can have
-no receipt, since the log's own key is gone or in two hands.)
+says if there are later ones. The claim is **confirmed** only when the old log's file is at hand, its header names a recovery key, and a
+closing line signed by that key names exactly this log, with nothing after it but notices of section 8.1:
 
-"Confirmed" means: whoever holds the recovery key says that the log goes on here. Without a recovery key the answer is "not confirmed", exit 5:
-whoever had a copy of the old log's key could have done this. A claim that the witness or the old log contradicts is **false**, exit 4: the
-witness holds no such receipt, the old log names another successor or was closed at another entry, or nobody got ahead of it. When the old
-log's file is given, whatever is wrong with that log counts in full for this answer. For `overtaken` a checker says: the record under the old ID goes on after entry n with a version that isn't this log. Either a copy
+- for `closed`: as its entry `entries`;
+- for the others: after entry `entries`. (Such a line can have no receipt, since the log's own key is gone or in two hands. An owner's tool
+  writes it as the last line of the old file.)
+
+"Confirmed" means: whoever holds the recovery key says that the log goes on here. Without a recovery key a closing line signed by the log's
+own key shows only that somebody with that key wrote it, and whoever had a copy of it could have: the answer is "not confirmed", exit 5.
+A claim that the witness or the old log contradicts is **false**, exit 4: the witness holds no such receipt, the old log names another
+successor or was closed at another entry, or nobody got ahead of it. When the old log's file is given, whatever is wrong with that log counts
+in full for this answer. For `overtaken` a checker says: the record under the old ID goes on after entry n with a version that isn't this log. Either a copy
 or a thief got ahead, or this log was changed after entry n. The witness can't tell which.
 
 If two old logs name one successor, its entry 1 names only one of them, and the other reads "not confirmed". A checker that follows logs
@@ -633,7 +639,8 @@ confirmed. The witness knows the same and the address that the requests came fro
   details elsewhere, and to put into the log only a hash of them together with a random value that is kept with them. Once both are erased, the hash says nothing, and
   the log reads as before.
 - Blank lines, line endings, and everything else about the file that isn't an entry.
-- A stolen log key. Whoever holds it can put a false head on record. The witness then refuses the honest log (section 7, `overtaken`). It can't make a
+- A stolen log key. Whoever holds it can put a false head on record. The witness then refuses the honest log (section 7, `overtaken`). Without a recovery key the thief can also
+  end the log and name another. It can't make a
   changed log read as unchanged.
 - By one receipt alone: a witness that signs two versions of a log against its own rule. Two receipts from the two versions show it (section 5), and so
   does the whole log.

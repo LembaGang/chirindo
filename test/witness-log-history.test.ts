@@ -342,7 +342,7 @@ describe("a log's own process", () => {
     const seen = await between(() => undefined);
     for (const n of [3, 4, 9]) {
       writeFileSync(log, lines(n));
-      expect(await run([log], seen)).toMatchObject({ code: 0, err: n === 3 ? expect.stringMatching(/^NEW RECORD/) : "" });
+      expect(await run([log], seen)).toMatchObject({ code: 0, err: n === 3 ? expect.stringMatching(/^NEW RECORD.*\nThis log has no recovery key.*\n$/) : "" });
     }
     expect(chain(kept())).toEqual([["3", "0"], ["4", "3"], ["9", "4"]]);
     expect(seen.sent.map((b) => b.consistency?.from_count)).toEqual([undefined, 3, 4]);
@@ -489,7 +489,7 @@ describe("an older witness", () => {
     closers.push(s.close);
     return s;
   };
-  const NOTICE = "The witness witness.test is an older one: it doesn't check that each receipt extends the one before.";
+  const NOTICE = "The witness \"witness.test\" is an older one: it doesn't check that each receipt extends the one before.";
 
   it("still works, is never sent a proof, and what isn't covered is said", async () => {
     const stub = await older();

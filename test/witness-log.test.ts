@@ -287,11 +287,11 @@ describe("a log kept in several files", () => {
     writeFileSync(log, "service started\ntuesday\n");
     const left = await run([log], { rotated: log + ".2" }, { multi: { rotated: [log + ".2"] } });
     expect(left.code).toBe(2);
-    expect(left.err).toContain("agent.log.1 came in between");
+    expect(left.err).toContain('"agent.log.1" came in between');
     // It doesn't guess which of several files belong to the log: it asks.
     const unsure = await run([log]);
     expect(unsure.code).toBe(2);
-    expect(unsure.err).toContain(`isn't certain which files belong to it: agent.log.2, agent.log.1.`);
+    expect(unsure.err).toContain(`isn't certain which files belong to it: "agent.log.2", "agent.log.1".`);
     expect(unsure.err).toContain(`--rotated ${log}.2 --rotated ${log}.1`);
     expect((await run([log], { rotated: log + ".1" }, { multi: { rotated: [log + ".2", log + ".1"] } })).out).toContain("WITNESSED: 5 entries");
     expect((await run(["check", log + ".2", log + ".1", log], { id })).code).toBe(0);
@@ -325,7 +325,7 @@ describe("a log kept in several files", () => {
     rmSync(leaves);
     const r = await run([log]);
     expect(r.code).toBe(4);
-    expect(r.err).toContain("leaves is damaged");
+    expect(r.err).toContain('leaves" is damaged');
     expect((await run([log], { rotated: log + ".1" })).out).toContain("ALREADY WITNESSED: all 6");
     rmSync(leaves);
     writeFileSync(log + ".1", lines(5).replace('"1.00"', '"9.00"'));
@@ -468,7 +468,7 @@ describe("recording from code", () => {
     const l = await openWitnessedLog(log, { witness: down });
     const r = await l.record("x", { timeoutMs: 200 });
     expect(r).toMatchObject({ entry: 1, receipt: null });
-    expect(r.why).toContain("at http://127.0.0.1:9 could not be reached");
+    expect(r.why).toContain('at "http://127.0.0.1:9" could not be reached');
     await expect(l.record("y", { require: true, timeoutMs: 200 })).rejects.toMatchObject({ name: "NoReceiptError", recorded: { entry: 2, receipt: null } });
     await l.close();
     expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(2);

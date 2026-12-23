@@ -33,6 +33,9 @@ your table's name and key into the file first. While it runs, the table can't be
 `select * from agent_log_differs` lists every row on which your table and `agent_log` don't agree: one that was edited with the
 trigger switched off, for example. The receipts vouch for `agent_log`, so ask both questions: does a fresh export check, and is this list empty.
 
+How Postgres writes a time, an interval, a float or bytes as text depends on the settings of whoever asks, so the file writes every row through one
+function that sets them. The list says the same to a session in another time zone.
+
 Numbering your own table with a serial or identity column instead isn't enough: when two transactions overlap, row 6 can be visible before row 5, and
 the record would read as changed. `agent_log.sql` takes a lock for that until each transaction commits, so inserts wait for one another.
 
@@ -42,6 +45,7 @@ For a receipt before the money moves, record the action from the service as well
 `await log.record(action, { require: true })` (see "A receipt for every action" in the main README).
 
 Run on 23 December 2026 against Postgres 16: a table with 50 rows in use, then 100 inserts and 100 updates from 20 connections at
-once, read UNCHANGED, 250 entries, and `agent_log_differs` was empty. After row 7 of the table was edited with the trigger switched off, that
-row was listed with both versions. After entry 7 of `agent_log` was edited the same way, a fresh export read CHANGED and the job stopped, while the
-file from before the edit still read UNCHANGED.
+once, with six different sets of session settings, gave 250 entries in order, and `agent_log_differs` was empty in each of them.
+After row 7 of the table was edited with the trigger switched off, that row was listed with both versions. After entry 7 of
+`agent_log` was edited the same way, a fresh export read CHANGED and the job stopped, while the file from before the edit still
+read UNCHANGED.

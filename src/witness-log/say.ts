@@ -3,10 +3,11 @@
 
 import { worst } from "./state.js";
 
-// Control characters, line breaks, and marks that reorder a line or join it to nothing.
-export const ODD = /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]|[\ud800-\udfff]/gu;
-const escape = (c: string): string => (c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-export const escaped = (text: string): string => text.replace(ODD, escape);
+// Control and format characters, what breaks a line or turns its direction, half a pair.
+const ODD = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
+const SHORT: Record<string, string> = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
+const units = (c: string): string => SHORT[c] ?? Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join("");
+export const escaped = (text: string): string => text.replace(ODD, units);
 
 // Text that somebody else chose, a name, an address or an entry, so that it can't look like
 // the tool's own words: on one line, in quotes that it can't end, and cut.
@@ -16,11 +17,15 @@ export function quotedTo(most: number, v: unknown): string {
   const text = escaped(all.slice(0, most));
   const cut = all.length > most ? `... (${all.length} characters)` : "";
   if (!text.includes('"')) return `"${text}"${cut}`;
-  return text.includes("'") ? `"${text.replaceAll('"', '\\"')}"${cut}` : `'${text}'${cut}`;
+  return text.includes("'") ? `"${text.replace(/["\\]/g, "\\$&")}"${cut}` : `'${text}'${cut}`;
 }
 
-// The same in a command to copy: a plain name stays as it is.
-export const word = (v: string): string => (/^[A-Za-z0-9_./:@%+=,~-]{1,200}$/.test(v) ? v : quoted(v));
+// A name in a command that is printed to be copied: as it is when a shell takes it as one
+// plain word, else in quotes that a shell doesn't look into.
+export function inCommand(name: string): string {
+  if (/^[\w@%+=:,./][\w@%+=:,./-]*$/.test(name)) return name;
+  return escaped(name) === name ? `'${name.replace(/'/g, `'\\''`)}'` : quoted(name);
+}
 
 // What an answer that ended early begins with, when it doesn't say so itself.
 export const refusal = (text: string): string => (/^NOT [A-Z]/.test(text) ? text : `NOT CHECKED: ${text}`);

@@ -5,14 +5,17 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWitnessCli } from "../src/witness-log/command.js";
-import { LogWriter, openWitnessedLog, paceFor } from "../src/witness-log/log.js";
+import { LogWriter, Pump, openWitnessedLog, paceFor } from "../src/witness-log/log.js";
 import { checkActionReceipt } from "../src/witness-log/receipt.js";
 import { KnownWitness } from "../src/witness-log/known.js";
-import { chooseWitness, stateDirFor } from "../src/witness-log/state.js";
+import { HEADLESS_ORACLE } from "../src/witness-log/pins.js";
+import { chooseWitness, loadIdentity, readQuota, stateDirFor, writeQuota } from "../src/witness-log/state.js";
 import { CLI_ENTRY, TSX_LOADER_URL } from "./helpers.js";
 import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 let root: string;
 let w: FakeWitness;
@@ -128,6 +131,41 @@ describe("a witness that asks to wait", () => {
     writeFileSync(state("state.json"), JSON.stringify({ ...place, asked_all: 0 })); // no longer under its MAC: not known when
     expect(await run([log])).toMatchObject({ code: 10, err: expect.stringContaining("FORKED") });
   });
+  it("the owner's own read of the list waits as told, says so, and goes on", async () => {
+    await receipts(2);
+    appendFileSync(log, lines(1, 3));
+    let busy = true;
+    w.instead = (q) => {
+      if (q.method !== "GET" || q.path !== "/v1/witness/checkpoints" || !busy) return undefined;
+      busy = false;
+      return LIMITED;
+    };
+    const said: string[] = [];
+    const l = await LogWriter.open({ path: log, witness: w.opts, onNotice: (t) => void said.push(t) });
+    try {
+      expect(await l.cover()).toEqual({ ok: true });
+      expect(said.join()).toContain("The witness asks to wait 1 s before it lists more of this log's receipts.");
+    } finally {
+      l.close();
+    }
+  });
+  it("with 500 receipts and more, a second version further back shows within a day, beside the receipts", async () => {
+    const [kid, session] = (await receipts(501)).split("/") as [string, string];
+    const now = Date.now;
+    const l = await LogWriter.open({ path: log, witness: w.opts });
+    try {
+      await l.lookThroughAll(AbortSignal.timeout(20_000)); // the day has just begun
+      w.lists();
+      await l.lookThroughAll(AbortSignal.timeout(20_000));
+      expect(w.lists()).toEqual([]);
+      w.rows.push(w.sign(kid, session, 2, `sha256:${"0".repeat(64)}`));
+      Date.now = () => now() + 25 * 3_600_000;
+      await expect(l.lookThroughAll(AbortSignal.timeout(20_000))).rejects.toThrow(/^FORKED/);
+    } finally {
+      Date.now = now;
+      l.close();
+    }
+  }, 60_000);
 });
 
 describe("a long log", () => {
@@ -270,6 +308,43 @@ describe("a long log", () => {
     await l.close();
     f.kill();
   }, 90_000);
+  it("compared from its first byte when it is opened, doesn't stop the program meanwhile", async () => {
+    writeFileSync(log, lines(300_000));
+    expect((await run([log])).code).toBe(0);
+    rmSync(state("state.json"));
+    let last = performance.now();
+    let still = 0;
+    const timer = setInterval(() => {
+      still = Math.max(still, performance.now() - last);
+      last = performance.now();
+    }, 5);
+    const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
+    await new Promise((r) => setTimeout(r, 30));
+    clearInterval(timer);
+    await l.close();
+    expect(still).toBeLessThan(500); // about 4,000 when it is done in one go
+  }, 60_000);
+  it("isn't read again before each receipt while nobody else writes to it, and is when somebody does", async () => {
+    writeFileSync(log, lines(200_000)); // over 4 MB
+    const compared = vi.spyOn(LogWriter.prototype as unknown as { stands: () => unknown }, "stands");
+    const l = await LogWriter.open({ path: log, witness: w.opts });
+    try {
+      expect(await l.cover()).toEqual({ ok: true });
+      compared.mockClear();
+      for (let i = 0; i < 3; i++) {
+        l.append(Buffer.from(`{"own":${i}}`));
+        expect(await l.cover()).toEqual({ ok: true });
+      }
+      expect(compared).toHaveBeenCalledTimes(0);
+      appendFileSync(log, "another program's\n");
+      l.readNew(0);
+      expect(await l.cover()).toEqual({ ok: true });
+      expect(compared).toHaveBeenCalled();
+    } finally {
+      compared.mockRestore();
+      l.close();
+    }
+  }, 60_000);
 });
 
 describe("an account key", () => {
@@ -282,7 +357,7 @@ describe("an account key", () => {
     appendFileSync(log, lines(1, 2));
     const r = await run([log], {}, { named: false });
     expect(r.code).toBe(0);
-    expect(r.err).toContain(`$CHIRINDO_WITNESS_ACCOUNT_KEY was NOT sent: only this log's own folder names the witness headlessoracle.com at ${w.url}`);
+    expect(r.err).toContain(`$CHIRINDO_WITNESS_ACCOUNT_KEY was NOT sent: only this log's own folder names the witness "headlessoracle.com" at "${w.url}"`);
     await (await openWitnessedLog(log, { onNotice: () => {} })).close();
     expect(seen()).toEqual([]);
     expect(JSON.parse(readFileSync(state("pace.json"), "utf8")).turns).toBeLessThan(40); // the pace of a log without one
@@ -333,6 +408,79 @@ describe("an account key", () => {
     expect(JSON.parse(readFileSync(state("quota.json"), "utf8"))).toMatchObject({ quota: 3_000 });
     expect(readFileSync(state("quota.json"), "utf8")).not.toContain(key);
   }, 20_000);
+  it("goes to Headless Oracle's own address, and not to one that only begins like it", async () => {
+    writeFileSync(log, lines(1));
+    await run([log]);
+    process.env["CHIRINDO_WITNESS_ACCOUNT_KEY"] = key;
+    for (const [url, want] of [[`${HEADLESS_ORACLE.url}.evil.test`, undefined], [`${HEADLESS_ORACLE.url}@evil.test`, undefined], [HEADLESS_ORACLE.url, key]] as const) {
+      const k = JSON.parse(readFileSync(state("key.json"), "utf8"));
+      k.witness.url = url;
+      writeFileSync(state("key.json"), JSON.stringify(k));
+      const l = await LogWriter.open({ path: log });
+      expect(l.accountKey, url).toBe(want);
+      l.close();
+    }
+  });
+  it("isn't sent with the question for the plan either, by a program that records", async () => {
+    writeFileSync(log, lines(1));
+    await run([log]);
+    process.env["CHIRINDO_WITNESS_ACCOUNT_KEY"] = key;
+    const l = await openWitnessedLog(log, { onNotice: () => {} });
+    await l.record("x", { require: true });
+    await new Promise((r) => setTimeout(r, 300)); // it would be asked beside the first receipt
+    await l.close();
+    expect(seen()).toEqual([]);
+  });
+  it("isn't sent on when the witness sends the request elsewhere", async () => {
+    const got: string[] = [];
+    const other = createServer((q, a) => {
+      got.push(`${q.method} ${q.headers.authorization ?? q.headers["x-oracle-key"] ?? "no key"}`);
+      a.writeHead(200, { "content-type": "application/json" }).end("{}");
+    });
+    await new Promise<void>((r) => other.listen(0, "127.0.0.1", r));
+    try {
+      const to = `http://127.0.0.1:${(other.address() as AddressInfo).port}/`;
+      writeFileSync(log, lines(1));
+      process.env["CHIRINDO_WITNESS_ACCOUNT_KEY"] = key;
+      for (const status of [301, 302, 307, 308]) {
+        w.instead = () => ({ status, body: {}, headers: { location: to } });
+        const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
+        expect(await l.waitFor(1, 500)).toBeNull();
+        await l.close();
+      }
+      expect(seen().length).toBeGreaterThan(0);
+      expect(got).toEqual([]);
+    } finally {
+      other.closeAllConnections();
+      other.close();
+    }
+  }, 20_000);
+  it("the plan's quota counts at once in the program that learnt it, and for no other key", async () => {
+    process.env["CHIRINDO_WITNESS_ACCOUNT_KEY"] = key;
+    w.instead = (q) => (q.path === "/v5/account" ? { status: 200, body: { witness: { receipts_per_day: 3_000 } } } : undefined);
+    writeFileSync(log, lines(1));
+    const l = await LogWriter.open({ path: log, witness: w.opts });
+    const pump = new Pump(l);
+    const turns = () => JSON.parse(readFileSync(state("pace.json"), "utf8")).turns as number;
+    try {
+      pump.kick();
+      await pump.waitFor(1, 5_000);
+      await expect.poll(() => readQuota(l.dir, key)).toBe(3_000);
+      rmSync(state("pace.json")); // a full allowance again, of the size that this program goes by
+      l.append(Buffer.from("x"));
+      pump.kick();
+      expect(await pump.waitFor(2, 5_000)).toBe(true);
+      expect(turns()).toBe(599);
+    } finally {
+      await pump.close();
+      l.close();
+    }
+    const another = "ho_live_" + randomBytes(32).toString("hex");
+    expect(readQuota(l.dir, another)).toBeNull();
+    writeQuota(l.dir, another, 1_000);
+    expect(readQuota(l.dir, key)).toBeNull();
+    expect(readQuota(l.dir, another, Date.now() + 86_400_000)).toBeNull();
+  }, 20_000);
 });
 
 describe("two at once", () => {
@@ -378,4 +526,13 @@ describe("two at once", () => {
     expect((await two.done).code).toBe(10);
     expect((await four.done).code).toBe(10);
   }, 40_000);
+});
+
+it("the receipt for one entry holds the salt of that entry, and neither the reading key nor another salt", async () => {
+  await receipts(3);
+  const r = JSON.parse((await run(["receipt", log, "2"], {}, { named: false })).out);
+  expect(Object.keys(r).filter((k) => k !== "note").sort()).toEqual(["entry", "entry_text", "leaf_hash", "log_id", "path", "salt", "type", "witness_receipt"]);
+  const id = loadIdentity(stateDirFor(log));
+  expect(r.salt).toBe(id.salts.salt(2)!.toString("hex"));
+  for (const secret of [id.salts.whole!, id.salts.salt(1)!, id.salts.salt(3)!]) expect(JSON.stringify(r)).not.toContain(secret.toString("hex"));
 });

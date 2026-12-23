@@ -12,6 +12,7 @@ import { erasedLine, hashOfLine, readNotice, type Erased } from "./erased.js";
 import { addLate, asideName, fileId, readable, rotatedFiles, withEntries } from "./files.js";
 import { LogWriter, Pump, explain, sentence } from "./log.js";
 import { EXIT, SECRET_ENV, WitnessLogError, hasState, loadIdentity, readErasing, stateDirFor, takeLock, writeErasing, writeOver } from "./state.js";
+import { inCommand, quoted } from "./say.js";
 import { nobodyWrites, writerOf } from "./succeed.js";
 import { readPredecessor, readSuccessor } from "./successor.js";
 import { contentHash } from "./tree.js";
@@ -48,7 +49,7 @@ const refuse = (why: string): never => {
 export async function erase(o: Erase): Promise<number> {
   const { path } = o;
   const dir = stateDirFor(path);
-  if (!hasState(dir)) refuse(`${path} has no private folder here. Only whoever holds the log's key can erase an entry so that the rest still checks.`);
+  if (!hasState(dir)) refuse(`${quoted(path)} has no private folder here. Only whoever holds the log's key can erase an entry so that the rest still checks.`);
   const { header, logId } = loadIdentity(dir);
   const lock = await takeLock(dir, 1_000).catch((e) => {
     if (e instanceof WitnessLogError) return null;
@@ -74,7 +75,7 @@ export async function erase(o: Erase): Promise<number> {
     const all = [...new Set([...begun, ...o.entries])].sort((a, b) => a - b);
     const last = all.at(-1)!;
     if (last > log.tree.size) refuse(`this log has ${log.tree.size} entries, and no entry ${last}.`);
-    if (last > log.covered) throw new WitnessLogError(EXIT.waiting, `NOT DONE: entry ${last} has no receipt yet, so nothing outside shows that it ever stood there. Get one first: chirindo witness ${path}`);
+    if (last > log.covered) throw new WitnessLogError(EXIT.waiting, `NOT DONE: entry ${last} has no receipt yet, so nothing outside shows that it ever stood there. Get one first: chirindo witness ${inCommand(path)}`);
     const targets = targetsFor(log, all.filter((n) => !erased.has(n)), o);
     const shown: string[] = [];
     for (const t of targets) {
@@ -84,7 +85,7 @@ export async function erase(o: Erase): Promise<number> {
           const own = control(line, n);
           if (own !== null) refuse(`entry ${n} is ${own}. It holds nothing about anybody, and without it the log can't be checked as it should.`);
           const e = wanted.get(n);
-          shown.push(e?.line === line.toString("utf8") ? `${n} (already gone from ${t.file})` : `${n} in ${t.file}: ${cut(line.toString("utf8"))}`);
+          shown.push(e?.line === line.toString("utf8") ? `${n} (already gone from ${quoted(t.file)})` : `${n} in ${quoted(t.file)}: ${quoted(line.toString("utf8"))}`);
         }
       } finally {
         closeSync(fd);
@@ -123,7 +124,7 @@ export async function erase(o: Erase): Promise<number> {
         `${gone.length === 0 ? "ALREADY ERASED" : "ERASED"}: ${spans(all)}.${by === null ? "" : ` Entry ${by} of the log announces it.`}`,
         "A check of the log now begins with ERASED, names each erased entry and ends with exit 12. Every other entry can be checked as before.",
         "Still there: this content in backups and copies, the private folder's and the proof file's too, in receipts you gave out for these entries, and in what the disk keeps of deleted files. Whoever has an older proof file can still test guesses.",
-        ...(links.length > 0 ? [`${links.join(", ")} had a second name (a hard link), and the content is still under that one.`] : []),
+        ...(links.length > 0 ? [`${links.map(quoted).join(", ")} had a second name (a hard link), and the content is still under that one.`] : []),
         ...(log.identity.secretName === undefined ? [] : [`This log's keys come from ${SECRET_ENV}. Whoever has that secret can make the erased keys again and test guesses at what was erased. To end that too, keep the private folder, stop using the secret and destroy it.`]),
       ].join("\n"),
     );
@@ -207,9 +208,8 @@ export async function erase(o: Erase): Promise<number> {
   }
 }
 
-const moved = (t: Target): Error => new WitnessLogError(EXIT.unreadable, `${t.file} isn't the file any more that it was a moment ago: the log is being rotated.`);
+const moved = (t: Target): Error => new WitnessLogError(EXIT.unreadable, `${quoted(t.file)} isn't the file any more that it was a moment ago: the log is being rotated.`);
 const idOf = (file: string): string => fileId(statSync(file, { bigint: true }));
-const cut = (t: string): string => (t.length > 200 ? `${t.slice(0, 200)}...` : t);
 
 // The files that hold these entries, each one's copies too: whatever stands beside the log
 // and has the same entries.
