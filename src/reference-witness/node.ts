@@ -33,11 +33,13 @@ export const PRIVATE_KEY_FILE = "witness-key.private.jwk";
 export const PUBLIC_KEY_FILE = "witness-key.jwk";
 export const CONFIG_FILE = "witness.json";
 export const RECEIPTS_FILE = "receipts.ndjson";
+const HANDOVERS_FILE = "handovers.json";
 export const DEFAULT_REFERENCE_NAME = "reference-witness.invalid";
 
 const HOP_HEADERS = new Set(["host", "connection", "keep-alive", "transfer-encoding", "content-length", "upgrade", "expect"]);
 
-// A witness log's receipts carry extends_count as well.
+// A witness log's receipts carry these as well.
+const LOG_MEMBERS = ["extends_count", "extends_receipt_sha256"];
 const RECEIPT_MEMBERS =
   "checkpoint_sha256,checkpoint_ts,count,fork,kid,last_entry_hash,public_key_id,received_at,session_id,signature,type,witness";
 
@@ -65,7 +67,7 @@ export class FileWitnessStore extends MemoryWitnessStore implements WitnessStore
         typeof r !== "object" ||
         r === null ||
         Array.isArray(r) ||
-        Object.keys(r).filter((k) => k !== "extends_count").sort().join(",") !== RECEIPT_MEMBERS ||
+        Object.keys(r).filter((k) => !LOG_MEMBERS.includes(k)).sort().join(",") !== RECEIPT_MEMBERS ||
         !Object.values(r).every((v) => typeof v === "string")
       ) {
         throw new Error(`${path} line ${i + 1} is not a witness receipt; refusing to start`);
@@ -256,6 +258,18 @@ export interface StartReferenceWitnessOptions {
   port?: number;
   host?: string;
   now?: () => Date;
+  // Changes of the key, oldest first. With `dir` they are read from <dir>/handovers.json.
+  handovers?: readonly Receipt[];
+}
+
+// The key changes in a data directory. createReferenceWitness refuses them when the key
+// beside them isn't the one that the last of them names.
+function readHandovers(dir: string): Receipt[] {
+  const path = join(dir, HANDOVERS_FILE);
+  if (!existsSync(path)) return [];
+  const v: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!Array.isArray(v) || !v.every((h) => typeof h === "object" && h !== null && h.type === "witness.key-handover/1")) throw new Error(`${path} is not a list of key changes`);
+  return v as Receipt[];
 }
 
 export async function startReferenceWitness(opts: StartReferenceWitnessOptions = {}): Promise<RunningWitness> {
@@ -263,6 +277,7 @@ export async function startReferenceWitness(opts: StartReferenceWitnessOptions =
   let name: string;
   let store: WitnessStore;
   let publicKeyPath: string | null = null;
+  let handovers = opts.handovers ?? [];
   if (opts.dir !== undefined) {
     const dir = resolve(opts.dir);
     const id = await loadOrCreateWitnessIdentity(dir, {
@@ -273,12 +288,13 @@ export async function startReferenceWitness(opts: StartReferenceWitnessOptions =
     name = id.name;
     publicKeyPath = id.publicKeyPath;
     store = new FileWitnessStore(join(dir, RECEIPTS_FILE));
+    if (opts.handovers === undefined) handovers = readHandovers(dir);
   } else {
     key = await importWitnessKey(await generateWitnessJwk(opts.keyId ?? DEFAULT_REFERENCE_KEY_ID));
     name = opts.name ?? DEFAULT_REFERENCE_NAME;
     store = new MemoryWitnessStore();
   }
-  const handler = createReferenceWitness({ name, key, store, ...(opts.now !== undefined ? { now: opts.now } : {}) });
+  const handler = createReferenceWitness({ name, key, store, handovers, ...(opts.now !== undefined ? { now: opts.now } : {}) });
   const served = await serveHandler(handler, {
     ...(opts.port !== undefined ? { port: opts.port } : {}),
     ...(opts.host !== undefined ? { host: opts.host } : {}),

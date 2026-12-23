@@ -9,6 +9,7 @@
 //                                  countersign it, store it, return the receipt
 //   GET  /v1/witness/checkpoints   the public listing, paged by next_after
 //   GET  /v5/keys                  this witness's public key, by key id
+//   GET  /v1/witness/keys          the same, with every change of the key so far
 //   GET  /v1/witness/spec          what this witness is and how it differs
 //
 // For a witness log (a session_id that starts with "wl1-", docs/spec/witness-log-1.md
@@ -373,7 +374,11 @@ export interface Checkpoint {
 // Witness logs: one history (docs/spec/witness-log-1.md section 2.1)
 // ---------------------------------------------------------------------------
 
-export const LOG_SESSION_PREFIX = "wl1-";
+// 43 characters hold two bits more than 32 bytes: without the last class a log would have
+// four names.
+const LOG_SESSION = /^wl1-[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const ANY_LOG_VERSION = /^wl[0-9]+-/;
+export const MAX_LOG_COUNT = 2 ** 39;
 // Enough for any log of up to 2^39 entries.
 export const MAX_CONSISTENCY_PATH = 40;
 
@@ -383,7 +388,12 @@ export interface Consistency {
 }
 
 export function isLogSession(sessionId: unknown): boolean {
-  return typeof sessionId === "string" && sessionId.startsWith(LOG_SESSION_PREFIX);
+  return typeof sessionId === "string" && LOG_SESSION.test(sessionId);
+}
+
+// A log under a rule that this witness doesn't know: it must not be signed as another.
+export function isUnknownLogVersion(sessionId: unknown): boolean {
+  return typeof sessionId === "string" && ANY_LOG_VERSION.test(sessionId) && !LOG_SESSION.test(sessionId);
 }
 
 // The proof as it stands in the body, before anything is hashed or looked up.
@@ -473,6 +483,7 @@ export function checkEnvelope(contentType: string | null, body: Uint8Array): { e
   }
   if (!isObj(parsed)) return { error: "bad_request" };
   const cp = parsed["checkpoint"];
+  if (isObj(cp) && isUnknownLogVersion(cp["session_id"])) return { error: "unknown_log_version" };
   const allowed = isObj(cp) && isLogSession(cp["session_id"]) && Object.hasOwn(parsed, "consistency") ? "checkpoint,consistency,public_key_jwk" : "checkpoint,public_key_jwk";
   if (members(parsed) !== allowed) return { error: "bad_request" };
   return { body: parsed };
@@ -497,6 +508,7 @@ export async function checkSubmission(body: Record<string, unknown>): Promise<{ 
     typeof session_id !== "string" ||
     session_id.length < 1 ||
     session_id.length > 128 ||
+    (isLogSession(session_id) && count > MAX_LOG_COUNT) ||
     typeof kid !== "string" ||
     !/^[A-Za-z0-9_-]{43}$/.test(kid) ||
     typeof sig !== "string" ||
@@ -535,6 +547,10 @@ export interface ReferenceWitnessOptions {
   // you control, such as your domain.
   name: string;
   key: WitnessKey;
+  // Every change of this witness's key, oldest first (witness.key-handover/1, made with
+  // makeHandover from @headlessoracle/chirindo/witness-log). `key` is then the last one's
+  // to_key, and signs nothing dated before that change.
+  handovers?: readonly Receipt[];
   store: WitnessStore;
   // When received_at is read. Default: the system clock.
   now?: () => Date;
@@ -556,6 +572,12 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
   }
   const { name, key, store } = opts;
   const now = opts.now ?? (() => new Date());
+  const handovers = opts.handovers ?? [];
+  const lastChange = handovers.at(-1);
+  if (lastChange !== undefined && (lastChange["to_key"] !== key.publicKeyHex || lastChange["to_key_id"] !== key.keyId)) {
+    throw new Error("the key in use isn't the one that the last key change names");
+  }
+  const sinceKey = lastChange === undefined ? 0 : Date.parse(lastChange["effective_at"]!);
   const pageSize = opts.pageSize ?? PAGE_SIZE;
 
   const fail = (status: number, error: string, origin: string) =>
@@ -578,7 +600,7 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
       const existing = await store.get(id);
       if (existing !== null) return json(200, existing);
       const log = isLogSession(cp.session_id);
-      const refuse = (why: LogRefusal, latest: Receipt | null): Response => json(409, { error: why, message: REFUSALS[why], latest, docs: `${origin}/v1/witness/spec` });
+      const refuse = (why: LogRefusal, latest: Receipt | null): Response => json(why === "consistency_proof_invalid" ? 422 : 409, { error: why, message: REFUSALS[why], latest, docs: `${origin}/v1/witness/spec` });
       const latest = log ? await store.latest(cp.kid, cp.session_id) : null;
       if (log) {
         const why = await logRefusal(id, latest, checked.proof);
@@ -586,11 +608,13 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
       }
       const after = latest === null ? 0 : Number(latest["count"]);
       const fork = !log && (await store.hasOtherHead(id));
+      // Later than the receipt it extends, also where this clock is behind.
+      const at = Math.max(now().getTime(), log ? sinceKey : 0, latest === null ? 0 : Date.parse(latest["received_at"]!) + 1);
       const receipt = await signReceipt(
         {
           type: RECEIPT_TYPE,
           witness: name,
-          received_at: now().toISOString(),
+          received_at: new Date(at).toISOString(),
           kid: cp.kid,
           session_id: cp.session_id,
           count: String(cp.count),
@@ -599,7 +623,7 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
           checkpoint_sha256: "sha256:" + toHex(await sha256(enc.encode(flatJcs(cp as unknown as Record<string, unknown>)))),
           fork: fork ? "true" : "false",
           public_key_id: key.keyId,
-          ...(log ? { extends_count: String(after) } : {}),
+          ...(log ? { extends_count: String(after), extends_receipt_sha256: latest === null ? "" : `sha256:${toHex(await sha256(enc.encode(flatJcs(latest))))}` } : {}),
         },
         key,
       );
@@ -667,11 +691,12 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
       submit: "POST /v1/witness/checkpoints",
       read: "GET /v1/witness/checkpoints?kid=<thumbprint>&session_id=<id>[&after=<count>:<last_entry_hash>]",
       keys: "GET /v5/keys",
+      key_changes: "GET /v1/witness/keys",
     },
     attests:
       "At received_at this witness received this checkpoint, validly signed by the key with this thumbprint. It does not attest who owns the key, nor that the records are true.",
     witness_logs:
-      'A checkpoint whose session_id starts with "wl1-" is signed only when it extends the latest one signed for that log: the body carries consistency { from_count, path }, an RFC 6962 consistency proof from the latest count. The receipt then carries extends_count, that count ("0" for a log\'s first). Otherwise 409 with error, message and latest (the latest receipt, or null). docs/spec/witness-log-1.md section 2.1.',
+      'A checkpoint whose session_id starts with "wl1-" is signed only when it extends the latest one signed for that log: the body carries consistency { from_count, path }, an RFC 6962 consistency proof from the latest count. The receipt then carries extends_count and extends_receipt_sha256, the count and the hash of that receipt ("0" and "" for a log\'s first). Otherwise 409, or 422 for an invalid proof, with error, message and latest (the latest receipt, or null). docs/spec/witness-log-1.md section 2.1.',
     differences_from_headless_oracle: [
       "No accounts, quotas, daily cap or rate limit; a request with an Authorization header is refused 401 invalid_key.",
       "Ed25519 verification is the platform's WebCrypto, which may accept small-order public keys.",
@@ -700,6 +725,15 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
       case "/v5/keys":
         if (req.method !== "GET") return fail(405, "method_not_allowed", origin);
         return json(200, { keys: [{ key_id: key.keyId, public_key: key.publicKeyHex, algorithm: "Ed25519" }] });
+      case "/v1/witness/keys":
+        if (req.method !== "GET") return fail(405, "method_not_allowed", origin);
+        return json(200, {
+          keys: [
+            { key_id: key.keyId, public_key: key.publicKeyHex, algorithm: "Ed25519", valid_from: lastChange?.["effective_at"] ?? null, valid_until: null },
+            ...handovers.map((h, i) => ({ key_id: h["from_key_id"], public_key: h["from_key"], algorithm: "Ed25519", valid_from: handovers[i - 1]?.["effective_at"] ?? null, valid_until: h["effective_at"] })).reverse(),
+          ],
+          handovers,
+        });
       case "/":
       case "/v1/witness/spec":
         if (req.method !== "GET") return fail(405, "method_not_allowed", origin);

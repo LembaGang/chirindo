@@ -11,6 +11,7 @@
 //   WITNESS_NAME         the receipts' `witness` member, e.g. your domain
 //   WITNESS_PRIVATE_JWK  secret: the private JWK `chirindo witness-serve`
 //                        writes to <data>/witness-key.private.jwk
+//   WITNESS_HANDOVERS    optional: a JSON list of the changes of that key so far
 //
 // Nothing here has been deployed by this repository; it is a template.
 
@@ -43,6 +44,7 @@ export interface Env {
   DB: D1Database;
   WITNESS_NAME: string;
   WITNESS_PRIVATE_JWK: string;
+  WITNESS_HANDOVERS?: string;
 }
 
 // The statements, exported so a test can check each one is bound as intended.
@@ -114,13 +116,14 @@ export class D1WitnessStore implements WitnessStore {
 }
 
 // The key is imported once per isolate, not on every request.
-let cached: { secret: string; name: string; handler: WitnessHandler } | null = null;
+let cached: { secret: string; name: string; handovers: string; handler: WitnessHandler } | null = null;
 
 async function handlerFor(env: Env): Promise<WitnessHandler> {
-  if (cached !== null && cached.secret === env.WITNESS_PRIVATE_JWK && cached.name === env.WITNESS_NAME) return cached.handler;
+  const handovers = env.WITNESS_HANDOVERS ?? "[]";
+  if (cached !== null && cached.secret === env.WITNESS_PRIVATE_JWK && cached.name === env.WITNESS_NAME && cached.handovers === handovers) return cached.handler;
   const key = await importWitnessKey(JSON.parse(env.WITNESS_PRIVATE_JWK));
-  const handler = createReferenceWitness({ name: env.WITNESS_NAME, key, store: new D1WitnessStore(env.DB) });
-  cached = { secret: env.WITNESS_PRIVATE_JWK, name: env.WITNESS_NAME, handler };
+  const handler = createReferenceWitness({ name: env.WITNESS_NAME, key, store: new D1WitnessStore(env.DB), handovers: JSON.parse(handovers) as Receipt[] });
+  cached = { secret: env.WITNESS_PRIVATE_JWK, name: env.WITNESS_NAME, handovers, handler };
   return handler;
 }
 

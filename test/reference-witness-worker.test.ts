@@ -95,6 +95,8 @@ async function serveWorker(env: Env) {
   return served;
 }
 
+const LOG = `wl1-${"s".repeat(42)}A`;
+
 describe("reference witness Worker (D1)", () => {
   it("countersigns into D1 and, beside a Node reference witness, carries an issuer to a require 2 proof that verifies OK", async () => {
     const jwk = await generateWitnessJwk();
@@ -187,7 +189,7 @@ describe("reference witness Worker (D1)", () => {
     const send = async (entries: string[], from?: number) => {
       const t = new LogTree();
       for (const e of entries) t.add(leafHash(Buffer.from(e)));
-      const c = { v: RECORD_VERSION, type: "checkpoint", session_id: "wl1-s", count: t.size, last_entry_hash: tagged(t.root()), ts: "2026-12-20T10:00:00.000Z", kid };
+      const c = { v: RECORD_VERSION, type: "checkpoint", session_id: LOG, count: t.size, last_entry_hash: tagged(t.root()), ts: "2026-12-20T10:00:00.000Z", kid };
       const res = await fetch(`${served.url}/v1/witness/checkpoints`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -200,9 +202,9 @@ describe("reference witness Worker (D1)", () => {
     expect(race.map((r) => r.status).sort()).toEqual([201, 409, 409]);
     const won = race.find((r) => r.status === 201)!.body;
     for (const r of race) if (r.status === 409) expect(r.body["latest"]).toEqual(won);
-    expect(await send(["x", "y", "z", "q"], 2)).toMatchObject({ status: 409, body: { latest: won } });
+    expect(await send(["x", "y", "z", "q"], 2)).toMatchObject({ status: won["count"] === "2" ? 422 : 409, body: { latest: won } });
     expect(await send(["a"])).toMatchObject({ status: 200, body: { extends_count: "0" } });
-    const listed = await collectReceiptsFromWitness(served.url, kid, "wl1-s");
+    const listed = await collectReceiptsFromWitness(served.url, kid, LOG);
     expect(listed.ok && listed.receipts).toHaveLength(2);
   });
 
