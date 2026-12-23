@@ -1,0 +1,375 @@
+// Long logs, busy witnesses and account keys: what is asked, sent and compared, and when.
+
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { runWitnessCli } from "../src/witness-log/command.js";
+import { LogWriter, openWitnessedLog, paceFor } from "../src/witness-log/log.js";
+import { checkActionReceipt } from "../src/witness-log/receipt.js";
+import { chooseWitness, stateDirFor } from "../src/witness-log/state.js";
+import { CLI_ENTRY, TSX_LOADER_URL } from "./helpers.js";
+import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
+
+let root: string;
+let w: FakeWitness;
+let dir: string;
+let log: string;
+beforeAll(() => void (root = mkdtempSync(join(tmpdir(), "wll-"))));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+beforeEach(async () => {
+  dir = mkdtempSync(join(root, "t-"));
+  log = join(dir, "agent.log");
+  w = await startFakeWitness();
+});
+afterEach(() => {
+  w.close();
+  delete process.env["CHIRINDO_WITNESS_ACCOUNT_KEY"];
+});
+
+async function run(positional: string[], flags: Record<string, string | true> = {}, more: { named?: boolean; stopped?: Promise<void>; onOut?: (t: string) => void } = {}) {
+  let out = "";
+  let err = "";
+  const own = more.named === false ? {} : { witness: w.url, "witness-key": w.opts.key };
+  const code = await runWitnessCli({ positional, flags: new Map(Object.entries({ ...own, ...flags })) }, { out: (t) => { out += t; more.onOut?.(t); }, err: (t) => void (err += t), stdin: () => Buffer.alloc(0), stopped: () => more.stopped ?? new Promise(() => {}) });
+  return { code, out, err };
+}
+const lines = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `{"n":${from + i},"amount":"49.00"}\n`).join("");
+const state = (name: string) => join(stateDirFor(log), name);
+// One receipt for each of the first n entries.
+async function receipts(n: number): Promise<string> {
+  const l = await LogWriter.open({ path: log, witness: w.opts, make: true });
+  for (let i = 1; i <= n; i++) {
+    appendFileSync(log, lines(1, i));
+    l.readNew(0);
+    expect(await l.cover()).toEqual({ ok: true });
+  }
+  l.close();
+  return l.logId;
+}
+const LIMITED = { status: 429, body: { error: "RATE_LIMITED", retry_after_seconds: 1 } };
+
+describe("a witness that asks to wait", () => {
+  it("is waited for, and the same page is asked for again: an auditor's check goes through", async () => {
+    const id = await receipts(9);
+    w.pageSize = 2;
+    w.lists();
+    let n = 0;
+    w.instead = (q) => (q.path !== "/v1/witness/checkpoints" || ++n % 3 !== 0 ? undefined : n === 3 ? { ...LIMITED, headers: { "retry-after": "1" } } : { ...LIMITED, status: 503 });
+    const from = Date.now();
+    const r = await run(["check", log], { id });
+    expect(r).toMatchObject({ code: 0, out: expect.stringContaining("entries 1 to 9 ") });
+    expect(Date.now() - from).toBeGreaterThan(1900);
+    expect(r.err).toContain("The witness asks to wait 1 s before it lists more of this log's receipts. 4 read so far; going on by itself.");
+    const asked = w.lists().map((a) => a?.split(":")[0]);
+    expect(asked).toEqual([undefined, "2", "4", "4", "6", "8", "8"]);
+  }, 15_000);
+  it("too long, or again and again, ends in exit 3, for both", async () => {
+    const id = await receipts(1);
+    w.instead = (q) => (q.method === "GET" ? { ...LIMITED, headers: { "retry-after": "3600" } } : undefined);
+    const from = Date.now();
+    expect(await run(["check", log], { id })).toMatchObject({ code: 3 });
+    appendFileSync(log, lines(1, 2));
+    expect(await run([log])).toMatchObject({ code: 3, err: expect.stringContaining("NO RECEIPT") });
+    expect(Date.now() - from).toBeLessThan(2000);
+    w.instead = (q) => (q.method === "GET" ? LIMITED : undefined);
+    w.lists();
+    expect((await run(["check", log], { id })).code).toBe(3);
+    expect(w.lists()).toHaveLength(4);
+  }, 20_000);
+  it("the owner's own request waits as told too, and isn't sent again before", async () => {
+    let refuse = true;
+    w.instead = (q) => (q.method === "POST" && refuse ? { status: 429, body: { error: "RATE_LIMITED" }, headers: { "retry-after": "3" } } : undefined);
+    const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
+    const r = await l.record("a", { timeoutMs: 2_000 });
+    expect(r).toMatchObject({ entry: 1, receipt: null, why: expect.stringContaining("too many requests") });
+    refuse = false;
+    expect(await l.waitFor(1, 6_000)).not.toBeNull();
+    const posts = w.asked.filter((q) => q.method === "POST").map((q) => q.at);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]! - posts[0]!).toBeGreaterThan(2_900);
+    await l.close();
+  }, 15_000);
+  it("the owner asks only for what is new, and once a day for everything", async () => {
+    await receipts(5);
+    w.lists();
+    for (let i = 6; i < 9; i++) {
+      appendFileSync(log, lines(1, i));
+      expect((await run([log])).code).toBe(0);
+    }
+    expect(w.lists().map((a) => a?.split(":")[0])).toEqual(["4", "5", "6"]);
+    // The day is over: once everything, and then again only what is new.
+    const now = Date.now;
+    try {
+      Date.now = () => now() + 25 * 3_600_000;
+      for (let i = 9; i < 11; i++) {
+        appendFileSync(log, lines(1, i));
+        expect((await run([log])).code).toBe(0);
+      }
+    } finally {
+      Date.now = now;
+    }
+    expect(w.lists().map((a) => a?.split(":")[0])).toEqual([undefined, "8"]);
+  });
+  it("another version of the log that the witness signed shows at the last count at once, and further back within a day", async () => {
+    const [kid, session] = (await receipts(4)).split("/") as [string, string];
+    const other = `sha256:${"0".repeat(64)}`; // sorts before any other hash of that count
+    appendFileSync(log, lines(1, 5));
+    w.rows.push(w.sign(kid, session, 4, other));
+    expect(await run([log])).toMatchObject({ code: 10, err: expect.stringContaining("FORKED") });
+    w.rows.pop();
+    w.rows.push(w.sign(kid, session, 2, other));
+    expect((await run([log])).code).toBe(0);
+    appendFileSync(log, lines(1, 6));
+    const place = JSON.parse(readFileSync(state("state.json"), "utf8"));
+    writeFileSync(state("state.json"), JSON.stringify({ ...place, asked_all: 0 })); // no longer under its MAC: not known when
+    expect(await run([log])).toMatchObject({ code: 10, err: expect.stringContaining("FORKED") });
+  });
+});
+
+describe("a long log", () => {
+  const N = 25_000; // beyond what is compared from its first byte each time
+  async function long(): Promise<void> {
+    writeFileSync(log, lines(N));
+    expect((await run([log])).out).toContain(`WITNESSED: ${N} entries`);
+  }
+  const edit = (n: number, to = '"94.00"') => {
+    const at = readFileSync(log).indexOf(`{"n":${n},`) + `{"n":${n},"amount":`.length;
+    const fd = openSync(log, "r+");
+    writeSync(fd, to, at);
+    closeSync(fd);
+  };
+  const posts = () => w.asked.filter((q) => q.method === "POST").length;
+
+  it("an old entry changed between two runs is refused before anything is sent", async () => {
+    await long();
+    const at = statSync(log);
+    edit(7);
+    utimesSync(log, at.atime, at.mtime);
+    appendFileSync(log, lines(1, N + 1));
+    const sent = posts();
+    for (const how of [() => run([log]), () => run(["record", log, "x"])]) expect(await how()).toMatchObject({ code: 10, err: expect.stringContaining("CHANGED: from entry 7 on") });
+    expect(posts()).toBe(sent);
+  }, 30_000);
+  it("also by somebody who changes the notes beside it to match, without the log's key", async () => {
+    await long();
+    const { createHash } = await import("node:crypto");
+    edit(7);
+    const file = readFileSync(log);
+    const s = JSON.parse(readFileSync(state("state.json"), "utf8"));
+    s.sealed.read = { bytes: file.length, sha256: createHash("sha256").update(file).digest("hex") };
+    writeFileSync(state("state.json"), JSON.stringify(s));
+    const entry = createHash("sha256").update('{"n":7,"amount":"94.00"}').digest();
+    const fd = openSync(state("leaves"), "r+");
+    writeSync(fd, entry, 0, 32, 6 * 32);
+    closeSync(fd);
+    appendFileSync(log, lines(1, N + 1));
+    const sent = posts();
+    expect((await run([log])).code).toBe(10);
+    expect(posts()).toBe(sent);
+  }, 30_000);
+  it("changed while the log is open is refused before the next receipt, also when another program writes a line right after", async () => {
+    await long();
+    const l = await LogWriter.open({ path: log, witness: w.opts });
+    appendFileSync(log, lines(1, N + 1));
+    l.readNew(0);
+    expect(await l.cover()).toEqual({ ok: true });
+    edit(7);
+    appendFileSync(log, lines(1, N + 2)); // the file has grown, and its end is as it was
+    l.readNew(0);
+    const sent = posts();
+    await expect(l.cover()).rejects.toThrow(/CHANGED: from entry 7 on/);
+    expect(posts()).toBe(sent);
+    l.close();
+  }, 30_000);
+  it("changed while a program records into it itself, too", async () => {
+    await long();
+    const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
+    expect((await l.record("a", { require: true })).entry).toBe(N + 1);
+    edit(7);
+    const sent = posts();
+    await expect(l.record("b", { require: true })).rejects.toThrow(/CHANGED: from entry 7 on/);
+    expect(posts()).toBe(sent);
+    await l.close();
+  }, 30_000);
+  it("a torn or damaged file of hashes is made again, and never leads to a wrong receipt", async () => {
+    await long();
+    let n = N;
+    const good = async () => {
+      appendFileSync(log, lines(1, ++n));
+      expect(await run([log])).toMatchObject({ code: 0, out: expect.stringContaining(`WITNESSED: ${n} entries`) });
+      for (const e of [1, 4097, n]) {
+        const r = JSON.parse((await run(["receipt", log, String(e)])).out);
+        expect(checkActionReceipt(r, chooseWitness(w.opts, {})!, Buffer.from(lines(1, e).trim())).entry).toBe(e);
+      }
+    };
+    const damage = (name: string, at: number, bytes = randomBytes(32)) => {
+      const fd = openSync(state(name), "r+");
+      writeSync(fd, bytes, 0, bytes.length, at * 32);
+      closeSync(fd);
+    };
+    truncateSync(state("tree"), statSync(state("tree")).size - 40); // stopped in the middle of a write
+    await good();
+    truncateSync(state("leaves"), statSync(state("leaves")).size - 5);
+    await good();
+    appendFileSync(state("leaves"), Buffer.alloc(77)); // as a power cut can leave it
+    await good();
+    rmSync(state("tree"));
+    await good();
+    damage("tree", 0); // the first entry's own leaf: only its receipt needs it
+    await good();
+    damage("tree", 2 * 16_384 - 2); // the root of the first 16,384 entries: every later root needs it
+    await good();
+    damage("tree", 100, Buffer.alloc(32 * 1000));
+    await good();
+    damage("leaves", 6);
+    rmSync(state("tree"));
+    await good(); // both: from the log itself
+    writeFileSync(state("state.json"), "{}\n");
+    expect((await run([log])).code).toBe(4);
+    rmSync(state("state.json"));
+    await good();
+    expect((await run(["check", log])).code).toBe(0);
+  }, 60_000);
+  it("is gone on with in a moment, and doesn't hold up a program that writes into it", async () => {
+    const many = 300_000;
+    writeFileSync(log, lines(many));
+    let out = "";
+    expect((await run([log])).code).toBe(0);
+    let from = performance.now();
+    const r = await run(["record", log, "{}"]);
+    expect(r.code).toBe(0);
+    expect(performance.now() - from).toBeLessThan(2_000);
+    expect(JSON.parse(r.out).entry).toBe(many + 1);
+    // `--follow` in another process, a service here.
+    const f = spawn(process.execPath, ["--import", TSX_LOADER_URL, CLI_ENTRY, "witness", log, "--follow", "--witness", w.url, "--witness-key", w.opts.key]);
+    f.stdout.on("data", (b) => void (out += b));
+    for (let i = 0; i < 400 && !out.includes("Watching"); i++) await new Promise((go) => setTimeout(go, 50));
+    expect(out).toContain("Watching");
+    const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
+    let last = performance.now();
+    let still = 0;
+    const timer = setInterval(() => {
+      still = Math.max(still, performance.now() - last);
+      last = performance.now();
+    }, 5);
+    for (let i = 0; i < 3; i++) {
+      from = performance.now();
+      expect((await l.record({ i }, { require: true })).entry).toBe(many + 2 + i);
+      expect(performance.now() - from).toBeLessThan(2_000);
+    }
+    clearInterval(timer);
+    // 50 ms is the aim, with room for a test machine that does other things meanwhile.
+    expect(still).toBeLessThan(250);
+    await l.close();
+    f.kill();
+  }, 90_000);
+});
+
+describe("an account key", () => {
+  const key = "ho_live_" + randomBytes(32).toString("hex");
+  const seen = () => w.asked.filter((q) => q.auth !== undefined);
+  it("isn't sent to a witness that only the log's own folder names, and the user is told", async () => {
+    writeFileSync(log, lines(1));
+    await run([log]); // whoever sent the folder
+    process.env["CHIRINDO_WITNESS_ACCOUNT_KEY"] = key;
+    appendFileSync(log, lines(1, 2));
+    const r = await run([log], {}, { named: false });
+    expect(r.code).toBe(0);
+    expect(r.err).toContain(`$CHIRINDO_WITNESS_ACCOUNT_KEY was NOT sent: only this log's own folder names the witness headlessoracle.com at ${w.url}`);
+    await (await openWitnessedLog(log, { onNotice: () => {} })).close();
+    expect(seen()).toEqual([]);
+    expect(JSON.parse(readFileSync(state("pace.json"), "utf8")).turns).toBeLessThan(40); // the pace of a log without one
+  });
+  it("is sent to one that is named on the command line or in the environment", async () => {
+    writeFileSync(log, lines(1));
+    process.env["CHIRINDO_WITNESS_ACCOUNT_KEY"] = key;
+    const r = await run([log]);
+    expect(r.err).not.toContain("NOT sent");
+    expect(w.asked.find((q) => q.method === "POST")!.auth).toBe(`Bearer ${key}`);
+    process.env["CHIRINDO_WITNESS_URL"] = w.url;
+    process.env["CHIRINDO_WITNESS_KEY"] = w.opts.key;
+    try {
+      appendFileSync(log, lines(1, 2));
+      expect((await run([log], {}, { named: false })).err).not.toContain("NOT sent");
+    } finally {
+      delete process.env["CHIRINDO_WITNESS_URL"];
+      delete process.env["CHIRINDO_WITNESS_KEY"];
+    }
+    expect(w.asked.filter((q) => q.method === "POST").map((q) => q.auth)).toEqual([`Bearer ${key}`, `Bearer ${key}`]);
+  });
+  it("sets the pace of its own plan, as the witness states it", async () => {
+    process.env["CHIRINDO_WITNESS_ACCOUNT_KEY"] = key;
+    const quotas = { evidence_starter: "Up to 1,000 new checkpoints per UTC day.", evidence: "Up to 3,000 new checkpoints per UTC day." };
+    // A fifth of the quota at once. Without an answer: the smallest plan's.
+    for (const [plan, burst] of [["evidence", 600], ["evidence_starter", 200], ["other", 200], [undefined, 200]] as const) {
+      w.instead = (q) => (q.path === "/v5/account" && plan !== undefined ? { status: 200, body: { plan, status: "active" } } : q.path === "/v1/witness/spec" ? { status: 200, body: { accounts: { quotas } } } : undefined);
+      rmSync(stateDirFor(log), { recursive: true, force: true });
+      writeFileSync(log, lines(1));
+      const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
+      await l.waitFor(1);
+      await new Promise((r) => setTimeout(r, 300)); // it is learnt beside the first receipt
+      await l.close();
+      rmSync(state("pace.json"));
+      await run(["record", log, "x"]);
+      expect(JSON.parse(readFileSync(state("pace.json"), "utf8")).turns, String(plan)).toBe(burst - 1);
+    }
+    expect(paceFor(3_000)).toEqual({ burst: 600, refillSeconds: 37 }); // 2,935 in a day
+    expect(paceFor(1_000)).toEqual({ burst: 200, refillSeconds: 110 });
+    w.instead = (q) => (q.path === "/v5/account" ? { status: 200, body: { plan: "evidence" } } : q.path === "/v1/witness/spec" ? { status: 200, body: { accounts: { quotas } } } : undefined);
+    rmSync(stateDirFor(log), { recursive: true });
+    const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
+    await l.waitFor(1);
+    await new Promise((r) => setTimeout(r, 300));
+    await l.close();
+    expect(JSON.parse(readFileSync(state("quota.json"), "utf8"))).toMatchObject({ quota: 3_000 });
+    expect(readFileSync(state("quota.json"), "utf8")).not.toContain(key);
+  }, 20_000);
+});
+
+describe("two at once", () => {
+  it("a second --follow waits without a fuss and takes over when the first stops; a plain run beside one answers at once", async () => {
+    writeFileSync(log, lines(2));
+    const start = () => {
+      let stop = (): void => {};
+      const f = { out: "", done: Promise.resolve({ code: -1, out: "", err: "" }), stop: () => stop() };
+      f.done = run([log], { follow: true }, { stopped: new Promise<void>((r) => (stop = r)), onOut: (t) => void (f.out += t) });
+      return f;
+    };
+    const until = async (ok: () => boolean) => {
+      for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 25));
+      expect(ok()).toBe(true);
+    };
+    const one = start();
+    await until(() => one.out.includes("receipt signed"));
+    const two = start();
+    await until(() => two.out.includes("This one waits, and takes over when that one ends."));
+    const from = Date.now();
+    expect(await run([log])).toMatchObject({ code: 0, err: "", out: expect.stringContaining("ALREADY WITNESSED: all 2 entries on record") });
+    expect(Date.now() - from).toBeLessThan(2_000);
+    w.instead = (q) => (q.method === "POST" ? { status: 502, body: {} } : undefined);
+    appendFileSync(log, lines(1, 3));
+    await until(() => statSync(state("leaves")).size === 96);
+    expect(await run([log])).toMatchObject({ code: 5, err: expect.stringContaining("WAITING: 1 of 3 entries on record have no receipt yet.") });
+    w.instead = undefined;
+    await until(() => one.out.includes("entry 3: receipt signed"));
+    one.stop();
+    expect((await one.done).code).toBe(0);
+    await until(() => two.out.includes("Watching"));
+    appendFileSync(log, lines(1, 4));
+    await until(() => two.out.includes("entry 4: receipt signed"));
+    // One that only waits stops when told to.
+    const three = start();
+    await new Promise((r) => setTimeout(r, 200));
+    three.stop();
+    expect(await three.done).toMatchObject({ code: 0, err: "" });
+    // Changed: the one that is on duty says so and ends, and so does a waiting one.
+    const four = start();
+    await until(() => four.out.includes("waits"));
+    writeFileSync(log, readFileSync(log, "utf8").replace('"n":2', '"n":9'));
+    expect((await two.done).code).toBe(10);
+    expect((await four.done).code).toBe(10);
+  }, 40_000);
+});

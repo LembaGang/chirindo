@@ -9,6 +9,6 @@ export { HO_WITNESS, WitnessLogError, parseLogId } from "./state.js";
 export type { LogId, WitnessChoice, WitnessOptions } from "./state.js";
 export { checkFiles, checkLog } from "./check.js";
 export type { CheckInput, CheckRequest, CheckResult } from "./check.js";
-export { LogTree, leafHash, nodeHash, rootFromPath, tagged } from "./tree.js";
+export { LogTree, contentHash, leafAt, leafHash, nodeHash, rootFromPath, tagged } from "./tree.js";
 export { checkKeepers } from "./keepers.js";
 export type { KeepersRequest, KeepersResult } from "./keepers.js";

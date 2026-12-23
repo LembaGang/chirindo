@@ -141,7 +141,7 @@ export function fakeServerPath(): string {
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 export const CLI_ENTRY = join(REPO_ROOT, "src", "cli.ts");
 export const TSX_CLI = join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
-const TSX_LOADER_URL = pathToFileURL(join(REPO_ROOT, "node_modules", "tsx", "dist", "loader.mjs")).href;
+export const TSX_LOADER_URL = pathToFileURL(join(REPO_ROOT, "node_modules", "tsx", "dist", "loader.mjs")).href;
 
 // Each CLI spawn is killed after this long, below the per-test budget, so a
 // hung child fails the test as a named spawn timeout, not as a test timeout.

@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { collectReceiptsFromWitness, witnessPubFromRaw, type WitnessReceipt } from "../witness.js";
 import { checkFiles, type CheckRequest, type CheckResult } from "./check.js";
-import { EntrySplitter } from "./log.js";
+import { EntrySplitter } from "./files.js";
 import { readOts } from "./ots.js";
 import { countOf, receiptFault } from "./receipt.js";
 import { EXIT, HO_WITNESS, WitnessLogError, parseEvidence, readReceipts, stateDirFor } from "./state.js";
@@ -402,7 +402,7 @@ function tooEarly(p: TrustNotchProof, s: Sent, before: Seen | undefined): string
 async function seenBefore(q: KeepersRequest, w: Awaited<ReturnType<typeof checkFiles>>): Promise<((n: number) => Seen | undefined) | null> {
   let rows: readonly unknown[] = q.receipts !== undefined ? parseEvidence(q.receipts).receipts : q.id === undefined ? readReceipts(stateDirFor(q.paths.at(-1)!)) : [];
   if (rows.length === 0 && q.offline !== true) {
-    const got = await collectReceiptsFromWitness(w.witness.url, w.id.kid, w.id.sessionId);
+    const got = await collectReceiptsFromWitness(w.witness.url, w.id.kid, w.id.sessionId, { onWait: q.onWait ?? (() => {}) });
     if (!got.ok) return null;
     rows = got.receipts;
   }

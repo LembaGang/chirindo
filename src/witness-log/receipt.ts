@@ -8,7 +8,7 @@ import { jcsBytes } from "../vendor/recorder/index.js";
 import { WITNESS_RECEIPT_TYPE, verifyWitnessSignature, type WitnessReceipt } from "../witness.js";
 import { readOts, type BitcoinClaim } from "./ots.js";
 import { SESSION_PREFIX, parseLogId, witnessPubOf, type LogId, type WitnessChoice } from "./state.js";
-import { leafHash, rootFromPath, tagged, untag, type LogTree } from "./tree.js";
+import { contentHash, leafAt, leafHash, rootFromPath, tagged, untag, type HashTree } from "./tree.js";
 
 export const ACTION_RECEIPT_TYPE = "witness.action/1";
 export const ANCHOR_TYPE = "witness.anchor/1";
@@ -64,7 +64,13 @@ export function coveringReceipt(receipts: readonly WitnessReceipt[], entry: numb
   return best;
 }
 
-export function buildActionReceipt(tree: LogTree, id: LogId, entry: number, r: WitnessReceipt, anchor?: Record<string, unknown>): ActionReceipt {
+// Whether a receipt's path leads to what the witness signed.
+export function holdsTogether(a: ActionReceipt): boolean {
+  const root = rootFromPath(untag(a.leaf_hash)!, a.entry - 1, countOf(a.witness_receipt), a.path.map((h) => untag(h)!));
+  return root !== null && tagged(root) === a.witness_receipt["last_entry_hash"];
+}
+
+export function buildActionReceipt(tree: HashTree, id: LogId, entry: number, r: WitnessReceipt, anchor?: Record<string, unknown>): ActionReceipt {
   const size = countOf(r);
   return {
     type: ACTION_RECEIPT_TYPE,
@@ -169,7 +175,7 @@ export function checkActionReceipt(v: unknown, w: WitnessChoice, entryBytes?: Bu
   if (leaf === null || path === null) throw new Error("its proof is malformed");
   const root = rootFromPath(leaf, entry - 1, count, path);
   if (root === null || tagged(root) !== r["last_entry_hash"]) throw new Error("its proof does not lead to what the witness signed");
-  if (entryBytes !== undefined && !leafHash(entryBytes).equals(leaf)) throw new Error("the entry given is not the one this receipt is for");
+  if (entryBytes !== undefined && !leafAt(entry - 1, contentHash(entryBytes)).equals(leaf)) throw new Error("the entry given is not the one this receipt is for");
   const out: ActionCheck = { logId: o["log_id"], entry, receivedAt: r["received_at"]!, count, entryChecked: entryBytes !== undefined };
   const before = extendsOf(r);
   if (before !== undefined) out.extends = before;

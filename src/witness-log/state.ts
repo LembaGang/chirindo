@@ -1,23 +1,24 @@
 // What a witnessed log keeps beside itself, in <folder of the log>/.witness/<log name>/:
 //
 //   key.json         the log's own signing key and its witness. Private (0600).
-//   leaves           32 bytes per entry: its leaf hash. No log content.
+//   leaves, tree     the hashes of the log's entries: see store.ts.
 //   receipts.ndjson  every signed witness receipt, one per line.
-//   state.json       at which entry the current log file starts, and which file it is.
+//   state.json       which file is the log's current one, at which entry it starts, and
+//                    how far everything here was compared: see Place.
 //   stopped.json     why this log gets no more receipts, while that is so.
 //   pace.json        how many receipts this log may still ask for right now.
+//   quota.json       how many a day the account's plan allows, as the witness says.
 //   lock             held by the one process that asks for receipts.
 //
-// Losing `leaves` costs the receipts of single entries that are no longer in the
+// Losing `leaves` (and `tree`, which is made from it) costs the receipts of single entries that are no longer in the
 // log file. Losing key.json ends the log ID: receipts already given still verify.
 
-import { createHmac, createPrivateKey, generateKeyPairSync, randomUUID, type KeyObject } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, generateKeyPairSync, randomUUID, type Hash, type KeyObject } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
   existsSync,
   fstatSync,
-  ftruncateSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -29,7 +30,6 @@ import {
   statSync,
   utimesSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -231,7 +231,7 @@ function writeIdentity(dir: string, privateKey: KeyObject, sessionId: string, w:
 
 // Written beside and renamed, so a stopped process never leaves half a file. The
 // name is new each time and the file must not exist, so a planted link isn't followed.
-function replaceFile(dir: string, name: string, text: string | Buffer): void {
+export function replaceFile(dir: string, name: string, text: string | Buffer): void {
   const tmp = file(dir, `${name}.${randomUUID()}`);
   try {
     writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
@@ -242,36 +242,70 @@ function replaceFile(dir: string, name: string, text: string | Buffer): void {
   }
 }
 
-export function readLeaves(dir: string): Buffer[] {
-  const path = file(dir, "leaves");
+export function readReceipts(dir: string): WitnessReceipt[] {
+  return parseRows(file(dir, "receipts.ndjson")) as WitnessReceipt[];
+}
+
+// The receipts at the end of the file, back to the first one for fewer than `entry`
+// entries: the file is only added to, and a busy log's holds tens of thousands.
+export function lastReceipts(dir: string, entry: number): WitnessReceipt[] {
+  const path = file(dir, "receipts.ndjson");
   if (!existsSync(path)) return [];
-  const b = readFileSync(path);
-  // A process stopped in the middle of a write leaves part of a hash: it is
-  // dropped here and cut off by the next append.
-  const out: Buffer[] = [];
-  for (let at = 0; at + 32 <= b.length; at += 32) out.push(b.subarray(at, at + 32));
-  return out;
-}
-
-export function rewriteLeaves(dir: string, leaves: readonly Buffer[]): void {
-  replaceFile(dir, "leaves", Buffer.concat(leaves));
-}
-
-export function appendLeaves(dir: string, known: number, leaves: readonly Buffer[]): void {
-  if (leaves.length === 0) return;
-  const fd = openSync(file(dir, "leaves"), existsSync(file(dir, "leaves")) ? "r+" : "w+", 0o600);
+  const fd = openSync(path, "r");
   try {
-    const size = fstatSync(fd).size;
-    if (size < known * 32) throw new WitnessLogError(EXIT.unreadable, `${file(dir, "leaves")} got shorter while in use.`);
-    if (size > known * 32) ftruncateSync(fd, known * 32);
-    writeSync(fd, Buffer.concat(leaves), 0, leaves.length * 32, known * 32);
+    const { size } = fstatSync(fd);
+    for (let n = 1 << 16; ; n *= 8) {
+      const b = Buffer.alloc(Math.min(n, size));
+      const got = readSync(fd, b, 0, b.length, size - b.length);
+      const from = n >= size ? 0 : b.indexOf(10) + 1;
+      const rows = from === 0 && n < size ? [] : (parseRows(path, false, b.toString("utf8", from, got)) as WitnessReceipt[]);
+      if (n >= size || Number(rows[0]?.["count"]) < entry) return rows;
+    }
   } finally {
     closeSync(fd);
   }
 }
 
-export function readReceipts(dir: string): WitnessReceipt[] {
-  return parseRows(file(dir, "receipts.ndjson")) as WitnessReceipt[];
+// How much of a file was compared or verified: its first `bytes` bytes, by their hash.
+export interface Prefix {
+  bytes: number;
+  sha256: string;
+}
+
+export function hashOf(b: Buffer): string {
+  return createHash("sha256").update(b).digest("hex");
+}
+
+// receipts.ndjson for the process that adds to it. Receipts that were verified before,
+// as `sealed` says, needn't be again.
+export class ReceiptFile {
+  readonly all: WitnessReceipt[];
+  readonly verified: number;
+  private readonly hash: Hash;
+  private bytes: number;
+
+  constructor(
+    private readonly dir: string,
+    sealed?: Prefix & { count: number },
+  ) {
+    const path = file(dir, "receipts.ndjson");
+    const b = existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
+    this.all = parseRows(path, false, b.toString("utf8")) as WitnessReceipt[];
+    this.hash = createHash("sha256").update(b);
+    this.bytes = b.length;
+    this.verified = sealed !== undefined && sealed.bytes <= b.length && hashOf(b.subarray(0, sealed.bytes)) === sealed.sha256 ? sealed.count : 0;
+  }
+
+  add(r: WitnessReceipt): void {
+    const text = Buffer.from(appendRow(this.dir, "receipts.ndjson", r), "utf8");
+    this.hash.update(text);
+    this.bytes += text.length;
+    this.all.push(r);
+  }
+
+  get seal(): Prefix & { count: number } {
+    return { bytes: this.bytes, sha256: this.hash.copy().digest("hex"), count: this.all.length };
+  }
 }
 
 export function readRows(dir: string, name: string): Record<string, unknown>[] {
@@ -297,9 +331,9 @@ export function parseEvidence(path: string): { receipts: WitnessReceipt[]; proof
   return { receipts, proofs };
 }
 
-function parseRows(path: string, whole = false): Record<string, unknown>[] {
-  if (!existsSync(path)) return [];
-  const lines = readFileSync(path, "utf8").split("\n");
+function parseRows(path: string, whole = false, text?: string): Record<string, unknown>[] {
+  if (text === undefined && !existsSync(path)) return [];
+  const lines = (text ?? readFileSync(path, "utf8")).split("\n");
   const out: Record<string, unknown>[] = [];
   lines.forEach((l, i) => {
     if (l.trim() === "") return;
@@ -318,11 +352,8 @@ function parseRows(path: string, whole = false): Record<string, unknown>[] {
   return out;
 }
 
-export function appendReceipt(dir: string, r: WitnessReceipt): void {
-  appendRow(dir, "receipts.ndjson", r);
-}
-
-export function appendRow(dir: string, name: string, r: object): void {
+// Returns what was written.
+export function appendRow(dir: string, name: string, r: object): string {
   const path = file(dir, name);
   let lead = "";
   if (existsSync(path)) {
@@ -335,27 +366,58 @@ export function appendRow(dir: string, name: string, r: object): void {
       closeSync(fd);
     }
   }
-  appendFileSync(path, lead + JSON.stringify(r) + "\n", { mode: 0o600 });
+  const text = lead + JSON.stringify(r) + "\n";
+  appendFileSync(path, text, { mode: 0o600 });
+  return text;
 }
 
-// Where the current file starts in the record and which file it is (its inode, as
-// text), so that a rotation is told apart from a rewritten log.
-export interface Segment {
+// Where a log stands. Files are known by fileId, so that a rotation is told apart from a
+// rewritten log.
+export interface Place {
+  // The current file, and the number of entries before it.
   start: number;
-  ino: string | null;
+  file: string | null;
+  // Files seen at the log's path since, oldest first: the current one isn't read to its
+  // end yet.
+  next: string[];
+  // Where the files before the current one start, oldest first; the last 50.
+  starts: number[];
+  // How far the log, the receipts and the hashes beside them were found to agree. It
+  // counts only with a MAC under the log's own key: whoever edits the log and this file
+  // without that key makes the whole log be compared again.
+  sealed?: Sealed | undefined;
+  // When everything the witness holds was last asked for, and when the log, its hashes
+  // and its receipts were last compared from their first byte.
+  askedAll: number;
+  comparedAll: number;
 }
 
-export function readSegment(dir: string): Segment {
+export interface Sealed {
+  entries: number;
+  root: string;
+  read: Prefix; // the current file, up to its last newline
+  receipts: Prefix & { count: number };
+}
+
+export function readPlace(dir: string, id?: Identity): Place {
   const path = file(dir, "state.json");
-  if (!existsSync(path)) return { start: 0, ino: null };
-  const o = readJson(path);
+  if (!existsSync(path)) return { start: 0, file: null, next: [], starts: [], askedAll: 0, comparedAll: 0 };
+  const { mac, ...o } = readJson(path);
   const n = o["segment_start"];
   if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new WitnessLogError(EXIT.unreadable, `${path} is damaged.`);
-  return { start: n, ino: typeof o["ino"] === "string" ? o["ino"] : null };
+  const place = { start: n, file: typeof o["file"] === "string" ? o["file"] : null };
+  if (id === undefined || mac !== macOf(id, o)) return { ...place, next: [], starts: [], askedAll: 0, comparedAll: 0 };
+  return { ...place, next: o["next"] as string[], starts: o["starts"] as number[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number };
 }
 
-export function writeSegment(dir: string, s: Segment): void {
-  replaceFile(dir, "state.json", JSON.stringify({ segment_start: s.start, ino: s.ino }) + "\n");
+export function writePlace(dir: string, id: Identity, p: Place): void {
+  const o = { segment_start: p.start, file: p.file, next: p.next, starts: p.starts.slice(-50), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll };
+  replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n");
+}
+
+function macOf(id: Identity, o: object): string {
+  const key = createHmac("sha256", id.privateKey.export({ format: "der", type: "pkcs8" })).update("witness-log/1 state").digest();
+  return createHmac("sha256", key).update(JSON.stringify(o)).digest("hex");
 }
 
 // Which receipt's Bitcoin proof is wanted next, and when to ask. Losing it costs
@@ -422,6 +484,21 @@ export function returnTurn(dir: string, burst: number): void {
   } catch {
     /* none kept */
   }
+}
+
+// What the witness said the account's plan allows a day, for a day. Null when it isn't
+// known for this key.
+export function readQuota(dir: string, key: string, now = Date.now()): number | null {
+  try {
+    const o = JSON.parse(readFileSync(file(dir, "quota.json"), "utf8")) as { key: string; quota: number; at: number };
+    return o.key === hashOf(Buffer.from(key)).slice(0, 16) && o.at <= now && now - o.at < 86_400_000 && Number.isSafeInteger(o.quota) && o.quota > 0 ? o.quota : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeQuota(dir: string, key: string, quota: number): void {
+  replaceFile(dir, "quota.json", JSON.stringify({ key: hashOf(Buffer.from(key)).slice(0, 16), quota, at: Date.now() }) + "\n");
 }
 
 // One process at a time asks for receipts. The lock names its process. A process on

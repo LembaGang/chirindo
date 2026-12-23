@@ -3,7 +3,7 @@
 
 import { collectReceiptsFromWitness, type Collected, type WitnessReceipt } from "../witness.js";
 import { countOf, extendsOf, fetchAnchor, receiptFault, type AnchorAnswer } from "./receipt.js";
-import { leavesOf } from "./log.js";
+import { entriesOf } from "./files.js";
 import { readKeptProofs, usableProofs } from "./proofs.js";
 import {
   EXIT,
@@ -13,27 +13,27 @@ import {
   findIdentity,
   parseLogId,
   parseEvidence,
-  readLeaves,
   readReceipts,
-  readSegment,
+  readPlace,
   stateDirFor,
   type LogId,
   type WitnessChoice,
   type WitnessOptions,
 } from "./state.js";
-import { LogTree, leafHash, tagged } from "./tree.js";
+import { atOnce, keptContents } from "./store.js";
+import { HashList, LogTree, contentHash, tagged } from "./tree.js";
 
 export interface CheckInput {
   id: LogId;
   witness: WitnessChoice;
-  leaves: Buffer[]; // of the entries given, oldest first
+  entries: HashList; // SHA-256 of each entry given, oldest first
   unfinished: Buffer; // bytes after the last newline
   // Receipts the log's owner kept. One the witness doesn't list is reported.
   kept?: readonly WitnessReceipt[];
-  // The owner's own leaf hashes: they let the check name the entry that changed.
+  // The owner's own hashes of the entries: they let the check name the one that changed.
   // They are used only when they lead to what the witness signed.
-  knownLeaves?: readonly Buffer[];
-  // How many entries at the start come from knownLeaves and not from a file.
+  known?: HashList;
+  // How many entries at the start come from `known` and not from a file.
   notInFiles?: number;
   // Skip the question about Bitcoin.
   noAnchor?: boolean;
@@ -41,6 +41,8 @@ export interface CheckInput {
   proofs?: readonly unknown[];
   // Don't ask the witness, which may be gone: go by `kept` alone.
   offline?: boolean;
+  // Told when the witness asks to wait: how long, and how many receipts it has listed.
+  onWait?: ((ms: number, got: number) => void) | undefined;
 }
 
 export interface CheckResult {
@@ -64,12 +66,11 @@ export interface CheckResult {
 }
 
 export async function checkLog(o: CheckInput): Promise<CheckResult> {
-  const tree = new LogTree();
-  for (const l of o.leaves) tree.add(l);
+  const tree = treeOf(o.entries);
   const base = { entries: tree.size, coveredThrough: 0, notCovered: tree.size, receipts: 0, ...(o.offline === true ? { offline: true as const } : {}) };
   const not = (exit: number, why: string): CheckResult => ({ ...base, exit, verdict: "NOT CHECKED", text: `NOT CHECKED: ${why}` });
 
-  const got: Collected = o.offline === true ? { ok: true, receipts: [] } : await collectReceiptsFromWitness(o.witness.url, o.id.kid, o.id.sessionId);
+  const got: Collected = o.offline === true ? { ok: true, receipts: [] } : await collectReceiptsFromWitness(o.witness.url, o.id.kid, o.id.sessionId, { onWait: o.onWait ?? (() => {}) });
   if (!got.ok) return not(EXIT.unreachable, `the witness could not be asked (${got.reason}). With the file the log's owner kept (chirindo witness evidence), it can be checked without the witness: --offline --receipts <file>.`);
   const listed: WitnessReceipt[] = [];
   for (const r of got.receipts) {
@@ -93,11 +94,10 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   // A log that lost only its final newline: the last line counts when a receipt says so.
   let openTail = o.unfinished.length > 0;
   if (openTail && top === tree.size + 1) {
-    const withTail = new LogTree();
-    for (const l of o.leaves) withTail.add(l);
-    withTail.add(leafHash(o.unfinished));
+    const withTail = treeOf(o.entries);
+    withTail.addEntry(contentHash(o.unfinished));
     if (all.some((r) => countOf(r) === top && r["last_entry_hash"] === tagged(withTail.root()))) {
-      tree.add(leafHash(o.unfinished));
+      tree.addEntry(contentHash(o.unfinished));
       openTail = false;
     }
   }
@@ -106,19 +106,21 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   if (fork !== undefined) {
     return { ...base, ...facts, exit: EXIT.changed, verdict: "CHANGED", text: `CHANGED or forked: the witness holds two different records for entries 1 to ${countOf(fork)}, both signed with this log's key.` };
   }
-  const first = o.knownLeaves === undefined ? undefined : firstDifference(o.knownLeaves, tree, all.at(-1)!);
+  const firstOne = (): number | undefined => (o.known === undefined ? undefined : firstDifference(o.known, tree, all.at(-1)!));
   let last = 0;
   for (const r of all) {
     const n = countOf(r);
     const matched = last > 0 ? ` ${last === 1 ? "Entry 1 matches" : `Entries 1 to ${last} match`} an earlier receipt.` : "";
     if (n > tree.size) {
       const missed = top - tree.size;
+      const first = firstOne();
       return {
         ...base, ...facts, exit: EXIT.shorter, verdict: "SHORTER", coveredThrough: last, notCovered: tree.size - last,
         text: `SHORTER: the witness saw ${top} entries by ${facts.lastSeen}; ${tree.size} are here, so ${missed} ${missed === 1 ? "is" : "are"} missing.${first === undefined || first > tree.size ? "" : ` The first difference is at entry ${first}.`}${matched} Either this copy is older than the last receipt, or only some of the log's files were given, or entries were removed.`,
       };
     }
     if (tagged(tree.root(n)) !== r["last_entry_hash"]) {
+      const first = firstOne();
       const text = n === last
         ? `CHANGED or forked: the witness holds two different records for entries 1 to ${n}, both signed with this log's key.`
         : first !== undefined && first <= n
@@ -178,23 +180,25 @@ export interface CheckRequest {
   // Don't ask the witness: go by `receipts`, or by what is kept beside the log.
   offline?: boolean | undefined;
   witness?: WitnessOptions | undefined;
+  // Told when the witness asks to wait: how long, and how many receipts it has listed.
+  onWait?: ((ms: number, got: number) => void) | undefined;
 }
 
 // Checks a log's files with what was handed over, or with what is kept beside them.
 export async function checkFiles(q: CheckRequest): Promise<CheckResult & { id: LogId; witness: WitnessChoice; keptList: boolean }> {
   const choice = chooseWitness(q.witness);
-  let leaves: Buffer[] = [];
+  let entries = new HashList();
   let unfinished: Buffer = Buffer.alloc(0);
   q.paths.forEach((p, i) => {
-    const f = leavesOf(p, i < q.paths.length - 1);
-    for (const l of f.leaves) leaves.push(l);
+    const f = atOnce(entriesOf(p, i < q.paths.length - 1));
+    entries.push(f.hashes.bytes);
     unfinished = f.unfinished;
   });
   const given = q.receipts === undefined ? undefined : parseEvidence(q.receipts);
   let kept = given?.receipts;
   let proofs: readonly unknown[] | undefined = given?.proofs;
   if (kept !== undefined && kept.length === 0) throw new WitnessLogError(EXIT.usage, `${q.receipts} holds no receipts.`);
-  let knownLeaves: Buffer[] | undefined;
+  let known: HashList | undefined;
   let notInFiles = 0;
   let id: LogId;
   let witness = choice ?? HO_WITNESS;
@@ -211,19 +215,27 @@ export async function checkFiles(q: CheckRequest): Promise<CheckResult & { id: L
       kept = readReceipts(dir);
       proofs = readKeptProofs(dir);
     }
-    knownLeaves = readLeaves(dir);
-    const { start } = readSegment(dir);
-    if (start > 0 && start <= knownLeaves.length && q.paths.length === 1) {
+    known = keptContents(dir);
+    const { start } = readPlace(dir);
+    if (start > 0 && start <= known.length && q.paths.length === 1) {
       notInFiles = start;
-      leaves = [...knownLeaves.slice(0, start), ...leaves];
+      const given = entries;
+      entries = new HashList(Buffer.from(known.slice(0, start).bytes));
+      entries.push(given.bytes);
     }
   }
-  const r = await checkLog({ id, witness, leaves, unfinished, notInFiles, ...(kept === undefined ? {} : { kept }), ...(proofs === undefined ? {} : { proofs }), ...(q.offline === true ? { offline: true } : {}), ...(knownLeaves === undefined ? {} : { knownLeaves }) });
+  const r = await checkLog({ id, witness, entries, unfinished, notInFiles, onWait: q.onWait, ...(kept === undefined ? {} : { kept }), ...(proofs === undefined ? {} : { proofs }), ...(q.offline === true ? { offline: true } : {}), ...(known === undefined ? {} : { known }) });
   if (q.offline === true && !r.text.includes("NOT asked")) r.text += "\nThe witness was NOT asked.";
   if (witness.keyHex !== HO_WITNESS.keyHex || witness.url !== HO_WITNESS.url) {
     r.text += `\nWitness: ${witness.name} at ${witness.url}, key ${witness.keyHex}${choice === undefined ? ". This is what the log's own folder names. Rely on it only if you know that address and key from elsewhere" : ""}.`;
   }
   return { ...r, id, witness, keptList: kept !== undefined };
+}
+
+function treeOf(entries: HashList): LogTree {
+  const t = new LogTree();
+  for (let i = 0; i < entries.length; i++) t.addEntry(entries.at(i));
+  return t;
 }
 
 // What the witness's own check before each signature adds (spec section 2.1).
@@ -252,11 +264,10 @@ export function anchorLine(a: AnchorAnswer): string {
 
 // The first entry that differs from the owner's own hashes. Only when those lead to
 // what the witness signed; otherwise they prove nothing.
-function firstDifference(known: readonly Buffer[], now: LogTree, r: WitnessReceipt): number | undefined {
+function firstDifference(known: HashList, now: LogTree, r: WitnessReceipt): number | undefined {
   const n = countOf(r);
   if (known.length < n) return undefined;
-  const t = new LogTree();
-  for (const l of known.slice(0, n)) t.add(l);
+  const t = treeOf(known.slice(0, n));
   if (tagged(t.root()) !== r["last_entry_hash"]) return undefined;
   for (let i = 0; i < n; i++) if (i >= now.size || !t.leaf(i).equals(now.leaf(i))) return i + 1;
   return undefined;

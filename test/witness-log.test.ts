@@ -264,7 +264,12 @@ describe("a log kept in several files", () => {
     const left = await run([log], { rotated: log + ".2" }, { multi: { rotated: [log + ".2"] } });
     expect(left.code).toBe(2);
     expect(left.err).toContain("agent.log.1 came in between");
-    expect((await run([log])).out).toContain("WITNESSED: 5 entries");
+    // It doesn't guess which of several files belong to the log: it asks.
+    const unsure = await run([log]);
+    expect(unsure.code).toBe(2);
+    expect(unsure.err).toContain(`isn't certain which files belong to it: agent.log.2, agent.log.1.`);
+    expect(unsure.err).toContain(`--rotated ${log}.2 --rotated ${log}.1`);
+    expect((await run([log], { rotated: log + ".1" }, { multi: { rotated: [log + ".2", log + ".1"] } })).out).toContain("WITNESSED: 5 entries");
     expect((await run(["check", log + ".2", log + ".1", log], { id })).code).toBe(0);
     // Seen while still empty, filled and rotated before the next look.
     renameSync(log, log + ".3x");
@@ -781,7 +786,7 @@ describe("a witness that can't be trusted or reached", () => {
     expect((await run(["check", log], { id }, { witness: broken })).code).toBe(3);
     const empty = await front((_p, _s, b) => ({ status: 200, body: { ...b, receipts: [] } }));
     expect((await run(["check", log], { id }, { witness: empty })).code).toBe(2);
-  });
+  }, 15_000);
 });
 
 // ---------------------------------------------------------------------------

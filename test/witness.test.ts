@@ -864,6 +864,7 @@ describe("witness accounts (v0.5)", () => {
     expect(await witnessCheckpoint(cp, identity.publicKey, targetOf(limited))).toEqual({
       receipt: null,
       error: "RATE_LIMITED",
+      waitMs: 60_000,
     });
     expect(limited.postReplies[0]!.headers["retry-after"]).toBe("60");
 

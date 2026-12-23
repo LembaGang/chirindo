@@ -206,7 +206,7 @@ async function witnessRequest(
   init: { method?: string; headers?: Record<string, string>; body?: string },
   timeoutMs: number,
   stop?: AbortSignal,
-): Promise<{ status: number; text: string }> {
+): Promise<{ status: number; text: string; retryAfter: string | null }> {
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
@@ -222,11 +222,27 @@ async function witnessRequest(
       redirect: "error",
       signal: controller.signal,
     });
-    return { status: res.status, text: await res.text() };
+    return { status: res.status, text: await res.text(), retryAfter: res.headers.get("retry-after") };
   } finally {
     clearTimeout(timer);
     stop?.removeEventListener("abort", onStop);
   }
+}
+
+// How long a 429 or 503 asks to wait: Retry-After in seconds or as a date, or the body's
+// retry_after_seconds. Undefined when it is another answer or doesn't say.
+function askedWait(res: { status: number; text: string; retryAfter: string | null }): number | undefined {
+  if (res.status !== 429 && res.status !== 503) return undefined;
+  let s = NaN;
+  if (res.retryAfter !== null) s = /^\s*\d+\s*$/.test(res.retryAfter) ? Number(res.retryAfter) : (Date.parse(res.retryAfter) - Date.now()) / 1000;
+  if (!Number.isFinite(s)) {
+    try {
+      s = Number((JSON.parse(res.text) as { retry_after_seconds?: unknown } | null)?.retry_after_seconds ?? NaN);
+    } catch {
+      /* not JSON */
+    }
+  }
+  return Number.isFinite(s) ? Math.max(1, s) * 1000 : undefined;
 }
 
 // Ed25519 over the JCS bytes of the receipt without `signature`; the signature
@@ -284,7 +300,8 @@ export type WitnessOutcome =
   // reply named a usable upgrade URL. It is never written to the sidecar.
   // `latest` is set only when the witness refused a witness log's checkpoint (409):
   // the last receipt it holds for that log, unchecked, or null when it holds none.
-  | { receipt: null; error: string; upgrade?: string; latest?: unknown };
+  // `waitMs` is set when a 429 or 503 said how long to wait.
+  | { receipt: null; error: string; upgrade?: string; latest?: unknown; waitMs?: number };
 
 // docs/spec/witness-log-1.md section 2.1: shows that a log's checkpoint extends the
 // one for its first `from_count` entries. Sent beside the checkpoint, not signed.
@@ -324,10 +341,12 @@ export async function witnessCheckpoint(
   if (target.accountKey !== undefined) headers["authorization"] = `Bearer ${target.accountKey}`;
   let status: number;
   let text: string;
+  let waitMs: number | undefined;
   try {
     const res = await witnessRequest(url, { method: "POST", headers, body }, timeoutMs, stop);
     status = res.status;
     text = res.text;
+    waitMs = askedWait(res);
   } catch (e) {
     return { receipt: null, error: errMessage(e) === "timeout" ? "witness_timeout" : "witness_unreachable" };
   }
@@ -358,7 +377,7 @@ export async function witnessCheckpoint(
         ? upgradeUrlFrom(obj, target.accountKey)
         : undefined;
     if (status === 409 && obj !== null && Object.hasOwn(obj, "latest")) return { receipt: null, error, latest: obj["latest"] };
-    return upgrade !== undefined ? { receipt: null, error, upgrade } : { receipt: null, error };
+    return { receipt: null, error, ...(upgrade === undefined ? {} : { upgrade }), ...(waitMs === undefined ? {} : { waitMs }) };
   }
   if (obj === null || !allStrings(obj)) return { receipt: null, error: "bad_witness_response" };
 
@@ -384,6 +403,25 @@ export async function witnessCheckpoint(
   return { receipt: obj, error: null };
 }
 
+// How many new checkpoints a day the plan of this account key allows, as the witness
+// states it: the plan at /v5/account, its quota in the served spec. Null when it doesn't.
+export async function fetchWitnessQuota(baseUrl: string, accountKey: string, stop?: AbortSignal): Promise<number | null> {
+  const get = async (path: string, headers: Record<string, string> = {}): Promise<Record<string, unknown>> => {
+    const res = await witnessRequest(baseUrl + path, { headers }, WITNESS_GET_TIMEOUT_MS, stop);
+    return res.status === 200 ? (JSON.parse(res.text) as Record<string, unknown>) : {};
+  };
+  try {
+    const { plan } = await get("/v5/account", { "x-oracle-key": accountKey });
+    if (typeof plan !== "string") return null;
+    const { accounts } = (await get("/v1/witness/spec")) as { accounts?: { quotas?: Record<string, unknown> } };
+    const says = accounts?.quotas !== undefined && Object.hasOwn(accounts.quotas, plan) ? accounts.quotas[plan] : undefined;
+    const n = Number(/^Up to ([\d,]{1,12}) new checkpoints per UTC day/.exec(String(says))?.[1]?.replaceAll(",", ""));
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Collecting receipts (spec section 5 step 3). GET is public (spec section 3):
 // no account key is ever sent.
@@ -391,41 +429,85 @@ export async function witnessCheckpoint(
 
 export type Collected = { ok: true; receipts: unknown[] } | { ok: false; reason: string };
 
-export async function collectReceiptsFromWitness(
-  baseUrl: string,
-  kid: string,
-  sessionId: string,
-  stop?: AbortSignal,
-): Promise<Collected> {
-  const receipts: unknown[] = [];
-  let after: string | undefined;
+// Why the witness's list can't be had.
+export class NoList extends Error {}
+
+export interface ListOptions {
+  stop?: AbortSignal | undefined;
+  // Only receipts after this place in the list: "<count>:<last_entry_hash>".
+  after?: string | undefined;
+  // Told before each wait, with the number of receipts listed so far. When it is given, a
+  // 429 or 503 is waited out as the witness asks, and the same page is asked for again.
+  onWait?: ((ms: number, got: number) => void) | undefined;
+}
+
+// A longer wait than this is given up at once, and so is a page after three of them.
+const MAX_WAIT_MS = 120_000;
+const MAX_WAITS = 3;
+
+// The witness's receipts for one log or chain, a page at a time. Throws NoList.
+export async function* receiptPages(baseUrl: string, kid: string, sessionId: string, o: ListOptions = {}): AsyncGenerator<unknown[], void> {
+  let { after } = o;
+  let got = 0;
   for (let page = 0; page < MAX_GET_PAGES; page++) {
     const q = new URLSearchParams({ kid, session_id: sessionId });
     if (after !== undefined) q.set("after", after);
     const url = `${baseUrl}/v1/witness/checkpoints?${q.toString()}`;
     let body: unknown;
-    try {
-      const res = await witnessRequest(url, {}, WITNESS_GET_TIMEOUT_MS, stop);
-      if (res.status !== 200) return { ok: false, reason: `GET ${url} returned ${res.status}` };
-      body = JSON.parse(res.text);
-    } catch (e) {
-      return { ok: false, reason: `GET ${url} failed: ${errMessage(e)}` };
+    for (let waits = 0; ; waits++) {
+      let res;
+      try {
+        res = await witnessRequest(url, {}, WITNESS_GET_TIMEOUT_MS, o.stop);
+        if (res.status === 200) {
+          body = JSON.parse(res.text);
+          break;
+        }
+      } catch (e) {
+        throw new NoList(`GET ${url} failed: ${errMessage(e)}`);
+      }
+      const busy = res.status === 429 || res.status === 503;
+      const ms = askedWait(res) ?? 1_000 * 2 ** waits;
+      if (!busy || o.onWait === undefined || waits === MAX_WAITS || ms > MAX_WAIT_MS) throw new NoList(`GET ${url} returned ${res.status}`);
+      o.onWait(ms, got);
+      await rest(ms, o.stop);
     }
-    if (typeof body !== "object" || body === null) {
-      return { ok: false, reason: `GET ${url} did not return a JSON object` };
-    }
+    if (typeof body !== "object" || body === null) throw new NoList(`GET ${url} did not return a JSON object`);
     const b = body as Record<string, unknown>;
-    if (!Array.isArray(b["receipts"])) return { ok: false, reason: `GET ${url} has no receipts[] array` };
-    // Not spread: a very long list would overflow the stack.
-    for (const r of b["receipts"] as unknown[]) receipts.push(r);
+    if (!Array.isArray(b["receipts"])) throw new NoList(`GET ${url} has no receipts[] array`);
+    got += b["receipts"].length;
+    yield b["receipts"] as unknown[];
     const next = b["next_after"];
-    if (next === undefined) return { ok: true, receipts };
-    if (typeof next !== "string" || !/^\d+:sha256:[0-9a-f]{64}$/.test(next) || next === after) {
-      return { ok: false, reason: `GET ${url} returned a malformed next_after` };
-    }
+    if (next === undefined) return;
+    if (typeof next !== "string" || !/^\d+:sha256:[0-9a-f]{64}$/.test(next) || next === after) throw new NoList(`GET ${url} returned a malformed next_after`);
     after = next;
   }
-  return { ok: false, reason: `more than ${MAX_GET_PAGES} pages of receipts` };
+  throw new NoList(`more than ${MAX_GET_PAGES} pages of receipts`);
+}
+
+// Ends early when `stop` does; the next request then fails at once.
+function rest(ms: number, stop?: AbortSignal): Promise<void> {
+  return new Promise((go) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      stop?.removeEventListener("abort", done);
+      go();
+    };
+    const timer = setTimeout(done, ms);
+    if (stop?.aborted) done();
+    else stop?.addEventListener("abort", done);
+  });
+}
+
+export async function collectReceiptsFromWitness(baseUrl: string, kid: string, sessionId: string, o: ListOptions = {}): Promise<Collected> {
+  const receipts: unknown[] = [];
+  try {
+    // Not spread: a very long list would overflow the stack.
+    for await (const page of receiptPages(baseUrl, kid, sessionId, o)) for (const r of page) receipts.push(r);
+    return { ok: true, receipts };
+  } catch (e) {
+    if (e instanceof NoList) return { ok: false, reason: e.message };
+    throw e;
+  }
 }
 
 // Parse a sidecar. Throws on a malformed line: callers fail closed on it.
