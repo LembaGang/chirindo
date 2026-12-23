@@ -251,8 +251,9 @@ describe("a log that gets no more receipts under its ID", () => {
         expect((await run([log], w)).code).toBe(0);
       }
       if (first === "FORKED") {
-        const copy = join(dir, "copy");
-        cpSync(dir, copy, { recursive: true, filter: (s) => !s.startsWith(copy) });
+        const copy = mkdtempSync(join(tmpdir(), "ww-copy-"));
+        closers.push(() => rmSync(copy, { recursive: true, force: true }));
+        cpSync(dir, copy, { recursive: true });
         appendFileSync(join(copy, "agent.log"), "x\n");
         expect((await run([join(copy, "agent.log")], w)).code).toBe(0);
         appendFileSync(log, lines(1, 5));
