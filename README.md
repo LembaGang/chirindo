@@ -134,9 +134,9 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 
 | exit | |
 |---|---|
 | 0 | fine: every entry given is covered by a receipt and unchanged, and the witness signed for no more |
-| 2 | usage |
+| 2 | usage: something given that can't be used as it is, or the files named in the wrong order |
 | 3 | the witness (or with `--bitcoin` a block explorer) wasn't reached, or didn't say whether its signing key was replaced |
-| 4 | a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, or what entry 1 says of an earlier log is false |
+| 4 | a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, what entry 1 says of an earlier log is false, or `--before` names a log that this one doesn't go on from |
 | 5 | unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names |
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | `--offline`: fine, but the witness wasn't asked |
@@ -149,10 +149,12 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 
 - **CHANGED** names the first range that no longer fits: `Entries 1 to 11 fit the receipt of 09:14. Something in entries 12
   to 13 was changed, removed, added or moved after 09:21.` Whoever holds a receipt for one of those entries can show what it said.
 - **SHORTER**: `entries 1 to 3 are unchanged, and the witness signed for 5, the last on 09:21.` An older copy and one whose end was cut
-  off look the same: ask for the rest. `--through 3` looks at entries 1 to 3 alone, if that is what you want to know.
+  off look the same, and so does a log whose key somebody else has used: ask the owner for the rest. `--through 3` looks at entries 1 to 3 alone, if that is what you want to know.
 - **NOT COVERED**: `UNCHANGED through entry 3 of 60. 57 entries NOT COVERED: nobody outside vouches for them.`
 - **Only the newer files of a rotated log**: `SHORTER: entries 501 to 900 are unchanged. Entries 1 to 500 are not in the files you gave.` Name all of its
   files, oldest first; what `evidence` prints does. `--from 501` looks from entry 501 on, if that is what you want to know.
+- **First seen together**: entries that got their receipt together could have been changed until then. The largest such group is named, and the one that waited
+  longest after the receipt before it.
 - **ERASED** counts and names the entries whose content the log's owner took out, and says when that came on record.
 - **NOT CHECKED** is never a verdict on the log.
 
@@ -240,7 +242,7 @@ successor --overtaken agent.log agent-2.log`: the new log goes on from the last 
 the new ID to whoever has the old one.
 
 **Ending a log.** `chirindo witness successor agent.log agent-2.log` writes a last entry that names the new log, signed, and a
-first entry in the new one that names the old. Stop every program that writes the old log first. `chirindo witness check
+first entry in the new one that names the old. The new log has to be a file that is new or empty. Stop every program that writes the old log first. `chirindo witness check
 agent-2.log --before agent.log` follows the two; what is wrong with the old log counts in full. The link reads NOT CONFIRMED (exit 5) unless the old log was
 closed with its recovery key: whoever had a copy of the log's own key could have closed it too. An entry added after the end reads CHANGED. If the old log was rotated, name each
 of its files with `--before`, oldest first.
@@ -298,14 +300,14 @@ entries is gone on with in under a second (0.4 s and 85 MB on our test machine; 
 14 s). Before each receipt the current file is compared with what was read from it, and so is each file that was
 just rotated: an old entry that was changed meanwhile stops the log before anything new is signed. Once a day, when it starts, the
 program compares everything. When the witness asks to wait (429 or 503), the program waits as told, says so, and goes on from the same
-place; after three waits in a row, or one of more than two minutes, `check` gives up with exit 3.
+place; after three waits in a row, or one of more than two minutes, a command gives up and says that it was asked to wait.
 
 **How many receipts.** Any number of entries is free: a receipt covers everything written until then. One
 log asks for at most 40 receipts at once and then one every three minutes. Headless Oracle's witness
 gives each log an allowance of its own for that, 600 new receipts a day, without an account. There are also limits for logs that are new that
 day and a safety limit for all free callers together. A log
 that is busier still gets every entry covered, but an entry can wait up to three minutes, and
-`require` refuses in the meantime. The addresses of one network share a limit too (IPv6), and logs that the witness has known for a week or more keep a part of the day's total. When a limit is used up, the program says which, until when, and that the entry is safe in the log: the next receipt
+`require` refuses in the meantime. `record` doesn't hold the agent up for that: it answers at once that the entry is in the log and that the next receipt covers it (exit 5). The addresses of one network share a limit too (IPv6), and logs that the witness has known for a week or more keep a part of the day's total. When a limit is used up, the program says which, until when, and that the entry is safe in the log: the next receipt
 covers it. If your agent must not stop for that, don't use `require`. An [Evidence plan key](#witness-accounts-v05-optional) in
 `CHIRINDO_WITNESS_ACCOUNT_KEY`
 has a quota of its own, and the pace follows it: a fifth of the day's quota at once and the rest over the day. The key
@@ -320,8 +322,9 @@ have written behind it: `record` says that the entry was not recorded, and the p
 watched, the renamed file is read on until it has been quiet for five seconds, wherever it was moved, and no other
 file is. A rotation that nothing watched is followed when it is certain which file was read last (`agent.log.1`,
 `agent-20261222.log`, gzipped too, also in a folder beside the log). When other files may have come in between, or
-two look the same, it stops, names them and sends nothing: name those that belong to the log with
-`--rotated <file>`, once for each, oldest first. Files kept elsewhere or under other names are given the same way.
+two look the same, it stops, sends nothing, and prints the command for each way it can have been, with what has to be true for it: run the one
+that is true. `--rotated <file>` names an older file, once for each, oldest first; one that is on record already changes nothing. Files kept elsewhere or under
+other names are given the same way. Of packed files only gzip's (`.gz`) are read.
 Rotating by copying and emptying (`copytruncate`) can lose lines; don't use it. A check of the whole log needs all its
 files, oldest first.
 

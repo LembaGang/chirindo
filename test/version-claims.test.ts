@@ -58,6 +58,7 @@ describe("the MCP Registry's entry", () => {
     const server = JSON.parse(read("server.json")) as { name: string; version: string; description: string; packages: { identifier: string; version: string }[] };
     const { name, mcpName } = JSON.parse(read("package.json")) as { name: string; mcpName: string };
     expect(server.name).toBe(mcpName);
+    expect(mcpName).toBe("io.github.LembaGang/agent-audit-log-witness"); // the registry searches the name alone
     expect(server.version).toBe(pkg.version);
     expect(server.packages.map((p) => [p.identifier, p.version])).toEqual([[name, pkg.version]]);
     expect(server.description.length).toBeLessThanOrEqual(100);

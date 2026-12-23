@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.LembaGang/audit-log-witness",
+  "name": "io.github.LembaGang/agent-audit-log-witness",
   "title": "Witness: outside receipts for AI agent logs",
   "description": "Tamper-evident audit log for AI agents: a neutral party keeps its dated history in signed receipts.",
   "repository": {

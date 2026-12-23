@@ -32,9 +32,9 @@ export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin", "offline", "sealed", 
 
 export const EXIT_TABLE = `Exit codes, for every command. When several apply, the first of 10, 11, 12, 4, 6, 3, 9, 5, 8, 7 counts, and the first line of the answer is about that one:
    0  fine: every entry given is covered by a receipt and unchanged, and the witness signed for no more
-   2  usage
+   2  usage: something given that can't be used as it is, or the files named in the wrong order
    3  the witness (or with --bitcoin a block explorer) wasn't reached, or didn't say whether its signing key was replaced
-   4  a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, or what entry 1 says of an earlier log is false
+   4  a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, what entry 1 says of an earlier log is false, or --before names a log that this one doesn't go on from
    5  unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names
    6  the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for
    7  --offline: fine, but the witness wasn't asked
@@ -81,14 +81,14 @@ chirindo witness <log> --follow
 Without --follow: one receipt that covers every entry so far, then it ends.
 With it: stays, and gets each new entry a receipt. A second one on the same log waits and takes over when the first ends. To keep it running after a restart: examples/keep-running.
 
-  --rotated <file>    an older file of the log that nothing watched; once for each, oldest first
+  --rotated <file>    an older file of the log that nothing watched; once for each, oldest first. One that is on record already changes nothing
   --id <log ID>       go on with this ID or not at all: never start another record
   --log-name <name>   with ${SECRET_ENV}: this log's name under the secret, when it isn't the file's own. Two logs need two names
 ${RECOVERY_HELP}`,
   record: `chirindo witness record <log> <entry>
 
 Adds one entry to the log, waits for its receipt and prints both as JSON. The log is made if it isn't there. The entry is JSON, kept as given, or plain text; - reads it from standard input. A time and a random value are added.
-Exit 5: the entry is in the log and has no receipt yet. Don't record it again; the next receipt covers it.
+Exit 5: the entry is in the log and has no receipt yet. Don't record it again; the next receipt covers it. A log gets 40 receipts at once and then one every three minutes: in between this answer comes at once.
 
   --id, --log-name, --recovery-key   as for chirindo witness <log>`,
   receipt: `chirindo witness receipt <log> <number>
@@ -96,7 +96,7 @@ Exit 5: the entry is in the log and has no receipt yet. Don't record it again; t
 The receipt for one entry by its number, counted from 1: a file to hand to somebody, who checks it with: chirindo witness verify <file>
 The entry itself is in it. It says nothing about the other entries but how many there are.
 
-  --out <file>   write it there instead of printing it. An earlier receipt of this log there is replaced
+  --out <file>   write it there instead of printing it. An earlier receipt of this log there is replaced, and nothing else
   --sealed       leave the entry and its salt out: nobody can tell from it, or guess, what the entry says`,
   check: `chirindo witness check <log>...
 
@@ -105,8 +105,8 @@ The log's proof file (<log>.witness) is found beside the last file.
 
   --id <log ID>          the ID you were handed. Without it, the one kept beside the log
   --receipts <file>      the proof file, when it is somewhere else
-  --reading-key <key>    the log's reading key, or the file that id --reading-key printed
-  --before <older log>   a log that this one goes on from, with its proof file beside it; once for each file, a rotated log's oldest first. What is wrong with it counts in full
+  --reading-key <key>    the file that id --reading-key printed, or the reading key itself; for a log with a recovery key that needs the proof file too
+  --before <older log>   a log that this one goes on from, with its proof file beside it; once for each file, a rotated log's oldest first. What is wrong with it counts in full. One that this log doesn't go on from ends in exit 4
   --from <number>        when you have only the newer files: look from this entry on, and don't count it that the ones before aren't given
   --through <number>     look only at the entries up to this one, and don't count it when the witness signed for more
   --offline              don't ask the witness: go by the proof file alone
@@ -120,7 +120,7 @@ ${EXIT_TABLE}`,
 
 Brings the log's proof file up to date, with a Bitcoin proof for the newest receipt when there is one by now, and prints what to hand over and the command that checks it. With the log and this file, the log can be checked without the witness.
 
-  --out <file>   leave the file beside the log as it is and write a copy there. An earlier one of this log there is replaced`,
+  --out <file>   leave the file beside the log as it is and write a copy there. An earlier one of this log there is replaced, and nothing else`,
   verify: `chirindo witness verify <receipt.json>
 
 Checks one entry's receipt without the log. - reads it from standard input. It asks the witness only whether its signing key has been replaced since.
@@ -133,7 +133,7 @@ Checks one entry's receipt without the log. - reads it from standard input. It a
   --json                   the answer as JSON`,
   successor: `chirindo witness successor <log> <new log>
 
-Ends a log and goes on in a new one. The last entry of the old log names the new one, signed; the first entry of the new log names the old one. Stop every program that writes the old log first, and let it write the new one afterwards.
+Ends a log and goes on in a new one. The last entry of the old log names the new one, signed; the first entry of the new log names the old one. The new log has to be a file that is new or empty. Stop every program that writes the old log first, and let it write the new one afterwards.
 
   --lost-key              the old log's private folder is gone, or the recovery key that would have to sign its end
   --overtaken             the witness signed for something else than this file says (FORKED, CHANGED, SHORTER): the new log goes on from the last receipt that still fits

@@ -117,7 +117,8 @@ others. A key that gives `entries` salts, a power of two, starts at an entry num
 A checker must require that the thumbprint of `public_key` is the log's `kid`, that the signature verifies, and that `keys`
 cover `from` to `through` in order, without a gap, an overlap or an entry outside. `through` is at most 2^40; a single key
 for all 2^40 entries is R itself, and must then fit `reading_key_sha256`. Several such lines may stand for one range, when an
-entry between them was erased (section 8.1). An owner's tool gives out R only when told to
+entry between them was erased (section 8.1). R by itself, without the header, can be fitted to a log ID only when
+`recovery_key_sha256` is empty. An owner's tool gives out R only when told to
 in so many words, and says that it covers every future entry.
 
 If signed keys don't lead to what the witness signed, either the log was changed or the proof file doesn't belong to these entries.
@@ -464,13 +465,17 @@ short and stops. Any other line that can't be read, or that names a member twice
    its `last_entry_hash`.
 5. If all fit, the entries up to the highest count are **unchanged** since the `received_at` of the first receipt that covers them. Entries after
    that have no receipt: say how many. If the witness signed for more entries than are given, the log is **shorter**, whatever the keys at
-   hand cover: say up to which entry it is unchanged, how many the witness signed for, and when. An older copy and one whose end was cut off
-   look the same. When only newer files of the log are given (section 9), it is shorter too. Only the checker's own user may ask for a part alone: for entries 1 to N, or for those from N on. The
+   hand cover: say up to which entry it is unchanged, how many the witness signed for, and when. An older copy, one whose end was cut off, and one
+   whose owner somebody with a copy of the key got ahead of look the same, so name all three. The same causes, and an older or cut proof file, leave
+   entries that no key at hand reaches (exit 6). When only newer files of the log are given (section 9), it is shorter too. Only the checker's own user may ask for a part alone: for entries 1 to N, or for those from N on. The
    owner's tool names all files in what it prints, oldest first, and says so when it can't find them. If a root doesn't fit, an entry
    after the last count that fits and up to this one was **changed**, removed, added or moved, or stood in another order. Name that range and the
    time of both receipts. Whoever holds a receipt for one of these entries, with the entry in it, can still show what it said (section 3).
-6. If the first receipt covers n entries, n > 1, say that they were first seen then and that earlier changes wouldn't show. Name the largest
-   group of entries that one receipt was the first for, and the time since the receipt before it: a change in between wouldn't show either.
+   Files named in another order than the log's look changed or shorter. When another order of the same files fits the receipts better, and receipts vouch for
+   every one of them, the newest up to what is new in it, the answer is "not checked", exit 2, with that order.
+6. If the first receipt covers n entries, n > 1, say that they were first seen then and that earlier changes wouldn't show. Of the groups of two or more
+   entries that one receipt was the first for, name the largest and the one that came longest after the receipt before it, each with that time: a change in
+   between wouldn't show either.
 7. Name every erased entry, whatever the answer is (section 8.1).
 
 **What an answer may rest on.** The entries, the ID and the witness's own answers. The proof file, a private folder, an older log and everything
@@ -498,9 +503,9 @@ stranger's; only the checker's own user can lift them, and the owner's tool says
 | exit | |
 |---|---|
 | 0 | every entry given is covered by a receipt and unchanged, and the witness signed for no more |
-| 2 | usage |
+| 2 | usage: something given that can't be used as it is, or the files named in the wrong order |
 | 3 | the witness wasn't reached, or didn't say whether its signing key was replaced |
-| 4 | a file, a receipt or a key can't be used; a receipt is missing; the witness contradicts itself; what entry 1 says of an earlier log is false |
+| 4 | a file, a receipt or a key can't be used; a receipt is missing; the witness contradicts itself; what entry 1 says of an earlier log is false; an earlier log was named that this one doesn't go on from |
 | 5 | unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names |
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | offline: fine, but the witness wasn't asked |
@@ -510,12 +515,16 @@ stranger's; only the checker's own user can lift them, and the owner's tool says
 | 11 | shorter: the witness signed for entries that are not here |
 | 12 | erased: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
+What its user gives a tool, an option, a file or a number, is used, or the tool says that it isn't, with an exit code other than 0. An earlier log that entry 1
+doesn't lead to is such a thing: its own answer is said, and counts for nothing here. A reader that closes the pipe early doesn't change the exit code.
+
 Offline, the answer must say that the witness was not asked, and that newer receipts than the last one in the file would not show. A tool must
 not work offline unless told to: when the witness can't be reached, the answer is "not checked".
 
 **Silence.** A tool may be told how old the newest receipt may be, with the log or with the log ID alone (`latest=1` is enough for that). When it is older, the answer is
 "quiet". That shows that no new entry came on record since. It doesn't show why: an idle log and a program that stopped look the same, unless
 something writes an entry now and then. A witness that held a receipt back would be read as silence, which is the safe side.
+When the newest receipt is dated later than the checker's own clock by more than some minutes, one of the clocks is wrong, and the answer is "not checked", exit 4.
 
 ### 8.1 Erased entries
 
@@ -565,6 +574,7 @@ beside and renamed, so that a reader gets the old one or the new one.
 **An owner's tool** must refuse an entry that has no receipt yet, the log's valid closing line, its opening line and a notice. It must not take a line of this kind as a new entry, nor
 as the place of an entry whose content it still has on record, unless its own user asked for that erasure: otherwise a thief of the key could make the owner's tool throw
 away what shows the theft. In a log that has ended, notices may follow the closing line, and that is no going on.
+Lines that other programs add while the tool replaces a file must all stay, each as many times as it was written.
 
 What each of them can still do:
 
@@ -593,6 +603,11 @@ At each rotation the owner's tool adds a line that lets a checker start in the m
 
 The complete subtrees over m entries have the sizes of the one-bits of m, largest first. For 500 entries they are 256, 128, 64, 32, 16 and 4, so
 `before` has 6 hashes. They equal the audit path of entry `first` in a tree of `first` entries, in reverse.
+
+**Which files belong to the log.** After a rotation that the owner's tool didn't watch, it takes a file for the log's next one, or leaves it out as one on record, only
+when the files at hand allow one reading: every file on record is there, or the one that was read last is, its entries are the recorded ones, and the others follow it in the order that their
+names or their times give. When two readings are possible, for example because a new file says exactly what an older one says, nothing is sent and the owner is asked,
+with one command for each reading. A file that the owner names and that is on record already changes nothing.
 
 **Use.** Try entry 1 as the start, with nothing before it, and each such line whose `first_leaf` equals the leaf of the first entry given at number
 `first`. Start the tree from `before`, add the leaves of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order,
