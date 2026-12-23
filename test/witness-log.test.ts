@@ -147,7 +147,7 @@ describe("one receipt for the log so far", () => {
     const a = await run([log]);
     expect(a.code).toBe(0);
     expect(a.out).toContain("WITNESSED: 10 entries");
-    expect(a.out).toContain(`--id ${await idOf()}`);
+    expect(a.out).toMatch(new RegExp(`--id[ =]${await idOf()} `));
     expect((await run([log])).out).toContain("ALREADY WITNESSED");
     appendFileSync(log, lines(2, 11));
     expect((await run(["check", log])).out).toMatch(/^UNCHANGED through entry 10 of 12\. 2 entries NOT COVERED: nobody outside vouches for them/);
@@ -1018,7 +1018,7 @@ describe("the whole log, when the witness is gone", () => {
       const r = await run(["evidence", log], {}, { witness: w });
       expect(r).toMatchObject({ code: 0, out: "" });
       expect(r.err).toContain("1 receipt(s) for entries 1 to 3. Bitcoin proofs cover all of them.");
-      expect(r.err).toMatch(/checks with: chirindo witness check \S*agent\.log --id \S+ --bitcoin/);
+      expect(r.err).toMatch(/checks with: chirindo witness check \S*agent\.log --id[ =]\S+ --bitcoin/);
       expect(proofsOf()).toHaveLength(1);
     }
   });
