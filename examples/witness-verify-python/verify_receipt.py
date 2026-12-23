@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks one witness.action/1 receipt, following docs/spec/witness-log-1.md sections 2.1 and 3.
+"""Checks one witness.action/1 receipt, following docs/spec/witness-log-1.md sections 2.1, 3 and 8.
 
 It shares no code with the chirindo package. Python 3.9 or later. The signature needs the
 "cryptography" package; without it everything else is checked and the answer says so.
@@ -7,11 +7,13 @@ It shares no code with the chirindo package. Python 3.9 or later. The signature 
   verify_receipt.py receipt.json --witness NAME --key-id ID --key HEX [--entry FILE]
 
 Get the witness's name, key ID and key from somewhere you trust, not from the receipt.
---entry holds the entry's bytes, in place of the receipt's own entry_text.
+--entry holds the entry's bytes, in place of the receipt's own entry_text, or the line that
+now stands at its place in the log: that may say that the log's owner erased the entry.
 Exit 0: valid for this entry. 1: invalid. 3: no fault found, but something could not be checked.
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import re
@@ -100,6 +102,28 @@ def check_witness_receipt(r, kid, session_id, witness, key_id, key):
     return count, root, signed is True, before is not None
 
 
+def erased_leaf(line, log_id, entry):
+    """Section 8: the leaf that a line states for an entry which the log's owner erased, or None
+    for any other line. The second value says whether its signature was checked."""
+    try:
+        v = json.loads(line.decode("utf-8"), object_pairs_hook=no_duplicates)
+    except (ValueError, RecursionError, Invalid):
+        return None, False
+    if not isinstance(v, dict) or not all(isinstance(x, str) for x in v.values()) or jcs_strings(v) != line:
+        return None, False
+    if v.get("type") != "witness.erased/1" or v.get("log_id") != log_id or v.get("entry") != str(entry):
+        return None, False
+    leaf, key = HASH.fullmatch(v.get("leaf_hash", "")), v.get("public_key", "")
+    if not leaf or not re.fullmatch(r"[a-z-]{1,32}", v.get("reason", "x")) or not re.fullmatch(r"[0-9a-f]{64}", key):
+        return None, False
+    x = base64.urlsafe_b64encode(bytes.fromhex(key)).rstrip(b"=")
+    kid = base64.urlsafe_b64encode(sha256(b'{"crv":"Ed25519","kty":"OKP","x":"' + x + b'"}')).rstrip(b"=")
+    signed = signature_holds(v, bytes.fromhex(key))
+    if kid.decode() != log_id.split("/")[0] or signed is False:
+        return None, False
+    return bytes.fromhex(leaf.group(1)), signed is True
+
+
 def root_from_path(leaf, index, size, path):
     """RFC 9162 section 2.1.3.2."""
     fn, sn, r = index, size - 1, leaf
@@ -141,6 +165,14 @@ def check(text, witness, key_id, key, entry_bytes=None):
         open_points.append('the signature was NOT checked: install the "cryptography" package')
     if not one_history:
         open_points.append("the witness did not check that this extends its last receipt for the log")
+    erased = False
+    if entry_bytes is not None:
+        stated, sure = erased_leaf(entry_bytes, doc["log_id"], entry)
+        if stated is not None:
+            need(stated == leaf, "the line given says that another entry was erased here")
+            erased, entry_bytes = True, None
+            if not sure:
+                open_points.append("the line that says that this entry was erased: its signature was NOT checked")
     salt, own = doc.get("salt"), doc.get("entry_text")
     need(salt is None or (isinstance(salt, str) and re.fullmatch(r"[0-9a-f]{64}", salt)), "its salt is malformed")
     need(own is None or isinstance(own, str), "its entry is malformed")
@@ -150,7 +182,7 @@ def check(text, witness, key_id, key, entry_bytes=None):
     else:
         for data in candidates:
             need(sha256(b"\x00" + bytes.fromhex(salt) + sha256(data)) == leaf, "the entry is not the one this receipt is for")
-    return {"log_id": doc["log_id"], "entry": entry, "count": count, "received_at": receipt["received_at"]}, open_points
+    return {"log_id": doc["log_id"], "entry": entry, "count": count, "received_at": receipt["received_at"], "erased": erased}, open_points
 
 
 def main():
@@ -178,6 +210,8 @@ def main():
     except Invalid as e:
         print(f"INVALID: {e}")
         return 1
+    if facts["erased"]:
+        print("ERASED: the log's owner has taken what this entry said out of the log since.")
     where = f"entry {facts['entry']} of log {facts['log_id']}, seen by {a.witness} by {facts['received_at']}"
     if open_points:
         print(f"NO FAULT FOUND for {where}, but:")

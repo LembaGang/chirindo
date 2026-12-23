@@ -28,7 +28,11 @@ moved after the witness saw it. The witness never sees an entry.
   old verifier must not overlook gets a new `type`. The header of a log (section 2) is the exception: it has exactly
   the members listed.
 - **Reserved types.** `type` values that start with `witness.` are reserved, also inside a log. Such an entry has an
-  effect only as section 7 says: with a valid signature, or as entry 1. Any other is an entry like all the rest.
+  effect only as sections 7 and 8.1 say: with a valid signature, or as entry 1. Any other is an entry like all the rest.
+- **Lines of a later version.** An entry that is a JSON object with a `type` that starts with `witness.` and that isn't in this
+  document, whose `log_id` is this log's, whose `entry` is its own number, and that this log's key signed (`public_key` and
+  `signature` as in section 7), was made by a later version. A verifier and a writer must stop and ask for an update: the
+  answer is "not checked", never "changed" and never "unchanged".
 
 ## 1. Entries
 
@@ -109,7 +113,8 @@ others. A key that gives `entries` salts, a power of two, starts at an entry num
 
 A checker must require that the thumbprint of `public_key` is the log's `kid`, that the signature verifies, and that `keys`
 cover `from` to `through` in order, without a gap, an overlap or an entry outside. `through` is at most 2^40; a single key
-for all 2^40 entries is R itself, and must then fit `reading_key_sha256`. An owner's tool gives out R only when told to
+for all 2^40 entries is R itself, and must then fit `reading_key_sha256`. Several such lines may stand for one range, when an
+entry between them was erased (section 8.1). An owner's tool gives out R only when told to
 in so many words, and says that it covers every future entry.
 
 If signed keys don't lead to what the witness signed, either the log was changed or the owner signed wrong keys. Both are
@@ -422,8 +427,8 @@ from one to the next visits none twice and at most 100.
 
 ## 8. The proof file
 
-Beside the log `agent.log` its owner keeps `agent.log.witness`, and hands both over together. It is JSON, one object to a line, and only ever
-grows. It holds no secret beyond the salts of the entries that it covers. Its lines:
+Beside the log `agent.log` its owner keeps `agent.log.witness`, and hands both over together. It is JSON, one object to a line, and only
+grows, with one exception: an erasure takes keys out of it (section 8.1). It holds no secret beyond the salts of the entries that it covers. Its lines:
 
 - the header (section 2), first;
 - for each new receipt, in one write: a `witness.reading-key/1` line with the keys for exactly the entries that this receipt adds, then the
@@ -431,7 +436,8 @@ grows. It holds no secret beyond the salts of the entries that it covers. Its li
 - `witness.anchor-proof/1` (section 4), which holds its receipt too;
 - `witness.key-handover/1` (section 6), when one is learned;
 - batch statements (`witness.anchor/1`) that show two histories, both of them;
-- `witness.file/1` (section 9), at each rotation.
+- `witness.file/1` (section 9), at each rotation;
+- `witness.erased/1` (section 8.1), in the place of the key of an entry that was erased.
 
 A reader skips a line of a type that it doesn't know. A last line without a newline may be cut off: the owner's own tool cuts it away before it
 writes the next one, a checker that finds the file beside the log skips it, and a checker that was handed the file by name says that it was cut
@@ -452,9 +458,10 @@ short and stops. Any other line that can't be read, or that names a member twice
    after the last count that fits and up to this one was **changed**, removed, added or moved, or stood in another order. Name that range and the
    time of both receipts. Whoever holds a receipt for one of these entries, with the entry in it, can still show what it said (section 3).
 6. If the first receipt covers n entries, n > 1, say that they were first seen then and that earlier changes wouldn't show.
+7. Name every erased entry, whatever the answer is (section 8.1).
 
-**Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 4, 6, 3, 5, 8, 7
-counts:
+**Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 12, 4, 6, 3,
+9, 5, 8, 7 counts:
 
 | exit | |
 |---|---|
@@ -466,11 +473,80 @@ counts:
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | offline: fine, but the witness wasn't asked |
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
+| 9 | quiet: the newest receipt is older than the caller allows |
 | 10 | changed |
 | 11 | shorter: entries are missing |
+| 12 | erased: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
 Offline, the answer must say that the witness was not asked, and that newer receipts than the last one in the file would not show. A tool must
 not work offline unless told to: when the witness can't be reached, the answer is "not checked".
+
+**Silence.** A tool may be told how old the newest receipt may be, with the log or with the log ID alone. When it is older, the answer is
+"quiet". That shows that no new entry came on record since. It doesn't show why: an idle log and a program that stopped look the same, unless
+something writes an entry now and then. A witness that held a receipt back would be read as silence, which is the safe side.
+
+### 8.1 Erased entries
+
+An owner can take the content of an entry out of the log so that every other entry can still be checked. Three things change.
+
+**The line.** The entry's bytes in the log's file are replaced by one JSON object, exactly its JCS bytes:
+
+```
+{ "type": "witness.erased/1", "log_id": "<log ID>", "entry": "12",
+  "leaf_hash": "sha256:<the leaf that the entry had>",
+  "reason": "request",                       optional: one word, ^[a-z-]{1,32}$
+  "public_key": "<the log's public key, 64 hex>", "signature": "<by that key>" }
+```
+
+An entry whose bytes are exactly such a line, with a signature that verifies, a `public_key` whose thumbprint is the log's `kid`, this log's
+ID and **its own entry number**, has the leaf that the line states. Every other line, one with a changed byte too, is an ordinary entry and has the
+leaf of section 2. This one rule holds wherever a leaf is needed: in a checker, in the owner's tool, and for the first entry of a file (section 9).
+Anybody whose text reaches a log can copy a line of this kind, and then it stands at another number and is text.
+
+**The notice.** An entry added to the log before the content is replaced:
+
+```
+{ "type": "witness.erasure/1", "log_id": "<log ID>",
+  "erased": [ { "entry": "12", "line_sha256": "sha256:<hash of the line's bytes>" } ],
+  "public_key": "<the log's public key>", "signature": "<by that key>" }
+```
+
+It gets a receipt like any entry. So the fact, and between which two receipts it came on record, rest on the witness and not on the owner's word. The
+line holds no date for that reason.
+
+**The keys.** In the proof file, the reading-key line that covers the entry is replaced by the lines for the entries before and after it, and the
+`witness.erased/1` line stands in between. The owner's own R is replaced by the keys beside the entry's path in the salt tree, at most 40, so that
+the log goes on and nothing here gives that salt any more. A plain hash of the entry that the owner kept goes too. The proof file is written
+beside and renamed, so that a reader gets the old one or the new one.
+
+**A checker** must
+
+1. use the stated leaf as said above, and give an entry erased in this way the result "erased", exit 12, never "unchanged" for the whole. An owner could
+   erase what they'd rather not show, so a script must not take it for a pass;
+2. count and name the erased entries, first of all when nothing else is wrong. It has nothing to compare their number with;
+3. look for the notice: an entry with a higher number that holds the line's hash. Name it, the first receipt that covers it and the one before that. When it has
+   no receipt yet, say so. When there is none, though all entries up to the last receipt are there, the result is "changed". When later entries are missing, say
+   that nothing in the files given announces it;
+4. when the proof file says that an entry was erased and the log given has anything else there, and no key for it is at hand, answer "changed": the log is older than
+   the erasure, or a line was put there.
+
+**An owner's tool** must refuse an entry that has no receipt yet, the log's valid closing line, its opening line and a notice. It must not take a line of this kind as a new entry, nor
+as the place of an entry whose content it still has on record, unless its own user asked for that erasure: otherwise a thief of the key could make the owner's tool throw
+away what shows the theft. In a log that has ended, notices may follow the closing line, and that is no going on.
+
+What each of them can still do:
+
+| who | what |
+|---|---|
+| the owner | can erase anything, and it is named, with the receipts it falls between. Can't say that it happened earlier, can't give an entry another leaf or place, and can't erase quietly |
+| a thief of the log's key | can do what the owner can. "Erased by the log's owner" means whoever holds the key. The owner's own tool stops and says that it didn't do this |
+| somebody whose text reaches the log | nothing. A copied or made-up line is text |
+| an auditor with an older copy | has the entry, the older proof file its key: they can still show what it said |
+| whoever has only an older proof file | can test guesses at the entry against its leaf |
+| whoever has a receipt for the entry | has what is in it. It still verifies |
+| whoever has the secret of section 10 | can make R again, and with it test guesses |
+
+An erased closing line can't be told from any other erased entry: a new log that names the old one then reads "not confirmed".
 
 ## 9. Only the newer files of a rotated log
 
@@ -524,15 +600,16 @@ confirmed. The witness knows the same and the address that the requests came fro
 - A second log, or a log started again under a new ID. That is why the ID is handed over on day one.
 - **Who wrote a line.** All programs that write one log share its key. If it matters which of several agents wrote an entry, give each agent a log of
   its own.
-- **Personal data can't be taken out later.** A name in an entry can't be erased without the log reading "changed" for ever. Keep such details elsewhere,
-  and put into the log only a hash of them together with a random value that is kept with them. Once both are erased, the hash says nothing.
+- **What an erased entry said**, and whether it was erased for a good reason. Copies that somebody has already aren't reached (section 8.1). Better is to keep personal
+  details elsewhere, and to put into the log only a hash of them together with a random value that is kept with them. Once both are erased, the hash says nothing, and
+  the log reads as before.
 - Blank lines, line endings, and everything else about the file that isn't an entry.
 - A stolen log key. Whoever holds it can put a false head on record. The witness then refuses the honest log (section 7, `overtaken`). It can't make a
   changed log read as unchanged.
 - By one receipt alone: a witness that signs two versions of a log against its own rule. Two receipts from the two versions show it (section 5), and so
   does the whole log.
 - What another witness signed under the same ID.
-- That a log is still being written: a receipt is no sign of life.
+- That a log is still being written: a receipt is no sign of life. A check can say how old the newest one is (section 8, "Silence").
 - That the witness lists every receipt that it signed, unless a later one names it.
 
 ## 13. Test vectors
@@ -541,7 +618,8 @@ The private keys are Ed25519 seeds of 32 equal bytes: 0x01 for the log, 0x02 for
 0x00 to 0x1f. None of them protects anything.
 
 `id` is a header with the `kid` of RFC 8037, appendix A.3. All the others belong to the log with key 0x01 and three entries, of which the witness signed for
-the first and then for all three. `reading_key` is for entries 2 and 3, `action` is the receipt for entry 2, `closing` would be its entry 4. In `from_secret` the
+the first and then for all three. `reading_key` is for entries 2 and 3, `action` is the receipt for entry 2, `closing` would be its entry 4. `erased` takes entry 2 out, `erasure`
+would announce it as entry 4, and `proof_lines_after` is what `reading_key` becomes. In `from_secret` the
 secret is described, not given.
 
 ```json
@@ -699,6 +777,53 @@ secret is described, not given.
   "first_leaf": "sha256:d3ffdc6078fb362e4d366d499ba3a777f33e487e2bf2d42833ac19ed0ef0aeb0",
   "name": "agent.log"
  },
+ "erased": {
+  "entry": "2",
+  "leaf_hash": "sha256:58285916a1c1ef98cae1f5e80a035d9d8ab541dd846d7aaef11753a3843d80b7",
+  "log_id": "UDDReOZl1ipXAfp9wYsm13sDBMK5og--QWdBjzuf6o4/wl1-GOO1gpJ4t9MNrh7ySsMy-H2ERamxl9byafrcojApRqw",
+  "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "reason": "request",
+  "signature": "27b72e223fb601a92ac880931e943892fa702327ca8c78a7d34f831181409d35248e39f559e438d0e445c7d75baefb3c6ecc6817f598eb119fef2c8f95084f0d",
+  "type": "witness.erased/1"
+ },
+ "erasure": {
+  "erased": [
+   {
+    "entry": "2",
+    "line_sha256": "sha256:549ac11ea5f4205073245fee32e5c779ab3e6b1227b86c506aedf7d0da766f0c"
+   }
+  ],
+  "log_id": "UDDReOZl1ipXAfp9wYsm13sDBMK5og--QWdBjzuf6o4/wl1-GOO1gpJ4t9MNrh7ySsMy-H2ERamxl9byafrcojApRqw",
+  "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "signature": "f2b06aa8bd5687883dcf451e25d414fa6364024799b1e8a614c6f82b5146a41069792e4389ed13127b0d4e4564d7dbb6668b901e92e28da8934e79d90726d004",
+  "type": "witness.erasure/1"
+ },
+ "proof_lines_after": [
+  {
+   "entry": "2",
+   "leaf_hash": "sha256:58285916a1c1ef98cae1f5e80a035d9d8ab541dd846d7aaef11753a3843d80b7",
+   "log_id": "UDDReOZl1ipXAfp9wYsm13sDBMK5og--QWdBjzuf6o4/wl1-GOO1gpJ4t9MNrh7ySsMy-H2ERamxl9byafrcojApRqw",
+   "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "reason": "request",
+   "signature": "27b72e223fb601a92ac880931e943892fa702327ca8c78a7d34f831181409d35248e39f559e438d0e445c7d75baefb3c6ecc6817f598eb119fef2c8f95084f0d",
+   "type": "witness.erased/1"
+  },
+  {
+   "type": "witness.reading-key/1",
+   "log_id": "UDDReOZl1ipXAfp9wYsm13sDBMK5og--QWdBjzuf6o4/wl1-GOO1gpJ4t9MNrh7ySsMy-H2ERamxl9byafrcojApRqw",
+   "from": "3",
+   "through": "3",
+   "keys": [
+    {
+     "from": "3",
+     "entries": "1",
+     "key": "6e34705fb76aed296cd89992be8a47278fab5bbf3cef8533045a0569276f778b"
+    }
+   ],
+   "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "signature": "819f64de0a94045d203a56ad1921ace742c3ee4a04c3f3f07d539bcb81044ae62baebbd23efe37fda3a0100329093bb5c9dd369b33aea6a9f589ddf409039808"
+  }
+ ],
  "closing": {
   "entry": "4",
   "log_id": "UDDReOZl1ipXAfp9wYsm13sDBMK5og--QWdBjzuf6o4/wl1-GOO1gpJ4t9MNrh7ySsMy-H2ERamxl9byafrcojApRqw",
