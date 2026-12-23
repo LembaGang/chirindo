@@ -3,7 +3,7 @@
 // file that nobody signed. Keys are made per run.
 
 import { generateKeyPairSync } from "node:crypto";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import { MemoryWitnessStore, createReferenceWitness, importWitnessKey, signRecei
 import { PRIVATE_KEY_FILE, serveHandler, startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { makeHandover } from "../src/witness-log/handover.js";
-import { LogWriter, openWitnessedLog, receiptFromDisk } from "../src/witness-log/log.js";
+import { LogWriter, explain, openWitnessedLog, receiptFromDisk } from "../src/witness-log/log.js";
 import { proofFileFor, readEvidence } from "../src/witness-log/prooffile.js";
 import { checkReadingKeyLine } from "../src/witness-log/seal.js";
 import { keyHash, keyHex } from "../src/witness-log/signed.js";
@@ -233,4 +233,49 @@ describe("id --reading-key", () => {
       expect(await through()).toBe(3);
     }
   });
+});
+
+describe("a log that gets no more receipts under its ID", () => {
+  const cases: [string, string, () => void][] = [
+    ["CHANGED", "between two runs", () => writeFileSync(log, readFileSync(log, "utf8").replace('"n":3', '"n":9'))],
+    ["SHORTER", "cut at its end", () => writeFileSync(log, lines(3))],
+    ["FORKED", "a copy got ahead", () => {}],
+  ];
+  for (const [first, what, spoil] of cases) {
+    it(`${first} (${what}): the owner is told the way on, and it works as printed`, async () => {
+      const rw = await startReferenceWitness({ name: WIT });
+      closers.push(rw.close);
+      const w = { url: rw.url, key: rw.publicKeyHex, name: WIT };
+      for (const n of [2, 4]) {
+        appendFileSync(log, lines(2, n - 1));
+        expect((await run([log], w)).code).toBe(0);
+      }
+      if (first === "FORKED") {
+        const copy = join(dir, "copy");
+        cpSync(dir, copy, { recursive: true, filter: (s) => !s.startsWith(copy) });
+        appendFileSync(join(copy, "agent.log"), "x\n");
+        expect((await run([join(copy, "agent.log")], w)).code).toBe(0);
+        appendFileSync(log, lines(1, 5));
+      }
+      spoil();
+      const spoilt = readFileSync(log, "utf8");
+      const r = await run([log], w);
+      expect(r.err).toMatch(new RegExp(`^${first}: `));
+      expect(r.err).toMatch(/leave it as it is and go on in a new log .*\. Give the new ID to whoever has this one's\.\n$/);
+      const [, old] = /chirindo witness successor --overtaken (\S+) <new log>/.exec(r.err)!;
+      expect(old).toBe(log);
+      const next = join(dir, "agent-2.log");
+      expect(await run(["successor", old!, next], w, { overtaken: true })).toMatchObject({ code: 0, out: expect.stringContaining("New log ID: ") });
+      expect(readFileSync(log, "utf8")).toBe(spoilt);
+      appendFileSync(next, "goes on\n");
+      expect((await run([next], w)).code).toBe(0);
+    }, 20_000);
+  }
+});
+
+it("never promises when an entry gets its receipt: others can use up the free limit again", () => {
+  for (const r of [{ ok: false, error: "quota_exceeded" }, { ok: false, error: "witness_unavailable", limit: "all_free", waitMs: 18_000_000 }]) {
+    expect(explain(r)).toContain("safe in the log, and the next receipt covers them.");
+    expect(explain(r)).not.toContain("will be");
+  }
 });
