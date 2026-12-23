@@ -68,7 +68,7 @@ describe("a change of key", () => {
   });
 
   it("the thief of the key in use can't name another: the pledge is for a key they don't have", () => {
-    const h = followHandovers(pins(k2, k1), [hand(k1, thief, thief), first]);
+    const h = followHandovers(pins(k2, k1), [hand(k1, thief, k4), first]);
     expect(ids(h)).toEqual([k1.id, k2.id]);
     expect(h.unused).toHaveLength(1);
   });
@@ -85,9 +85,20 @@ describe("a change of key", () => {
 
   it("neither a key nor its ID comes back", () => {
     expect(ids(followHandovers(pins(k2, k1), [hand(k1, k2, k3, { toId: k1.id })]))).toEqual([k1.id]);
-    const back = hand(k2, k1, k3, { previous: hand(k1, k2, k1), effective: at(200), toId: "witness_test_1b" });
-    const h = followHandovers(pins(k2, k1), [hand(k1, k2, k1), back]);
-    expect(ids(h)).toEqual([k1.id, k2.id]);
+    // Not even as a pledge: the key could never be changed again.
+    for (const pledged of [k1, k2]) expect(() => hand(k1, k2, pledged)).toThrow("pledges a key that is or was in use");
+    expect(ids(followHandovers(pins(k2, k1), [first, hand(k2, k3, k1, { previous: first, effective: at(200) })]))).toEqual([k1.id, k2.id]);
+  });
+
+  // The service stores a change by its own code. What it stores the client has to follow.
+  it("the shared cases: the client answers each as the service does", () => {
+    const { vectors, witness, first: hex, pledge: next } = JSON.parse(readFileSync(new URL("./fixtures/witness-handover-vectors.json", import.meta.url), "utf8")) as { vectors: { name: string; accept: boolean; statements: Strings[] }[]; witness: string; first: { id: string; hex: string }; pledge: string };
+    expect(vectors).toHaveLength(62);
+    expect(vectors.filter((v) => v.accept).length).toBeGreaterThan(5);
+    for (const v of vectors) {
+      const h = followHandovers({ name: witness, url: "https://witness.test", keys: [hex], next }, v.statements);
+      expect(h.conflict === undefined && h.applied.length === v.statements.length, v.name).toBe(v.accept);
+    }
   });
 
   it("the next one must go on from the one before: hash, time and batches", () => {
@@ -109,7 +120,7 @@ describe("a newer package", () => {
   const second = hand(k2, k3, k4, { previous: first, effective: at(200) });
 
   it("wins over any handover, and still learns when and why a key ended", () => {
-    const other = hand(k1, thief, thief);
+    const other = hand(k1, thief, k4);
     const h = followHandovers(pins(k3, k1, k2), [other, first]);
     expect(ids(h)).toEqual([k1.id, k2.id]);
     expect(h).toMatchObject({ applied: [first], unused: [{ statement: other }], eras: [{ end: { reason: "key_stolen", at: at(100) } }, { from: at(100) }] });

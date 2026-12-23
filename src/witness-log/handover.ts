@@ -24,9 +24,10 @@ export function handoverFault(v: unknown, witness: string): string | null {
   if (
     !(n >= 1) || !(n === 1 ? v["previous_handover_sha256"] === "" : is("previous_handover_sha256", TAGGED)) ||
     !is("from_key_id", KEY_ID) || !is("to_key_id", KEY_ID) || !is("from_key", HEX32) || !is("to_key", HEX32) || v["algorithm"] !== "ed25519" ||
-    !REASONS.includes(v["reason"] as HandoverReason) || !isTime(v["effective_at"]) ||
+    !REASONS.includes(v["reason"] as HandoverReason) || !isTime(v["effective_at"]) || new Date(v["effective_at"]).toISOString() !== v["effective_at"] ||
     !(batch === 0 ? v["last_batch_sha256"] === "" : batch > 0 && is("last_batch_sha256", TAGGED)) || !is("next_key_sha256", TAGGED)
   ) return "it is malformed";
+  if ([v["from_key"]!, v["to_key"]!].some((k) => keyHash(k) === v["next_key_sha256"])) return "it pledges a key that is or was in use";
   if (v["reason"] === "planned" ? !signatureHolds(v, v["from_key"]!, "from_signature", BOTH) : v["from_signature"] !== "") return "the old key's signature on it doesn't fit its reason";
   if (!signatureHolds(v, v["to_key"]!)) return "the new key's signature on it does not verify";
   return null;
@@ -123,7 +124,7 @@ export function followHandovers(pins: PinnedWitness, statements: readonly unknow
     const fits = [...byHash.values()].filter(
       (s) =>
         Number(s["sequence"]) === h.eras.length && isKey(s, "from", last) && keyHash(s["to_key"]!) === h.next &&
-        !h.eras.some((e) => e.hex === s["to_key"] || e.id === s["to_key_id"]) &&
+        !h.eras.some((e) => e.hex === s["to_key"] || e.id === s["to_key_id"] || keyHash(e.hex) === s["next_key_sha256"]) &&
         (before === undefined || s["previous_handover_sha256"] === objectHash(before)) && !outOfOrder(s, h.eras.at(-2)?.end),
     );
     if (fits.length > 1) return clash(fits);

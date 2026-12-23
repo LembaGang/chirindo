@@ -217,7 +217,7 @@ describe("the witness changes its key", () => {
     await run([log]);
     const old = own();
     await change("planned");
-    const h = makeHandover({ witness: WIT, previous: null, from: { id: "key_2026_v1", hex: keyHex(old) }, toId: "key_2027_v2", reason: "planned", effectiveAt: new Date().toISOString(), lastBatch: null, next: keyHash(keyHex(old)) }, nextKey, old);
+    const h = makeHandover({ witness: WIT, previous: null, from: { id: "key_2026_v1", hex: keyHex(old) }, toId: "key_2027_v2", reason: "planned", effectiveAt: new Date().toISOString(), lastBatch: null, next: keyHash(keyHex(generateKeyPairSync("ed25519").privateKey)) }, nextKey, old);
     appendFileSync(proofFileFor(log), JSON.stringify(h) + "\n");
     expect(await run(["check", log])).toMatchObject({ code: 4, first: expect.stringMatching(/^NOT CHECKED: two conflicting key changes of the witness: update the package/) });
   });
@@ -305,7 +305,10 @@ describe("what `check` says", () => {
     renameSync(log, log + ".1");
     add(2, 4);
     await run([log]);
-    expect(await run(["check", log])).toMatchObject({ code: 5, first: "UNCHANGED: entries 4 to 5. Entries 1 to 3 are not in the files you gave and were not compared." });
+    expect(await run(["check", log])).toMatchObject({
+      code: 11, first: "SHORTER: entries 4 to 5 are unchanged. Entries 1 to 3 are not in the files you gave.",
+      err: expect.stringMatching(/All of it: chirindo witness check .*agent\.log\.1 .*agent\.log /),
+    });
     writeFileSync(log, readFileSync(log, "utf8").replace("5.00", "6.00"));
     expect((await run(["check", log])).code).toBe(10);
   });
