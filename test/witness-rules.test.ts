@@ -115,12 +115,43 @@ describe("nothing handed over makes a verdict better", () => {
       const same = /^SHORTER: (?:entry|entries) (\d+)(?: to (\d+))? /.exec(got.first);
       if (got.code === 11 && (same === null || l.entries.slice(Number(same[1]) - 1, Number(same[2] ?? same[1])).every((e, i) => e.toString() === text[i]))) continue;
       // The one exception: the part of the log from entry k on, which the proof file points to
-      // and the receipts bear out. The first line says what is missing.
+      // and the receipts bear out as far as they go. The first line says what is missing.
       const m = /(?:Entry 1 is|Entries 1 to (\d+) are) not in the files you gave and w/.exec(got.first);
-      if (got.code !== 5 || m === null || !l.entries.slice(Number(m[1] ?? 1)).every((e, i) => i >= text.length || e.toString() === text[i])) throw new Error(`${about}\n${base.out}\n${got.out}\n${jsonl(rows).replace(/(sha256:.{6}|"[0-9a-f]{6})[0-9a-f]+/g, "$1")}\n${given}`);
+      if (got.code !== 5 || m === null || !l.entries.slice(Number(m[1] ?? 1), counts.at(-1)).every((e, i) => i >= text.length || e.toString() === text[i])) throw new Error(`${about}\n${base.out}\n${got.out}\n${jsonl(rows).replace(/(sha256:.{6}|"[0-9a-f]{6})[0-9a-f]+/g, "$1")}\n${given}`);
     }
     expect([...seen.keys()].length).toBeGreaterThan(8);
   }, 120_000);
+
+  it("a hint to a later entry that says the same: the first line says which entries nothing was compared with", async () => {
+    const l = new SealedLog().add("same", "b", "same", "d");
+    const rs = honest(l, [2, 3]);
+    w.rows = rs;
+    const path = put(fresh(), "agent.log", "same\nCHANGED\nsame\nd\n", [...proofRows(l, rs), fileLine(l.tree, 3, "agent.log")]);
+    const r = await check(path, { id: l.id });
+    expect(r.code).toBe(5);
+    expect(r.first).toMatch(/^UNCHANGED through entry 3 of 6, from entry 3 on\. 3 entries NOT COVERED: .* Entries 1 to 2 are not in the files you gave and were not compared\.$/);
+  });
+
+  it("an erasure that nothing announces is a change, also when the last keys were left out", async () => {
+    const l = new SealedLog().add("a", "b", "c", "d");
+    const rs = honest(l, [3, 4]);
+    w.rows = rs;
+    const gone = erasedLine(l.header, 2, l.tree.leaf(1), "request", l.key);
+    const rows = proofRows(l, rs);
+    const less = rows.filter((x) => (x as Strings)["type"] !== "witness.reading-key/1" || (x as Strings)["from"] === "1");
+    const silent = put(fresh(), "agent.log", `a\n${gone.line}\nc\nd\n`, rows);
+    expect((await check(silent, { id: l.id })).code).toBe(10);
+    writeFileSync(`${silent}.witness`, jsonl(less));
+    expect(await check(silent, { id: l.id })).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: entry 2 was taken out after /) });
+    // Announced in an entry that can't be compared: the first line says which one that is.
+    const told = new SealedLog().add("a", "b", "c");
+    const line = erasedLine(told.header, 2, told.tree.leaf(1), "request", told.key);
+    told.entries[1] = Buffer.from(line.line);
+    told.add(noticeLine(told.header, [line], told.key));
+    w.rows = honest(told, [3, 4]);
+    const part = proofRows(told, w.rows as WitnessReceipt[], new Map([[2, line]])).filter((x) => (x as Strings)["type"] !== "witness.reading-key/1" || (x as Strings)["through"] !== "4");
+    expect(await check(put(fresh(), "agent.log", textOf(told), part), { id: told.id })).toMatchObject({ code: 12, first: expect.stringMatching(/^ERASED: .* entry 2 said\. .* Entry 4 NOT COMPARED\.$/) });
+  });
 
   it("the folder beside a log can't name the witness that is asked", async () => {
     const evil = await world();
@@ -444,6 +475,24 @@ describe("small things that a check rests on", () => {
     expect(text).not.toContain(l.readingKey.toString("hex"));
     expect(text).not.toContain(l.readingKey.toString("base64"));
     expect(text).not.toContain(l.salts.salt(2)!.toString("hex"));
+  });
+
+  it("a witness that sends on to another address isn't followed", async () => {
+    const l = new SealedLog().add("a");
+    const rs = honest(l, [1]);
+    const path = put(fresh(), "agent.log", "a\n", proofRows(l, rs));
+    const other = await world();
+    other.rows = rs;
+    w.hook = (at, q) => ({ status: 302, body: {}, headers: { location: `${other.url}${at}?${q}` } });
+    try {
+      expect(await check(path, { id: l.id })).toMatchObject({ code: 3, first: expect.stringMatching(/^NOT CHECKED: the witness could not be asked/) });
+      w.rows = rs;
+      w.hook = (at, q) => (at.endsWith("/keys") ? { status: 302, body: {}, headers: { location: `${other.url}${at}?${q}` } } : undefined);
+      expect((await check(path, { id: l.id })).code).toBe(3);
+      expect(other.asked).toEqual([]);
+    } finally {
+      other.close();
+    }
   });
 
   it("a log ID that begins with one dash or two is taken as it is", () => {

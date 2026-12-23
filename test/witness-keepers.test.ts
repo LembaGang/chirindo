@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
-import { checkKeepers, readTrustNotch, trustNotchFault, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
+import { type KeepersRequest, checkKeepers, readTrustNotch, trustNotchFault, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
 import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
 import { LogTree } from "../src/witness-log/tree.js";
 
@@ -263,5 +263,30 @@ describe("two keepers for one log", () => {
     writeFileSync(log, readFileSync(log, "utf8") + "unfinished");
     writeFileSync(file, "[]");
     expect((await checkKeepers({ paths: [log], witness: opts, proofs: file, keys })).text).toContain("more text after the last entry");
+  });
+
+  it("is a plain yes only when nothing at all is left open", async () => {
+    const got = await record(["a", "b"]);
+    const file = log + ".proofs";
+    const good = got.map((g) => trustNotch(sha(g.line)).proof);
+    const ask = async (proofs: object[], over: Partial<KeepersRequest> = {}) => {
+      writeFileSync(file, JSON.stringify(proofs));
+      return checkKeepers({ paths: [log], witness: opts, proofs: file, keys, ...over });
+    };
+    expect(await ask(good)).toMatchObject({ exit: 0, verdict: "TWO KEEPERS" });
+    // One TrustNotch receipt more that can't be used.
+    const spoilt = trustNotch(sha("x")).proof;
+    spoilt.receipt.signature = "00".repeat(64);
+    const bad = await ask([...good, spoilt]);
+    expect(bad).toMatchObject({ exit: 5, both: [1, 2] });
+    expect(bad.text).toContain("NOT USED");
+    // The witness can't be asked, so its dates aren't known either.
+    const gone = await ask(good, { witness: { ...opts, url: "http://127.0.0.1:1" } });
+    expect(gone).toMatchObject({ exit: 3, verdict: "NOT CHECKED", both: [] });
+    // Text after the last entry.
+    writeFileSync(log, readFileSync(log, "utf8") + "unfinished");
+    const open = await ask(good);
+    expect(open).toMatchObject({ exit: 5, verdict: "TWO KEEPERS FOR SOME" });
+    expect(open.text).toContain("There is more text after the last entry; nobody outside vouches for it.");
   });
 });
