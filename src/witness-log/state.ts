@@ -311,7 +311,8 @@ export function replaceFile(dir: string, name: string, text: string | Buffer, fl
 
 // Puts other content in the place of a file that others read: they get all of the old one
 // or all of the new one. It keeps its owner, its mode and its time, which rotation goes by.
-export function writeOver(path: string, bytes: Buffer): void {
+// `last` runs just before, and stops it by throwing.
+export function writeOver(path: string, bytes: Buffer, last?: () => void): void {
   const real = realpathSync(path);
   const st = statSync(real);
   const mode = st.mode & 0o7777;
@@ -322,6 +323,7 @@ export function writeOver(path: string, bytes: Buffer): void {
     chmodSync(tmp, mode);
     if (st.uid !== process.getuid?.() || st.gid !== process.getgid?.()) chownSync(tmp, st.uid, st.gid);
     utimesSync(tmp, st.atime, st.mtime);
+    last?.();
     renameSync(tmp, real);
   } catch (e) {
     rmSync(tmp, { force: true });
@@ -550,9 +552,17 @@ export function tryLock(dir: string): Lock | null {
   const token = randomUUID();
   const mine = `${process.pid} ${token} ${here()} ${startOf(process.pid)}`;
   for (let i = 0; i < 20; i++) {
+    let made = false;
     try {
-      writeFileSync(path, mine, { flag: "wx", mode: 0o600 });
+      const fd = openSync(path, "wx", 0o600);
+      made = true;
+      try {
+        writeFileSync(fd, mine);
+      } finally {
+        closeSync(fd);
+      }
     } catch (e) {
+      if (made) rmSync(path); // a full disk: an empty lock would pass for another process's
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       let held: string;
       let touchedAt: number;

@@ -186,6 +186,8 @@ still be checked. This lets you remove the content; whether that is enough where
 - **What it can't reach:** backups and copies of the log, of `agent.log.witness` and of the private folder; receipts for that entry that you gave out, which still
   verify and show what it said; and what the disk keeps of deleted files. Whoever has an older `agent.log.witness` can still test guesses at the entry. If you sent
   it to TrustNotch too, its proof holds a plain hash of it.
+- **Stopped halfway, or the log was rotated meanwhile:** run the same command again and it goes on where it stopped. No entry but the ones you named goes,
+  and lines that other programs add at that moment stay.
 - **Two things it refuses:** an entry that has no receipt yet, and the lines that end a log, name the one before it or announce erasures.
 - **With `CHIRINDO_LOG_SECRET`** whoever has the secret can make the erased keys again. Keep the private folder, stop using that secret and destroy it.
 - **Without the log's private folder** nobody can erase an entry so that the rest still checks.

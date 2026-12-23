@@ -132,7 +132,8 @@ export async function nobodyWrites(path: string, why = "or make it write to the 
   if (statSync(path).size !== size) throw new WitnessLogError(EXIT.usage, `NOT DONE: something is writing to ${path} at this moment. Stop it first.`);
 }
 
-function writerOf(path: string): string | null {
+// Which process has this file open for writing, as far as that can be seen.
+export function writerOf(path: string): string | null {
   const st = statSync(path);
   let pids: string[];
   try {

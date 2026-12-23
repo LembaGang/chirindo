@@ -4,17 +4,17 @@
 // folder, a new entry of the log announces it, the log's files get the lines that take the
 // entries' place, and then the keys and hashes with which a guess could be tested go.
 
-import { closeSync, fstatSync, openSync, readFileSync, readSync, appendFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, linkSync, openSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { spans } from "./check.js";
 import { erasedLine, hashOfLine, readNotice, type Erased } from "./erased.js";
-import { Entries, entriesOf, rotatedFiles, withEntries } from "./files.js";
+import { addLate, asideName, fileId, readable, rotatedFiles, withEntries } from "./files.js";
 import { LogWriter, Pump, explain, sentence } from "./log.js";
 import { EXIT, SECRET_ENV, WitnessLogError, hasState, loadIdentity, readErasing, stateDirFor, takeLock, writeErasing, writeOver } from "./state.js";
-import { atOnce } from "./store.js";
-import { nobodyWrites } from "./succeed.js";
+import { nobodyWrites, writerOf } from "./succeed.js";
 import { readPredecessor, readSuccessor } from "./successor.js";
+import { contentHash } from "./tree.js";
 
 export interface Erase {
   path: string;
@@ -30,12 +30,15 @@ export interface Erase {
 
 const COVER_MS = 60_000;
 const LATE_MS = 100;
+const MAX_LATE_WAITS = 50;
 
 interface Target {
   file: string;
   from: number;
   current: boolean;
   entries: number[];
+  // Which file that was when its entries were looked at.
+  id?: string;
 }
 
 const refuse = (why: string): never => {
@@ -47,7 +50,10 @@ export async function erase(o: Erase): Promise<number> {
   const dir = stateDirFor(path);
   if (!hasState(dir)) refuse(`${path} has no private folder here. Only whoever holds the log's key can erase an entry so that the rest still checks.`);
   const { header, logId } = loadIdentity(dir);
-  const lock = await takeLock(dir, 1_000).catch(() => null);
+  const lock = await takeLock(dir, 1_000).catch((e) => {
+    if (e instanceof WitnessLogError) return null;
+    throw e;
+  });
   if (lock === null) return refuse(`another process gets this log's receipts (witness --follow, or a service that uses this package). Stop it, erase, and start it again.`);
 
   // Lines that are in the log's files already: a run that was stopped, or one on another
@@ -72,13 +78,16 @@ export async function erase(o: Erase): Promise<number> {
     const targets = targetsFor(log, all.filter((n) => !erased.has(n)), o);
     const shown: string[] = [];
     for (const t of targets) {
-      const { was } = withEntries(contentOf(t.file), new Map(t.entries.map((n) => [n - t.from - 1, ""])));
-      for (const n of t.entries) {
-        const line = was.get(n - t.from - 1)!;
-        const own = control(line, n);
-        if (own !== null) refuse(`entry ${n} is ${own}. It holds nothing about anybody, and without it the log can't be checked as it should.`);
-        const e = wanted.get(n);
-        shown.push(e?.line === line.toString("utf8") ? `${n} (already gone from ${t.file})` : `${n} in ${t.file}: ${cut(line.toString("utf8"))}`);
+      const fd = openSync(t.file, "r");
+      try {
+        for (const [n, line] of read(t, fd).was) {
+          const own = control(line, n);
+          if (own !== null) refuse(`entry ${n} is ${own}. It holds nothing about anybody, and without it the log can't be checked as it should.`);
+          const e = wanted.get(n);
+          shown.push(e?.line === line.toString("utf8") ? `${n} (already gone from ${t.file})` : `${n} in ${t.file}: ${cut(line.toString("utf8"))}`);
+        }
+      } finally {
+        closeSync(fd);
       }
     }
     if (!o.yes) {
@@ -91,13 +100,20 @@ export async function erase(o: Erase): Promise<number> {
     const links: string[] = [];
     if (gone.length > 0) {
       await Promise.all(targets.map((t) => nobodyWrites(t.file, "erase, and start it again")));
-      by = log.beginErasure(gone, gone.filter((e) => !announced.has(hashOfLine(e))));
       const lines = new Map(gone.map((e) => [e.entry, e.line]));
-      for (const t of targets) {
-        if (statSync(t.file).nlink > 1) links.push(t.file);
-        await putInto(t, lines);
+      try {
+        by = log.beginErasure(gone, gone.filter((e) => !announced.has(hashOfLine(e))));
+        for (const t of targets) {
+          if (statSync(t.file).nlink > 1) links.push(t.file);
+          await putInto(t, lines);
+        }
+        const newest = targets.find((t) => t.current);
+        if (newest !== undefined && idOf(newest.file) !== newest.id) throw moved(newest);
+        log.endErasure(newest !== undefined);
+      } catch (e) {
+        const { exit = EXIT.unreadable, message } = e as Partial<WitnessLogError> & Error;
+        throw new WitnessLogError(exit, `BEGUN, NOT FINISHED: ${message.replace(/\.$/, "")}. When that is put right, run the same again: it goes on where it stopped.`);
       }
-      log.endErasure(targets.some((t) => t.current));
     } else writeErasing(dir, []);
 
     const pump = new Pump(log);
@@ -118,6 +134,71 @@ export async function erase(o: Erase): Promise<number> {
     log.close();
   }
 
+  // A file as it would be with these lines in it, and what stands in their place now. Only
+  // while it is the file it was: names go to other files when a log is rotated.
+  function read(t: Target, fd: number, lines?: ReadonlyMap<number, string>): { was: Map<number, Buffer>; bytes: Buffer; size: number } {
+    const id = fileId(fstatSync(fd, { bigint: true }));
+    const raw = readFileSync(fd);
+    const { was, bytes } = withEntries(t.file.endsWith(".gz") ? gunzipSync(raw) : raw, new Map(t.entries.map((n) => [n - t.from - 1, lines?.get(n) ?? ""])));
+    const now = new Map([...was].map(([i, line]) => [t.from + 1 + i, line]));
+    const stands = (n: number): boolean => {
+      const line = now.get(n);
+      return line !== undefined && (contentHash(line).equals(log.tree.contents(n - 1, n).at(0)) || wanted.get(n)?.line === line.toString("utf8"));
+    };
+    if ((t.id ??= id) !== id || !t.entries.every(stands)) throw moved(t);
+    return { was: now, bytes, size: raw.length };
+  }
+
+  // Puts the lines into one file. What another program adds to the current one meanwhile, by
+  // opening it for one line at a time, is taken over, by the next run if this one is stopped.
+  async function putInto(t: Target, lines: ReadonlyMap<number, string>): Promise<void> {
+    const file = realpathSync(t.file);
+    const fd = openSync(file, "r");
+    const held: number[] = []; // the log's files, open
+    let aside: string | null = null;
+    let named: number[] = [];
+    let names = 0;
+    const rotated = (): Error => {
+      if (aside !== null) rmSync(aside);
+      return moved(t);
+    };
+    try {
+      for (const f of [path, ...rotatedFiles(path).map((r) => r.path)]) held.push(openSync(f, "r"));
+      const { bytes, size } = read(t, fd, lines);
+      writeOver(file, file.endsWith(".gz") ? gzipSync(bytes) : bytes, () => {
+        named = held.filter((h) => fstatSync(h).nlink > 0);
+        if (t.current) {
+          try {
+            linkSync(file, asideName(file, size, bytes.length));
+            aside = asideName(file, size, bytes.length);
+          } catch {
+            /* a disk without second names */
+          }
+        }
+        names = fstatSync(fd).nlink;
+        if (idOf(file) !== t.id) throw rotated();
+      });
+      // Both, since not every disk counts names.
+      if (fstatSync(fd).nlink === names && [path, ...rotatedFiles(path).map((r) => r.path)].some((f) => idOf(f) === t.id)) {
+        // It was rotated just before it was replaced, and is whole under its new name. The
+        // log's file that had come to this place comes back; if none had, the place is empty.
+        const other = named.find((h) => fstatSync(h).nlink === 0);
+        if (other !== undefined) writeOver(file, readFileSync(other));
+        else if (!t.current) rmSync(file);
+        throw rotated();
+      }
+      if (!t.current) return;
+      t.id = idOf(file);
+      let waits = 0;
+      do await new Promise((r) => setTimeout(r, LATE_MS));
+      while (aside !== null && writerOf(aside) !== null && ++waits < MAX_LATE_WAITS);
+      addLate(file, readFileSync(fd), bytes.length); // from where it was read to
+      if (aside !== null) rmSync(aside);
+    } finally {
+      [fd, ...held].forEach((f) => closeSync(f));
+    }
+  }
+
   // The package's own lines that a check needs.
   function control(line: Buffer, n: number): string | null {
     if (readSuccessor(line, n, header) !== null) return "the line that ends this log";
@@ -126,17 +207,9 @@ export async function erase(o: Erase): Promise<number> {
   }
 }
 
+const moved = (t: Target): Error => new WitnessLogError(EXIT.unreadable, `${t.file} isn't the file any more that it was a moment ago: the log is being rotated.`);
+const idOf = (file: string): string => fileId(statSync(file, { bigint: true }));
 const cut = (t: string): string => (t.length > 200 ? `${t.slice(0, 200)}...` : t);
-
-function readable(file: string): Entries {
-  try {
-    return atOnce(entriesOf(file, true)).hashes;
-  } catch {
-    return new Entries(); // said where it matters
-  }
-}
-
-const contentOf = (file: string): Buffer => (file.endsWith(".gz") ? gunzipSync(readFileSync(file)) : readFileSync(file));
 
 // The files that hold these entries, each one's copies too: whatever stands beside the log
 // and has the same entries.
@@ -149,27 +222,10 @@ function targetsFor(log: LogWriter, entries: readonly number[], o: Erase): Targe
     if (at === null) return refuse(`it isn't known any more which file held entry ${n}: the log was rotated more than 50 times since.`);
     const mine = entries.filter((x) => x > at.from && x <= at.to);
     if (at.current) out.push({ file: log.path, from: at.from, current: true, entries: mine });
-    const files = [...new Set(beside)].filter((f) => log.isPart(f, at));
+    // Each file once, whatever it is called.
+    const files = [...new Map(beside.filter((f) => log.isPart(f, at)).map((f) => [realpathSync(f), f])).values()];
     if (!at.current && files.length === 0) return refuse(`the file with entry ${n} (entries ${at.from + 1} to ${at.to}) isn't beside the log. Name it: --rotated <file>. A compressed one has to end in .gz.`);
     for (const file of files) out.push({ file, from: at.from, current: false, entries: mine });
   }
   return out;
-}
-
-// Puts the lines into one file. What another program adds to the current one meanwhile, by
-// opening it for one line at a time, is taken over.
-async function putInto(t: Target, lines: ReadonlyMap<number, string>): Promise<void> {
-  const file = realpathSync(t.file);
-  const fd = openSync(file, "r");
-  try {
-    const all = contentOf(file);
-    const { bytes } = withEntries(all, new Map(t.entries.map((n) => [n - t.from - 1, lines.get(n)!])));
-    writeOver(file, file.endsWith(".gz") ? gzipSync(bytes) : bytes);
-    if (!t.current) return;
-    await new Promise((r) => setTimeout(r, LATE_MS));
-    const late = Buffer.alloc(fstatSync(fd).size - all.length);
-    if (late.length > 0) appendFileSync(file, late.subarray(0, readSync(fd, late, 0, late.length, all.length)));
-  } finally {
-    closeSync(fd);
-  }
 }

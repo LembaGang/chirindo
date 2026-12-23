@@ -3,13 +3,13 @@
 // a date behind it or before its ending, compressed or not. So may another log's name
 // look: a name alone never makes a file part of a log.
 
-import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync, type BigIntStats } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, type BigIntStats } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, gunzipSync } from "node:zlib";
 import { fromLaterVersion, readErased, readNotice, type Announced, type Erased } from "./erased.js";
 import { NONE } from "./seal.js";
 import { EXIT, WitnessLogError } from "./state.js";
-import type { Work } from "./store.js";
+import { atOnce, type Work } from "./store.js";
 import { SUCCESSOR_TYPE } from "./successor.js";
 import { HASH, HashList, contentHash } from "./tree.js";
 
@@ -172,6 +172,15 @@ export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
   return { hashes, unfinished: s.unfinished, first, closing };
 }
 
+// The entries of a file, or none when it can't be read: that is said where it matters.
+export function readable(path: string): Entries {
+  try {
+    return atOnce(entriesOf(path, true)).hashes;
+  } catch {
+    return new Entries();
+  }
+}
+
 // The bytes of the first entry with this hash in these files, or null.
 export function findEntry(paths: readonly string[], hash: Buffer): Buffer | null {
   const is = (e: Buffer): boolean => contentHash(e).equals(hash);
@@ -221,6 +230,38 @@ export function withEntries(all: Buffer, put: ReadonlyMap<number, string>): { by
     at = nl < 0 ? all.length : nl + 1;
   }
   return { bytes: Buffer.concat([...parts, all.subarray(done)]), was };
+}
+
+// While an erasure puts another file in the place of a log's current one, a second name
+// keeps the old one: `.agent.log.<bytes read>-<bytes written>.erasing-from`.
+export const asideName = (file: string, read: number, written: number): string => join(dirname(file), `.${basename(file)}.${read}-${written}.erasing-from`);
+const ASIDE = /^\.(.+)\.(\d+)-(\d+)\.erasing-from$/;
+
+// Lines that another program added to the old file go on in the new one, unless they are
+// there already, after what the erasure itself wrote. A full disk can have cut them short.
+export function addLate(file: string, late: Buffer, written: number): void {
+  if (late.length === 0) return;
+  const since = readFileSync(file).subarray(written);
+  if (since.includes(late)) return;
+  let had = Math.min(late.length, since.length);
+  while (!since.subarray(since.length - had).equals(late.subarray(0, had))) had--;
+  appendFileSync(file, late.subarray(had), { flush: true });
+}
+
+// The same after an erasure that was stopped in between.
+export function takeLate(log: string): void {
+  if (!existsSync(log)) return;
+  const file = realpathSync(log);
+  for (const name of readdirSync(dirname(file))) {
+    const [, of, read, written] = ASIDE.exec(name) ?? [];
+    if (of !== basename(file)) continue;
+    const aside = join(dirname(file), name);
+    const { ino } = statSync(aside, { bigint: true });
+    // Under another name it was not replaced, and nothing can be missing.
+    const stands = statSync(file, { bigint: true }).ino === ino || rotatedFiles(log).some((f) => f.ino === ino);
+    if (!stands) addLate(file, readFileSync(aside).subarray(Number(read)), Number(written));
+    rmSync(aside);
+  }
 }
 
 // The entries of a file that begins with exactly these, kept as they are for the log's

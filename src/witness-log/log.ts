@@ -16,7 +16,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { buildCheckpointFromHead } from "../checkpoint.js";
 import { publicKeyFromPrivate } from "../vendor/recorder/index.js";
 import { NoList, WITNESS_POST_TIMEOUT_MS, fetchWitnessQuota, isWitnessAccountKey, receiptPages, witnessCheckpoint, type WitnessReceipt } from "../witness.js";
-import { Entries, EntrySplitter, chunksOf, findEntry, entriesOf, fateOf, fileId, later, rotatedFiles, startsWith, surelyOurs, type Rotated } from "./files.js";
+import { Entries, EntrySplitter, chunksOf, findEntry, entriesOf, fateOf, fileId, later, rotatedFiles, startsWith, readable, surelyOurs, takeLate, type Rotated } from "./files.js";
 import { noticeLine, type Erased } from "./erased.js";
 import { extendsIn, oneHistory } from "./history.js";
 import { KnownWitness, noKey } from "./known.js";
@@ -328,6 +328,7 @@ export class LogWriter {
       yield;
     }
     if (this.kept.verified < this.receipts.length) this.oneHistory();
+    if (this.erasing.length > 0) takeLate(this.path);
     this.openFile(make);
     if (sealed === undefined) this.tree.resume(0, "");
     yield* this.tree.remake();
@@ -354,7 +355,10 @@ export class LogWriter {
         this.place.start = this.tree.size;
       }
       yield* this.goOnIn(now);
-    } else yield* this.afterGap(now, older);
+    } else {
+      if (this.erasing.length > 0) this.forgetRotated();
+      yield* this.afterGap(now, older);
+    }
     if (this.erasing.length > 0) this.onNotice(`An erasure of ${this.erasing.length === 1 ? `entry ${this.erasing[0]!.entry}` : `${this.erasing.length} entries`} was begun and isn't finished. Finish it with: chirindo witness erase ${this.path} ${this.erasing.map((e) => e.entry).join(" ")} --yes`);
     this.place.file = this.id;
     this.place.next = [];
@@ -711,6 +715,14 @@ export class LogWriter {
     dropSalts(this.dir, this.identity, gone);
     this.tree.blank();
     this.kept.dropErased();
+  }
+
+  // An erasure was stopped after it had changed the current file, and that was rotated since:
+  // it is known by its entries only once the hashes here go by its new lines.
+  private forgetRotated(): void {
+    const isOurs = (e: Erased): boolean => e.entry > this.place.start && !this.identity.erased.has(e.entry) && this.erasing.some((x) => x.line === e.line);
+    const gone = rotatedFiles(this.path).flatMap((f) => readable(f.path).erasedLines(this.logId)).filter(isOurs);
+    if (gone.length > 0) this.forget(gone);
   }
 
   // Gets ready to go on without what those entries said, and announces in the log those that
