@@ -1,5 +1,5 @@
 // The test vectors printed in docs/spec/witness-log-1.md are what the code makes, and a
-// verifier written from that text alone, in Python, agrees with it on receipts made here.
+// verifier in Python that shares no code with it agrees on receipts made here.
 
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -74,7 +74,7 @@ describe("the vectors in the spec", () => {
 
 const python = ["python3", "python"].find((p) => /^Python 3\./.test(spawnSync(p, ["--version"], { encoding: "utf8" }).stdout ?? ""));
 
-describe.skipIf(python === undefined)("the verifier in Python, written from the spec", () => {
+describe.skipIf(python === undefined)("the verifier in Python", () => {
   const dir = mkdtempSync(join(tmpdir(), "wpy-"));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const signer: Signer = { id: "witness_test_1", key: newKey() };

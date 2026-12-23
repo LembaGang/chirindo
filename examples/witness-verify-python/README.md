@@ -1,7 +1,7 @@
 # Check one Witness receipt in Python
 
-`verify_receipt.py` checks a `witness.action/1` receipt with nothing from this package. It was written from
-[the specification](../../docs/spec/witness-log-1.md) alone, to show that the specification is enough.
+`verify_receipt.py` checks a `witness.action/1` receipt with nothing from this package. It follows
+[the specification](../../docs/spec/witness-log-1.md), sections 2.1 and 3, and shares no code with the package.
 
 ```
 pip install cryptography
