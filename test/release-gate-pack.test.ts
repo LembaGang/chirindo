@@ -17,6 +17,7 @@ import {
   forbiddenPaths,
   packedFiles,
   probeExports,
+  sourceFindings,
   // @ts-expect-error -- plain .mjs without declarations
 } from "../scripts/release-gate-checks.mjs";
 
@@ -150,5 +151,17 @@ describe("release gate pack mode: CR", () => {
     const f = fake();
     rmSync(join(f.pkg, "NOTICE"));
     expect(crFindings(f.pkg)).toEqual(["NOTICE (missing)"]);
+  });
+});
+
+describe("release gate tarball mode: SOURCE", () => {
+  it("red: a packed file that was changed, added or left out against the tree", () => {
+    const f = fake();
+    const repo = fake().pkg;
+    expect(sourceFindings(f.pkg, repo)).toEqual([]);
+    f.put("dist/cli.js", "#!/usr/bin/env node\nprocess.exitCode = 0;\n");
+    f.put("dist/more.js", "");
+    rmSync(join(f.pkg, "dist/payment.js"));
+    expect(sourceFindings(f.pkg, repo)).toEqual(["dist/cli.js (differs)", "dist/more.js (not in the source tree)", "dist/payment.js (not in the package)"]);
   });
 });

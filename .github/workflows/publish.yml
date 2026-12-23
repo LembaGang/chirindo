@@ -18,10 +18,17 @@ name: publish (staged, on demand)
 # the owner's approval on npmjs.com, and the environment "npm" in this
 # repository's settings once it allows only main and asks for a reviewer.
 #
-# Two jobs on purpose. The first installs dependencies, builds and tests, and
-# has no identity to publish with. The second has that identity and runs none of
-# the repository's code: it takes the package that the first one packed, checks
-# its SHA-256, name and version and hands it to npm from an empty folder, unopened.
+# Three jobs on purpose, each on a machine of its own.
+#   pack   builds and packs, and takes the package's SHA-256, before any test tool has
+#          run anywhere. Of what it installs it runs only the TypeScript compiler.
+#   test   gets that package, checks it file by file against a build of the same commit,
+#          installs it as a user would, and runs the test suite. A test tool that
+#          changed the package here would change a copy: the SHA-256 is the first job's.
+#   stage  has the identity to publish and runs none of the repository's code: it takes
+#          the first job's package, checks its SHA-256, name and version and hands it
+#          to npm from an empty folder, unopened.
+# Tools are named by commit or exact version, packages by package-lock.json's hashes,
+# and no package's install script runs.
 #
 # To stage again, start a new run: "Re-run" uses the old commit.
 
@@ -46,9 +53,9 @@ concurrency:
 
 jobs:
   pack:
-    name: Gate and pack
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: Build and pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       file: ${{ steps.pack.outputs.file }}
       sha256: ${{ steps.pack.outputs.sha256 }}
@@ -63,13 +70,13 @@ jobs:
           [ "$REF" = "refs/heads/main" ] || { echo "::error::Nothing staged: run this from main, not $REF."; exit 1; }
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Nothing staged: the version must look like 0.8.0."; exit 1; }
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "20.20.2"
 
       - name: Refuse unless the version is package.json's and is new on npm
         env:
@@ -82,43 +89,72 @@ jobs:
             echo "::error::Nothing staged: $VERSION is already on npm."; exit 1
           fi
 
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build
-      - run: npm test
-      - name: Release gate (installs the packed package as a user would)
-        run: node scripts/release-gate.mjs
 
       - name: Pack
         id: pack
         run: |
           mkdir out
-          file=$(npm pack --silent --pack-destination out)
+          file=$(npm pack --silent --ignore-scripts --pack-destination out)
           sum=$(sha256sum "out/$file" | cut -d' ' -f1)
           echo "file=$file" >> "$GITHUB_OUTPUT"
           echo "sha256=$sum" >> "$GITHUB_OUTPUT"
           echo "$file  sha256 $sum  from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package
           path: out/
           if-no-files-found: error
 
+  test:
+    name: Test that package
+    needs: pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20.20.2"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+          path: in
+
+      - run: npm ci --ignore-scripts
+
+      - name: Release gate (this very package, against this commit and as a user would install it)
+        env:
+          VERSION: ${{ inputs.version }}
+          FILE: ${{ needs.pack.outputs.file }}
+          SHA256: ${{ needs.pack.outputs.sha256 }}
+        run: |
+          echo "$SHA256  in/$FILE" | sha256sum --check
+          node scripts/release-gate.mjs --from-tarball "in/$FILE" --expect-version "$VERSION"
+
+      - run: npm test
+
   stage:
     name: Stage on npm
-    needs: pack
-    runs-on: ubuntu-latest
+    needs: [pack, test]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: npm
     permissions:
       id-token: write # npm's trusted publishing; no other permission
     steps:
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "24"
+          node-version: "24.24.0"
           registry-url: "https://registry.npmjs.org"
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package
           path: in

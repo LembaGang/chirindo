@@ -72,6 +72,19 @@ export function forbiddenPaths(root) {
   return bad;
 }
 
+// RED WHEN: a packed file isn't byte for byte the one at the same path in the source
+// tree, freshly built. It ties a package that was packed elsewhere to the tree whose
+// tests ran. Returns one line per finding.
+export function sourceFindings(root, repo) {
+  const bad = [];
+  for (const p of packedFiles(root)) {
+    if (!existsSync(join(repo, p))) bad.push(`${p} (not in the source tree)`);
+    else if (!readFileSync(join(root, p)).equals(readFileSync(join(repo, p)))) bad.push(`${p} (differs)`);
+  }
+  for (const p of packedFiles(join(repo, "dist"))) if (!existsSync(join(root, "dist", p))) bad.push(`dist/${p} (not in the package)`);
+  return bad;
+}
+
 // RED WHEN: one of CR_FILES holds a carriage return, or is missing (fail
 // closed: an absent file cannot be shown to be free of them).
 export function crFindings(root) {

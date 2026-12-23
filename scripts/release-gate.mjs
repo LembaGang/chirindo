@@ -12,6 +12,7 @@
 // --omit=dev, no repo on disk — and runs the CURRENT corpus against it.
 //
 //   node scripts/release-gate.mjs                      # pre-publish: gate the pack candidate
+//   node scripts/release-gate.mjs --from-tarball <file.tgz>   # exactly this package, against this tree
 //   node scripts/release-gate.mjs --from-registry latest   # drift: what consumers actually get
 //   node scripts/release-gate.mjs --from-registry 0.3.0 --json
 //   node scripts/release-gate.mjs --require-ci <sha>   # pre-publish: CI on the tagged commit
@@ -49,7 +50,7 @@ import { createHash, createPublicKey } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CR_FILES, REQUIRED_EXPORTS, crFindings, exportFindings, forbiddenPaths, packedFiles, probeExports } from "./release-gate-checks.mjs";
+import { CR_FILES, REQUIRED_EXPORTS, crFindings, exportFindings, forbiddenPaths, packedFiles, probeExports, sourceFindings } from "./release-gate-checks.mjs";
 
 // Derived from the script's own location once this lands in scripts/.
 // CHIRINDO_REPO overrides it so the gate can be run out-of-tree (review, CI).
@@ -99,6 +100,7 @@ for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === "--from-pack") source = { mode: "pack" };
   else if (a === "--from-registry") source = { mode: "registry", spec: argv[++i] };
+  else if (a === "--from-tarball") source = { mode: "tarball", spec: argv[++i] };
   else if (a === "--expect-version") expectVersion = argv[++i];
   else if (a === "--json") asJson = true;
   else if (a === "--keep") keep = true;
@@ -111,6 +113,7 @@ for (let i = 0; i < argv.length; i++) {
   else die(2, `unknown flag: ${a}`);
 }
 if (source.mode === "registry" && !source.spec) die(2, "--from-registry needs a spec");
+if (source.mode === "tarball" && !existsSync(source.spec ?? "")) die(2, "--from-tarball needs a file");
 if (requireCi !== null && !/^[0-9a-f]{40}$/.test(requireCi)) {
   die(2, "--require-ci needs the full 40-character lowercase commit sha");
 }
@@ -196,6 +199,11 @@ async function runPackGate() {
       sh("npm", ["run", "build"], REPO);
       const out = JSON.parse(sh("npm", ["pack", "--json", "--pack-destination", work], REPO));
       spec = join(work, out[0].filename);
+    } else if (source.mode === "tarball") {
+      sh("npm", ["run", "build"], REPO); // to compare with; the package itself is not touched
+      spec = resolve(source.spec);
+      const sum = createHash("sha256").update(readFileSync(spec)).digest("hex");
+      if (!asJson) process.stdout.write(`${spec}  sha256 ${sum}\n`);
     } else {
       spec = `${PKG_NAME}@${source.spec}`;
     }
@@ -212,6 +220,14 @@ async function runPackGate() {
     const meta = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
     record("VERSION", meta.version === targetVersion,
       `artifact=${meta.version} source_tree=${declared}`);
+
+    // --- SOURCE --------------------------------------------------------------
+    // RED WHEN: the package given is not what this tree builds.
+    if (source.mode === "tarball") {
+      const off = sourceFindings(installed, REPO);
+      record("SOURCE", off.length === 0,
+        off.length ? off.slice(0, 5).join("; ") : `${packedFiles(installed).length} files, each the source tree's, byte for byte`);
+    }
 
     // --- PROD-GRAPH ----------------------------------------------------------
     // RED WHEN: a dev-only package rides into the production dependency graph.
@@ -370,7 +386,7 @@ async function runPackGate() {
     process.stdout.write(JSON.stringify({
       ok: failed.length === 0,
       package: PKG_NAME,
-      source: source.mode === "pack" ? "pack-candidate" : `registry:${source.spec}`,
+      source: source.mode === "pack" ? "pack-candidate" : `${source.mode}:${source.spec}`,
       source_tree_version: declared,
       failed: failed.map((r) => r.id),
       results,
