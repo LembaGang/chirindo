@@ -85,18 +85,29 @@ export interface PartResult {
 }
 
 // Compares entries that start somewhere inside a log, given as their SHA-256, with the
-// log's verified receipts. Null when no hint leads to a receipt that fits: then nothing
-// is known about where they belong, and the answer of a check from entry 1 stands.
+// log's verified receipts. Entry 1 is always tried too. Files often begin with the same
+// line, so more than one start can fit a receipt. The answer is the first that fits
+// all of them, else the one under which most of the entries are unchanged. Null when none
+// fits any: then nothing shows where the entries belong.
 export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints: readonly FileStart[], receipts: readonly WitnessReceipt[]): PartResult | null {
-  if (hashes.length === 0) return null;
+  const salted = (at: number): Buffer | null => {
+    const salt = salts.salt(at);
+    return salt === null ? null : sealedLeaf(salt, hashes[0]!);
+  };
+  if (hashes.length === 0 || receipts.length === 0) return null;
   const sorted = [...receipts].sort((a, b) => Number(a["count"]) - Number(b["count"]));
-  for (const hint of hints) {
-    const salt = salts.salt(hint.first);
-    if (salt === null || !sealedLeaf(salt, hashes[0]!).equals(hint.firstLeaf)) continue;
-    const r = compareFrom(hashes, salts, hint, sorted);
-    if (r !== null) return r;
+  const top = Number(sorted.at(-1)!["count"]);
+  const one = salted(1);
+  const starts = [...(one === null ? [] : [{ first: 1, before: [], firstLeaf: one }]), ...hints].sort((a, b) => a.first - b.first);
+  const unchanged = (r: PartResult): number => r.through - r.first + 1;
+  let best: PartResult | null = null;
+  for (const start of starts) {
+    if (salted(start.first)?.equals(start.firstLeaf) !== true) continue;
+    const r = compareFrom(hashes, salts, start, sorted);
+    if (r?.through === top) return r;
+    if (r !== null && (best === null || unchanged(r) > unchanged(best))) best = r;
   }
-  return null;
+  return best;
 }
 
 function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, before }: FileStart, sorted: readonly WitnessReceipt[]): PartResult | null {
