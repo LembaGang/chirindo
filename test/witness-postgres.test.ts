@@ -64,6 +64,7 @@ describe.skipIf(bin === undefined)("examples/witness-postgres", () => {
     }
     sql("delete from payouts where id = 2", SESSIONS[1]);
     for (const s of SESSIONS) expect(sql("select id, in_log, in_table from agent_log_differs", s), JSON.stringify(s)).toBe("");
+    expect(sql("select * from public.agent_log_differs", { search_path: "pg_catalog" })).toBe("");
     expect(sql("select count(distinct (action->'row') - 'id'::text) from agent_log where action->>'op' = 'insert'")).toBe("1");
 
     sql("alter table payouts disable trigger agent_log_row; update payouts set rate = rate + 1e-16 where id = 7; update payouts set rate = 0.31 where id = 3; delete from payouts where id = 4; alter table payouts enable trigger agent_log_row");

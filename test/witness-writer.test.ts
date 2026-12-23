@@ -227,8 +227,11 @@ describe("id --reading-key", () => {
       return last.from + last.entries - 1;
     };
     expect(await through()).toBe(3);
+    appendFileSync(log, lines(2, 4));
+    const l = await LogWriter.open({ path: log, witness: w }); // they are on record, and have no receipt yet
+    l.close();
     // Anybody who can write to the proof file, which is meant to go around.
-    for (const o of [{ type: "witness.checkpoint/1", count: "1000000", signature: "x" }, { ...signed, count: "1000000" }]) {
+    for (const o of [{ type: "witness.checkpoint/1", count: "5", signature: "x" }, { ...signed, count: "5" }, { ...signed, count: "1000000" }]) {
       appendFileSync(proofFileFor(log), JSON.stringify(o) + "\n");
       expect(await through()).toBe(3);
     }

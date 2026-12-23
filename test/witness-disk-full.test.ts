@@ -132,7 +132,7 @@ it("only the note of how far all was compared: the receipt counts at once", asyn
   disk.full = (what, [to]) => what === "writeFileSync" && String(to).includes("state.json");
   const from = Date.now();
   expect((await l.record(1)).receipt).not.toBeNull();
-  expect(Date.now() - from).toBeLessThan(2_000);
+  expect(Date.now() - from).toBeLessThan(900); // the first retry comes after 1,000
   disk.full = null;
   await l.close();
   expect((await run([log])).code).toBe(0);
