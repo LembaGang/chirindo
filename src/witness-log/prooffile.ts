@@ -106,11 +106,12 @@ export function proofFileLimit(path: string): TooMuch | null {
 export function readEvidence(path: string, given: boolean, limits = true, bad: OnFault = stop): Evidence {
   const out: Evidence = { receipts: [], proofs: [], handovers: [], statements: [], files: [], keys: [], erased: new Map(), keysThrough: 0 };
   const name = quoted(path);
-  const have = new Set<unknown>();
-  const take = (r: unknown): void => {
-    const sig = (r as WitnessReceipt)["signature"];
-    if (sig !== undefined && have.has(sig)) return;
-    have.add(sig);
+  // Each once, though its proof holds it too. By all that it says: anybody can copy a signature.
+  const have = new Set<string>();
+  const take = (r: object): void => {
+    const all = JSON.stringify(Object.entries(r).sort(([a], [b]) => (a < b ? -1 : 1)));
+    if (have.has(all)) return;
+    have.add(all);
     out.receipts.push(r as WitnessReceipt);
   };
   const read = (text: string, line: number, ended: boolean): void => {

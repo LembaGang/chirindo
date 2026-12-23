@@ -1,0 +1,486 @@
+// Random logs whose truth is known, handed over with random hostile things beside them, some
+// signed with the log's own key. Whatever is handed over: entries that contradict a receipt
+// that the witness lists read CHANGED or SHORTER, in the first line and in the exit code; an
+// erasure passes for one only when it is announced, and is dated by a receipt that covers the
+// announcement and that the entries fit; and an honest log is never accused.
+//
+// What is right is worked out here from the entries, the true salts and the receipts alone.
+// SEEDS=<n> and FROM=<seed> for more than the few that run every time; SEEDS=1 shows a whole answer.
+
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { jcs } from "../src/vendor/recorder/index.js";
+import { erasedLine, noticeLine, type Erased } from "../src/witness-log/erased.js";
+import { fileLine } from "../src/witness-log/partial.js";
+import { readingKeyLine, sealedLeaf } from "../src/witness-log/seal.js";
+import { keyHex, sha256, signatureOver } from "../src/witness-log/signed.js";
+import { predecessorLine, successorLine } from "../src/witness-log/successor.js";
+import { LogTree, tagged } from "../src/witness-log/tree.js";
+import type { WitnessReceipt } from "../src/witness.js";
+import { SealedLog, at, newKey, receipt, type Signer } from "./witness-sealed-helpers.js";
+import { cli, jsonl, proofRows, put, world, type Ran, type World } from "./witness-world.js";
+
+const SEEDS = Number(process.env["SEEDS"] ?? 60);
+const FROM = Number(process.env["FROM"] ?? 1);
+const signer: Signer = { id: "w1", key: newKey() };
+let root = "";
+let w: World;
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "wt-"));
+  w = await world();
+});
+afterAll(() => {
+  w.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+// The same choices for the same seed.
+class Dice {
+  constructor(private a: number) {}
+  next(): number {
+    this.a = (this.a + 0x6d2b79f5) | 0;
+    let t = Math.imul(this.a ^ (this.a >>> 15), 1 | this.a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  below = (n: number): number => Math.floor(this.next() * n);
+  often = (p: number): boolean => this.next() < p;
+  of = <T>(all: readonly T[]): T => all[this.below(all.length)]!;
+}
+
+const signed = (l: SealedLog, o: object): string => {
+  const x = { ...o, log_id: l.id, public_key: keyHex(l.key) };
+  return jcs({ ...x, signature: signatureOver(x, l.key) });
+};
+const unknown = (l: SealedLog, entry: number): string => signed(l, { type: "witness.other/1", entry: String(entry) });
+
+// What was made here with the log's key: what a line means, by its bytes.
+interface Made {
+  erased: Map<string, { entry: number; leaf: Buffer }>;
+  notices: Map<string, { entry: number; line: string }[]>;
+  unknown: Map<string, number>;
+}
+
+interface Judged {
+  contradicts: boolean;
+  // Erased entries that nothing here announces, and announcements of what still stands here.
+  silent: number[];
+  empty: number[];
+  erased: number[];
+  covered: number;
+  // The first line of a kind that nobody here knows.
+  later: number;
+  fits: (r: WitnessReceipt) => boolean;
+}
+
+interface Truth {
+  l: SealedLog;
+  rs: WitnessReceipt[];
+  made: Made;
+  // The entries as they stand now, with those that were erased and announced.
+  lines: string[];
+  erased: Map<number, Erased>;
+  // How many entries each older file holds.
+  files: number[];
+  closed: number | undefined;
+}
+
+function erase(t: Pick<Truth, "l" | "made">, n: number, leaf = t.l.tree.leaf(n - 1), reason?: string): Erased {
+  const e = erasedLine(t.l.header, n, leaf, reason, t.l.key);
+  t.made.erased.set(e.line, { entry: n, leaf });
+  return e;
+}
+function announce(t: Pick<Truth, "l" | "made">, es: readonly Erased[]): string {
+  const line = noticeLine(t.l.header, es, t.l.key);
+  t.made.notices.set(line, es.map((e) => ({ entry: e.entry, line: e.line })));
+  return line;
+}
+
+// A log as its owner's tools make it. `early`: this owner also announces what isn't erased.
+function live(d: Dice, first: string | undefined, dishonest: boolean): Truth {
+  const l = new SealedLog();
+  const t: Truth = { l, rs: [], made: { erased: new Map(), notices: new Map(), unknown: new Map() }, lines: [], erased: new Map(), files: [], closed: undefined };
+  const repeats = d.often(0.3);
+  const add = (line: string): void => {
+    l.add(line);
+    t.lines.push(line);
+  };
+  const control = new Set<number>();
+  const cover = (): void => {
+    if (l.entries.length > Number(t.rs.at(-1)?.["count"] ?? 0)) t.rs.push(receipt(l, l.entries.length, t.rs.at(-1) ?? null, signer, at(t.rs.length * 7)));
+  };
+  if (first !== undefined) {
+    add(first);
+    control.add(1);
+  }
+  const steps = 4 + d.below(12);
+  for (let i = 0; i < steps; i++) {
+    const free = Array.from({ length: Number(t.rs.at(-1)?.["count"] ?? 0) }, (_, k) => k + 1).filter((n) => !t.erased.has(n) && !control.has(n));
+    const roll = d.next();
+    if (roll < 0.45 && t.closed === undefined) for (let k = d.below(3); k >= 0; k--) add(repeats ? d.of(["ok", "start", "ok"]) : `entry ${l.entries.length + 1} ${d.below(1e6)}`);
+    else if (roll < 0.7) cover();
+    else if (roll < 0.85 && free.length > 0) {
+      const some = [...new Set(Array.from({ length: 1 + d.below(3) }, () => d.of(free)))].map((n) => erase(t, n, undefined, d.often(0.5) ? "request" : undefined));
+      control.add(l.entries.length + 1);
+      add(announce(t, some));
+      const early = dishonest && d.often(0.4);
+      if (!early) for (const e of some) {
+        t.erased.set(e.entry, e);
+        t.lines[e.entry - 1] = e.line;
+      }
+    } else if (roll < 0.95 && t.closed === undefined && l.entries.length > t.files.reduce((a, b) => a + b, 0)) t.files.push(l.entries.length - t.files.reduce((a, b) => a + b, 0));
+    else if (dishonest && d.often(0.3) && t.closed === undefined) {
+      const line = unknown(l, l.entries.length + 1);
+      t.made.unknown.set(line, l.entries.length + 1);
+      control.add(l.entries.length + 1);
+      add(line);
+    } else if (d.often(0.3) && l.entries.length > 0 && t.closed === undefined) {
+      control.add(l.entries.length + 1);
+      add(successorLine(l.header, l.entries.length + 1, new SealedLog().id, l.key));
+      t.closed = l.entries.length;
+      cover();
+    }
+  }
+  if (l.entries.length === 0) add("one");
+  if (t.rs.length === 0 || d.often(0.5)) cover();
+  if (t.files.reduce((a, b) => a + b, 0) === l.entries.length) t.files.pop(); // the newest one isn't empty
+  return t;
+}
+
+// What a check has to say of these lines, up to entry `through`.
+function judge(t: Truth, lines: readonly string[], through = Infinity): Judged {
+  const tree = new LogTree();
+  const erased: number[] = [];
+  let later = Infinity;
+  lines.forEach((line, i) => {
+    const e = t.made.erased.get(line);
+    if (e?.entry === i + 1) erased.push(i + 1);
+    if (t.made.unknown.get(line) === i + 1) later = Math.min(later, i + 1);
+    tree.add(e?.entry === i + 1 ? e.leaf : sealedLeaf(t.l.salts.salt(i + 1)!, sha256(line)));
+  });
+  const fits = (r: WitnessReceipt): boolean => Number(r["count"]) <= tree.size && tagged(tree.root(Number(r["count"]))) === r["last_entry_hash"];
+  const top = Number(t.rs.at(-1)!["count"]);
+  const compared = t.rs.filter((r) => Number(r["count"]) <= through && Number(r["count"]) < later);
+  const contradicts = compared.some((r) => !fits(r)) || (top > lines.length && through > lines.length);
+  const announced = (n: number): boolean => lines.some((x, i) => i + 1 > n && t.made.notices.get(x)?.some((a) => a.line === lines[n - 1]) === true);
+  const looked = Math.min(through, later - 1);
+  return {
+    contradicts, later, fits,
+    erased: erased.filter((n) => n <= looked),
+    empty: lines.slice(0, Math.min(looked, lines.length)).flatMap((x) => t.made.notices.get(x) ?? []).map((a) => a.entry).filter((n) => n <= lines.length && !erased.includes(n)),
+    silent: erased.filter((n) => n <= looked && n <= top && !announced(n)),
+    covered: Math.max(0, ...compared.filter(fits).map((r) => Number(r["count"]))),
+  };
+}
+
+// Lines that the owner changed, or cut, or took out without a word.
+function spoil(d: Dice, t: Truth): string[] {
+  const out = [...t.lines];
+  for (let k = 1 + d.below(2); k > 0; k--) {
+    const i = d.below(out.length);
+    const roll = d.next();
+    if (out.length === 0) break;
+    if (roll < 0.3) out[i] = `${out[i]} changed`;
+    else if (roll < 0.4) out.splice(i, 1);
+    else if (roll < 0.5) out.splice(i, 0, "put in");
+    else if (roll < 0.6) out.push(...out.splice(i, 1));
+    else if (roll < 0.75) out.length = i;
+    else if (roll < 0.9) out[i] = erase(t, i + 1, i < t.l.tree.size ? undefined : sha256("x")).line;
+    else out[i] = erase(t, i + 1, sha256("another leaf")).line;
+  }
+  return out;
+}
+
+// More lines at the end, signed with the log's key or not.
+function addLines(d: Dice, t: Truth, lines: string[]): void {
+  while (d.often(0.4)) {
+    const n = lines.length + 1;
+    const roll = d.next();
+    if (roll < 0.35) {
+      const line = unknown(t.l, n);
+      t.made.unknown.set(line, n);
+      lines.push(line);
+    } else if (roll < 0.7) {
+      // An announcement of whatever stands there, true or not, or of something not here.
+      const m = 1 + d.below(n + 2);
+      const there = t.made.erased.get(lines[m - 1] ?? "");
+      lines.push(announce(t, [there !== undefined && d.often(0.7) ? { ...there, line: lines[m - 1]! } : erase(t, m, sha256("no such leaf"), "retention")]));
+    } else if (roll < 0.8) lines.push(successorLine(t.l.header, n, new SealedLog().id, t.l.key));
+    else lines.push(`more ${n}`);
+  }
+}
+
+// Lines in the proof file that say something false, or nothing.
+function addRows(d: Dice, t: Truth, rows: (object | string)[]): void {
+  const { l } = t;
+  const n = 1 + d.below(l.entries.length);
+  const other = new SealedLog().add("x");
+  const strange: (() => object | string)[] = [
+    () => "not json",
+    () => "[1]",
+    () => '{"type":"later/1","type":"later/1"}',
+    () => ({ type: "later/1", x: "y".repeat(1 << 20) }),
+    () => ({ type: "witness.anchor-proof/1" }),
+    () => ({ type: "witness.anchor-proof/1", receipt: t.rs[0]!, batch: { type: "witness.anchor/1", batch: "1" }, path: [], leaf_index: 0, ots: {} }),
+    () => ({ type: "witness.anchor/1", witness: "witness.test", batch: "3", root: tagged(sha256("r")) }),
+    () => ({ type: "witness.key-handover/1", from_key: keyHex(signer.key), to_key: keyHex(l.key), sequence: "1" }),
+    () => receipt(other, 1, null, signer, at(1)), // another log's
+    () => ({ ...t.rs.at(-1)!, last_entry_hash: tagged(sha256("x")) }),
+    () => receipt(l, n, null, { id: "w1", key: l.key }, at(0)), // the owner isn't the witness
+    () => ({ ...readingKeyLine(l.header, l.salts, n, n, l.key), signature: "0".repeat(128) }),
+    () => {
+      // Signed, and not the true key.
+      const o = { type: "witness.reading-key/1", log_id: l.id, from: String(n), through: String(n), keys: [{ from: String(n), entries: "1", key: sha256("false").toString("hex") }], public_key: keyHex(l.key) };
+      return { ...o, signature: signatureOver(o, l.key) };
+    },
+    () => readingKeyLine(other.header, other.salts, 1, 2, other.key),
+    () => other.header,
+    () => ({ ...fileLine(l.tree, n, "agent.log"), first: String(1 + d.below(l.entries.length)) }),
+    () => fileLine(l.tree, n, "agent.log"),
+    () => ({ ...fileLine(l.tree, n, "agent.log"), before: [] }),
+    () => JSON.parse(erase(t, n).line) as object,
+  ];
+  while (d.often(0.6)) rows.splice(1 + d.below(rows.length), 0, d.of(strange)());
+}
+
+// Splits the lines into the files of a rotated log, oldest first, and returns their paths.
+function write(dir: string, t: Truth, lines: readonly string[], rows: readonly (object | string)[], broken?: number): string[] {
+  const ends: string[][] = [];
+  let i = 0;
+  for (const n of t.files) ends.push(lines.slice(i, (i += n)));
+  ends.push(lines.slice(i));
+  return ends.map((some, k) => {
+    const name = k === ends.length - 1 ? "agent.log" : `agent.log.${ends.length - 1 - k}`;
+    const p = put(dir, name, some.map((x) => `${x}\n`).join(""), k === ends.length - 1 ? rows : undefined);
+    if (k !== broken) return p;
+    rmSync(p);
+    const gz = gzipSync(some.map((x) => `${x}\n`).join(""));
+    writeFileSync(`${p}.gz`, gz.subarray(0, Math.max(5, gz.length - 9)));
+    return `${p}.gz`;
+  });
+}
+
+const honestRows = (t: Truth): object[] => {
+  const rows = proofRows(t.l, t.rs, t.erased);
+  let at = 0;
+  for (const n of t.files) rows.push(fileLine(t.l.tree, (at += n) + 1, "agent.log"));
+  return rows;
+};
+
+interface Checked extends Ran {
+  json: Record<string, any>;
+  // The files in the order that the answer is about.
+  order: string[];
+}
+
+async function check(paths: string[], flags: Record<string, string | true>): Promise<Checked> {
+  let r = await cli(["check", ...paths], flags, w, signer);
+  // Files in the wrong order: the order it names is the one to look at.
+  const order = /^NOT CHECKED: .* Name them oldest first, so: (.*)$/.exec(r.first)?.[1]?.split(" ");
+  if (r.code === 2 && order !== undefined) {
+    r = await cli(["check", ...order], flags, w, signer);
+    expect(r.first).not.toContain("Name them oldest first");
+  }
+  const j = await cli(["check", ...(order ?? paths)], { ...flags, json: true }, w, signer);
+  const json = JSON.parse(j.out) as Record<string, any>;
+  // The first line, the exit code and the verdict are one answer.
+  expect([j.code, json["exit"]]).toEqual([r.code, r.code]);
+  expect(r.first.startsWith(json["verdict"] as string), r.first).toBe(true);
+  expect(r.first).toMatch(({ 10: /^CHANGED/, 11: /^SHORTER/, 12: /^ERASED/, 0: /^UNCHANGED: / } as Record<number, RegExp>)[r.code] ?? /^(UNCHANGED|NOT CHECKED)/);
+  const named = / Name them oldest first, so: (.*)$/m.exec(r.out)?.[1]?.split(" ");
+  return { ...r, json, order: named ?? order ?? paths };
+}
+
+// Every date that is given for an erasure is that of a receipt that covers the announcement,
+// and that these entries fit.
+function datesHold(t: Truth, lines: readonly string[], r: { out: string; json: Record<string, any> }): void {
+  const j = judge(t, lines);
+  // When entries repeat, the ones given can also be read as later ones of the log.
+  const first = r.json["first"] as number;
+  const facts = [...(r.json["erased"] ?? []), ...(r.json["announcedNotErased"] ?? [])] as { entry: number; notice?: { entry: number; by?: string; after?: string } }[];
+  for (const { entry, notice } of facts) {
+    if (notice?.by === undefined) continue;
+    const named = t.made.notices.get(lines[notice.entry - first] ?? "") ?? [];
+    expect(named.some((a) => a.entry === entry), `entry ${notice.entry} announces ${entry}`).toBe(true);
+    const by = t.rs.find((x) => Number(x["count"]) >= notice.entry)!;
+    expect(notice.by).toBe(by["received_at"]);
+    if (first === 1) expect(j.fits(by)).toBe(true);
+    expect(notice.after).toBe(t.rs.filter((x) => Number(x["count"]) < notice.entry).at(-1)?.["received_at"]);
+  }
+  const dated = new Set(facts.map((f) => f.notice?.by));
+  for (const [, time] of r.out.matchAll(/^Entr.*: announced in entry \d+, which was on record by (\d{4}-\S+Z)/gm)) expect(dated.has(time)).toBe(true);
+}
+
+const seeds = Array.from({ length: SEEDS }, (_, i) => FROM + i);
+const each = async (f: (d: Dice, dir: string) => Promise<void>): Promise<void> => {
+  for (const seed of seeds) {
+    const dir = mkdtempSync(join(root, "s-"));
+    try {
+      await f(new Dice(seed * 7919), dir);
+    } catch (e) {
+      (e as Error).message = `seed ${seed} (${dir}): ${(e as Error).message}`;
+      throw e;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+const LONG = 60_000 + SEEDS * 3_000;
+
+describe("entries that contradict a receipt that the witness lists", () => {
+  it("read CHANGED or SHORTER, whatever else is handed over; an erasure passes only when announced, with a date that holds", async () => {
+    const seen = { contradicts: 0, silent: 0, erased: 0, empty: 0, later: 0, broken: 0, before: 0, unlisted: 0 };
+    await each(async (d, dir) => {
+      // The log before this one, honest or not, and one that has nothing to do with it.
+      const old = live(d, undefined, true);
+      const goesOn = d.often(0.4);
+      const t = live(d, goesOn ? predecessorLine(d.of(["closed", "key_lost", "overtaken"] as const), old.rs.at(-1)!) : undefined, true);
+      w.rows = [...old.rs, ...t.rs];
+      const lines = d.often(0.8) ? spoil(d, t) : [...t.lines];
+      addLines(d, t, lines);
+      const rows: (object | string)[] = honestRows(t);
+      addRows(d, t, rows);
+      const broken = t.files.length > 0 && d.often(0.2) ? d.below(t.files.length) : undefined;
+      const paths = write(dir, t, lines, rows, broken);
+
+      const before: string[] = [];
+      if (d.often(goesOn ? 0.8 : 0.3)) {
+        const theirs: (object | string)[] = honestRows(old);
+        const text = [...(d.often(0.5) ? spoil(d, old) : old.lines), ...(d.often(0.4) ? [unknown(old.l, old.lines.length + 1)] : [])];
+        old.files = [];
+        if (d.often(0.6)) addRows(d, old, theirs);
+        if (d.often(0.1)) theirs.shift();
+        const [p] = write(join(dir, "old"), old, text, theirs);
+        before.push(d.often(0.05) ? `${p}.none` : p!);
+        if (d.often(0.1)) before.push(paths[0]!);
+      }
+      const through = d.often(0.25) ? 1 + d.below(lines.length + 2) : undefined;
+      const flags: Record<string, string | true> = { id: t.l.id, ...(through === undefined ? {} : { through: String(through) }) };
+      if (d.often(0.15)) flags["offline"] = true;
+      if (d.often(0.1)) flags["max-age"] = "1h";
+      if (flags["offline"] === true) delete flags["max-age"];
+      // A witness that answers half of what it is asked.
+      const mute = d.often(0.1) ? "/v1/witness/keys" : d.often(0.1) ? "/v1/witness/checkpoints" : "";
+      w.hook = (path) => (path === mute ? { status: 500, body: {} } : undefined);
+      if (mute.endsWith("checkpoints") && flags["offline"] === undefined) seen.unlisted++;
+      const named = { ...flags };
+      const run = async (): Promise<Checked> => {
+        if (before[0] === undefined) return check(paths, named);
+        return check(paths, { ...named, before: before[0] });
+      };
+      const r = await run();
+      if (broken === undefined) {
+        const held = new Map(paths.map((p) => [p, readFileSync(p, "utf8").split("\n").filter((x) => x !== "")]));
+        lines.splice(0, lines.length, ...r.order.flatMap((p) => held.get(p)!));
+      }
+
+      const j = judge(t, lines, through);
+      const why = `${r.code} ${SEEDS === 1 ? r.out : r.first}\n${lines.map((x, i) => `${i + 1} ${x.slice(0, 90)}`).join("\n")}\nreceipts ${t.rs.map((x) => x["count"]).join()} files ${t.files.join()} broken ${broken} through ${through}`;
+      if (broken !== undefined) {
+        seen.broken++;
+        // Of a file that can't be read to its end only what comes before it is certain.
+        const known = Math.min(lines.length, t.files.slice(0, broken).reduce((a, b) => a + b, 0));
+        const b = judge(t, lines.slice(0, known), Math.min(known, through ?? Infinity));
+        if (b.contradicts) expect(r.code, why).toBe(10);
+        else if (through === undefined) expect([0, 7], why).not.toContain(r.code);
+        datesHold(t, lines, r);
+        return;
+      }
+      if (before.length > 0) seen.before++;
+      if (j.contradicts) {
+        seen.contradicts++;
+        expect([10, 11], why).toContain(r.code);
+        const both = await cli(["keepers", ...r.order], { id: t.l.id }, w, signer);
+        expect(both.code, why).toBeGreaterThan(0);
+        if (flags["offline"] === undefined && through === undefined && before.length === 0) expect(both, why).toMatchObject({ code: r.code, first: expect.stringMatching(/^(CHANGED|SHORTER)/) });
+      } else if (j.silent.length > 0 && lines.length >= Number(t.rs.at(-1)!["count"]) && (j.later > Number(t.rs.at(-1)!["count"]))) {
+        seen.silent++;
+        // A false key makes entries read as changed, and that comes to the same.
+        if (j.covered > 0) expect(r.code, why).toBe(10);
+      } else if (j.erased.length > 0 && j.covered > 0) {
+        seen.erased++;
+        expect([10, 11, 12], why).toContain(r.code);
+        if (r.code === 12 && r.first.startsWith("ERASED:")) for (const n of j.erased) expect((r.json["erased"] as { entry: number }[]).some((e) => e.entry === n), why).toBe(true);
+      }
+      if (r.json["first"] === 1 && j.covered > 0 && j.empty.length > 0 && !mute.endsWith("checkpoints")) {
+        seen.empty++;
+        expect([0, 7], why).not.toContain(r.code);
+        expect(r.out, why).toMatch(/NOT ERASED AS ANNOUNCED/);
+      }
+      if (r.json["first"] === 1 && !mute.endsWith("checkpoints") && j.later !== Infinity && (through ?? Infinity) >= j.later) {
+        seen.later++;
+        expect(r.out, why).toMatch(/is a line of a kind that this version doesn't know|holds no receipts|none of the receipts|stops before that|CHANGED or forked/);
+        expect([0, 7], why).not.toContain(r.code);
+      }
+      datesHold(t, lines, r);
+    });
+    w.hook = undefined;
+    if (SEEDS >= 60) for (const [what, n] of Object.entries(seen)) expect(n, what).toBeGreaterThan(0);
+    if (SEEDS > 60) console.log(seen);
+  }, LONG);
+});
+
+describe("an honest log", () => {
+  it("is never accused: rotated, erased, closed, whole or in part", async () => {
+    w.hook = undefined;
+    const seen = { whole: 0, erased: 0, closed: 0, rotated: 0 };
+    await each(async (d, dir) => {
+      const t = live(d, undefined, false);
+      w.rows = [...t.rs];
+      const paths = write(dir, t, t.lines, honestRows(t));
+      const n = t.lines.length;
+      const top = Number(t.rs.at(-1)!["count"]);
+      const id = { id: t.l.id };
+      const why = (r: Ran): string => `${r.code} ${r.first}\n${t.lines.map((x, i) => `${i + 1} ${x.slice(0, 90)}`).join("\n")}\nreceipts ${t.rs.map((x) => x["count"]).join()} files ${t.files.join()}`;
+      seen.whole++;
+      if (t.erased.size > 0) seen.erased++;
+      if (t.closed !== undefined) seen.closed++;
+      if (t.files.length > 0) seen.rotated++;
+
+      const all = await check(paths, id);
+      expect(all.code, why(all)).toBe(t.erased.size > 0 ? 12 : top < n ? 5 : 0);
+      if (t.erased.size > 0) expect((all.json["erased"] as { entry: number }[]).map((e) => e.entry).sort((a, b) => a - b)).toEqual([...t.erased.keys()].sort((a, b) => a - b));
+      if (all.json["closed"] !== undefined) expect(all.json["closed"].entries_after).toBe(0);
+      datesHold(t, t.lines, all);
+
+      // Up to some entry, all files given.
+      const through = 1 + d.below(n);
+      const part = await check(paths, { ...id, through: String(through) });
+      expect([0, 5, 12], `--through ${through} ${why(part)}`).toContain(part.code);
+      datesHold(t, t.lines, part);
+      if (part.json["closed"] !== undefined) expect(part.json["closed"].entries_after).toBe(0);
+
+      if (t.files.length === 0) return;
+      // The older files alone, and the newer ones alone, as far as a receipt vouches for them.
+      const k = 1 + d.below(t.files.length);
+      const before = t.files.slice(0, k).reduce((a, b) => a + b, 0);
+      const proof = { ...id, receipts: `${paths.at(-1)}.witness` };
+      const olds = await check(paths.slice(0, k), { ...proof, through: String(before) });
+      // An announcement that has no receipt yet and isn't given is known to nobody.
+      const known = t.lines.every((x, i) => !t.made.notices.has(x) || i < Math.max(top, before));
+      if (known) expect([0, 5, 12], `older ${k}, --through ${before} ${why(olds)}`).toContain(olds.code);
+      const alone = await check(paths.slice(0, k), proof);
+      if (known) expect([0, 5, 11, 12], `older ${k} ${why(alone)}`).toContain(alone.code);
+      const news = await check(paths.slice(k), { ...proof, from: String(before + 1) });
+      if (top > before) expect([0, 5, 12], `newer from ${k} ${why(news)}`).toContain(news.code);
+      // With nothing that shows where they belong, a missing file is the first cause named.
+      else if (news.code === 10) expect(news.first).toContain("first ask whether you have all the files");
+      const newest = await check(paths.slice(k), proof);
+      // The same lines once more are the same entries.
+      const again = t.lines.slice(before).every((x, i) => x === t.lines[i]);
+      if (top > before && !again) expect([11, 12], `newer ${k} alone ${why(newest)}`).toContain(newest.code);
+      for (const r of [olds, alone]) datesHold(t, t.lines.slice(0, before), r);
+      for (const r of [news, newest]) datesHold(t, t.lines.slice(before), r);
+
+      // In any order it says which one is right, and accuses nobody.
+      const wrong = [...paths].sort(() => d.next() - 0.5);
+      const mixed = await cli(["check", ...wrong], proof, w, signer);
+      if (wrong.join() !== paths.join() && top >= before && mixed.code === 10) expect(mixed.out, why(mixed)).toMatch(/first ask whether you have all the files|named in another order|Something in/);
+      expect(basename(dirname(paths[0]!))).toBe(basename(dir));
+    });
+    if (SEEDS >= 60) for (const [what, n] of Object.entries(seen)) expect(n, what).toBeGreaterThan(0);
+  }, LONG);
+});
+void jsonl;

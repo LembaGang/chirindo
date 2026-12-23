@@ -17,7 +17,7 @@ import { Entries, byName, readGiven, unknownKind, type FileEntries } from "./fil
 import { judgeReceipts, type InBatch, type Judged } from "./handover.js";
 import { oneHistory, type History } from "./history.js";
 import { KnownWitness, keyUnknown } from "./known.js";
-import { comparePart, type FileStart } from "./partial.js";
+import { comparePart, type FileStart, type PartResult } from "./partial.js";
 import { HEADLESS_ORACLE } from "./pins.js";
 import { evidenceBeside, proofFileFor, proofFileLogId, readEvidence, type Evidence } from "./prooffile.js";
 import { usableProofs } from "./proofs.js";
@@ -357,6 +357,7 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   if (used.length === 0) {
     if (contradiction !== undefined) found.unshift(says(""));
     found.push(not(EXIT.waiting, `the first receipt is for ${range(1, countOf(all[0]!))}, and --through ${upTo} stops before that. Entries that got their receipt together can only be compared together.`));
+    if (cut === undefined && o.entries.length < upTo) found.push({ exit: EXIT.shorter, verdict: "SHORTER", first: `SHORTER: the witness signed for ${s(top, "entry", "entries")}, the last on ${facts.lastSeen}; ${s(o.entries.length, "is", "are")} here, fewer than --through ${upTo} asks for. Ask the owner for the rest.` });
     nothing();
     return early();
   }
@@ -382,7 +383,7 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   const from = Math.min(o.from ?? 1, first);
   const missing = first > from;
   const older = missing ? ` ${Range(from, first - 1)} ${from === first - 1 ? "is" : "are"} not in the files you gave.` : "";
-  const where = got.told === undefined ? [] : [`The proof file says that the first entry given is number ${got.told}. Nothing signed shows that. If it is so, ${range(1, got.told - 1)} ${got.told === 2 ? "is" : "are"} in older files: ask for those.`];
+  const where = got.told === undefined ? [] : [`The proof file says that the first entry given is number ${got.told}. Nothing signed shows that. If it is so, ${range(1, got.told - 1)} ${got.told === 2 ? "is" : "are"} in older files: ask for those.${got.against?.misfit === undefined ? "" : ` But then something in ${range(got.against.through + 1, countOf(got.against.misfit))} was changed, removed, added or moved after ${got.against.misfit["received_at"]}.`}`];
   const { gone, still, away, silent } = announcements(o.entries, logId, { first, end, until, through }, all.filter((r) => countOf(r) <= through && !got.voided.has(r)), top);
   if (still.length > 0) facts.announcedNotErased = still;
   if (away.length > 0) facts.announcedNotGiven = away;
@@ -420,8 +421,9 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
     // With the reading key itself the ID tells a wrong key; keys for some entries are only signed.
     const signedKey = salts.whole === undefined;
     const instead = [...(o.erased?.keys() ?? [])].filter((e) => got.leaves.has(e) && !gone.some((g) => g.entry === e));
-    // Whether a file that is missing or in the wrong place would look the same.
-    const seam = exact === undefined && ((through < first && (o.files ?? []).length > 0) || (o.seams ?? []).some((b) => b + first - 1 >= through && b + first - 1 < n));
+    // Whether a file that is missing or in the wrong place would look the same: the proof file
+    // knows of more files than were given, or another one begins where the entries go wrong.
+    const seam = exact === undefined && (new Set((o.files ?? []).map((f) => f.first)).size > (o.seams ?? []).length || (o.seams ?? []).some((b) => b + first - 1 >= through && b + first - 1 < n));
     facts.changed = { from, through: n, after: at };
     found.push({
       exit: EXIT.changed,
@@ -756,6 +758,8 @@ interface Compared {
   leaves: Leaves;
   // Where the proof file says that the files given begin, when nothing else shows it.
   told?: number | undefined;
+  // What the receipts say against the entries if they begin there.
+  against?: PartResult;
 }
 
 // The entries against every receipt in order, from entry 1; when that doesn't fit, from
@@ -815,8 +819,15 @@ function compare(o: CheckInput, salts: SaltSource, all: readonly WitnessReceipt[
   }
   if ((out.misfit === undefined && (top <= entries || unknown !== undefined)) || (o.files ?? []).length === 0) return out;
   const part = comparePart(Array.from({ length: o.entries.length }, (_, i) => o.entries.at(i)), salts, o.files!, all, leaves, later, false);
-  if (part === null || part.first === 1 || (out.through > 0 && part.through - part.first + 1 <= out.through)) return out;
+  if (part === null || part.first === 1) return out;
+  // Files often begin alike. A reading that no receipt contradicts, with entries that one fits,
+  // goes before any that is contradicted: else an honest file, taken for another one of the
+  // log's, would read as changed.
+  const fine = part.misfit === undefined && part.through >= part.first;
+  if (part.misfit !== undefined && out.misfit === undefined) return { ...out, told: part.first, against: part };
   if (part.through < part.first && part.misfit === undefined && part.first !== o.begins) return { ...out, told: part.first };
+  const better = fine && (out.misfit !== undefined || part.through === top);
+  if (!better && out.through > 0 && part.through - part.first + 1 <= out.through) return out;
   return { ...out, first: part.first, through: part.through, entries: part.entries, fit: all.find((r) => countOf(r) === part.through), misfit: part.misfit, noKey: part.noKey, later: later(part.first), leaves: leaves(part.first) };
 }
 
@@ -979,8 +990,9 @@ const SETTLE_MS = 300;
 async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): Promise<FilesResult> {
   const log = q.paths.at(-1)!;
   for (const p of q.paths) if (!existsSync(p)) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(p)}.`);
-  // The proof file may lie beside another file than the one that was named last.
-  const home = q.receipts !== undefined || hasEvidence(log) ? log : (q.paths.find((p) => hasEvidence(p) && (q.id === undefined || idBeside(p) === q.id)) ?? log);
+  // The newest file is the one that the proof file belongs to by its name, also when another
+  // was named last.
+  const home = (q.receipts !== undefined ? q.paths.find((p) => proofFileFor(p) === resolve(q.receipts!)) : hasEvidence(log) ? log : q.paths.find((p) => hasEvidence(p) && (q.id === undefined || idBeside(p) === q.id))) ?? log;
   const dir = stateDirFor(home);
   let beside = readBeside(q, home);
   const { id } = beside;
@@ -1106,7 +1118,7 @@ async function otherOrder(q: CheckRequest, home: string, files: readonly FileEnt
     const other = await against(order.map((p) => files[q.paths.indexOf(p)]!), true);
     if (covers(other) <= 0) continue;
     // Every receipt fits: this is the order.
-    if (reads(other) === 0) return order;
+    if (reads(other) === 0 && other.facts.incomplete !== true) return order;
     // Else only when receipts vouch for all of it, up to what is new in the newest file: a file
     // that was changed could pass for one that comes later.
     const inNewest = covers(other) - order.slice(0, -1).reduce((n, p) => n + lengths.get(p)!, 0);
@@ -1152,7 +1164,7 @@ function closingOf(files: readonly FileEntries[], header: LogHeader, through: nu
   // An erasure is announced in a closed log too, and that is no going on.
   closing.notices = new Set(all.notices(facts.first, logId).map((n) => n.by).filter((by) => by > entry && by <= upTo)).size;
   closing.after = upTo - entry - closing.notices;
-  if (closing.after > 0) found.push({ exit: EXIT.changed, verdict: "CHANGED", first: `CHANGED: this log went on after it was closed: ${s(closing.after, "entry", "entries")} after its closing entry ${entry}.` });
+  if (closing.after > 0) found.push({ exit: EXIT.changed, verdict: "CHANGED", first: `CHANGED: this log went on after it was closed: ${s(closing.after, "entry", "entries")} after its closing entry ${entry}.`, more: entry <= at - (files.at(-1)?.hashes.length ?? 0) ? ["The same shows when the files were named in another order than oldest first."] : [] });
   notes.push(`Closed with entry ${entry}: whoever holds this log's ${recovery ? "recovery " : ""}key says that it goes on in ${successor}. ${recovery ? "" : "Whoever had a copy of that key could have written this. "}Check that log too, with this one as --before.`);
   return closing;
 }

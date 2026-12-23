@@ -91,7 +91,8 @@ const EXTRA = 50_000;
 // Compares entries that start somewhere inside a log, given as their SHA-256, with the
 // log's verified receipts. Entry 1 is always tried too. Files often begin with the same
 // line, so more than one start can fit a receipt. The answer is the first that fits
-// all of them, else the one under which most of the entries are unchanged. Null when none
+// all of them, else one that no receipt contradicts, and of several the one under which most of
+// the entries are unchanged. Null when none
 // fits any: then nothing shows where the entries belong.
 // `leaves` gives those that are known without the entry, once its number is. `stops` gives the
 // number from which on nothing can be compared for another reason. Without `fromOne` entry 1 is
@@ -115,7 +116,10 @@ export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints:
     if (salted(start.first)?.equals(start.firstLeaf) !== true) continue;
     const r = compareFrom(hashes, salts, start, sorted, leaves(start.first), start.first === 1 ? { left: Infinity } : work, stops(start.first));
     if (r?.through === top) return r;
-    if (r !== null && (best === null || unchanged(r) > unchanged(best))) best = r;
+    if (r === null) continue;
+    const fine = r.misfit === undefined && r.through >= r.first;
+    const had = best !== null && best.misfit === undefined && best.through >= best.first;
+    if (best === null || (fine !== had ? fine : unchanged(r) > unchanged(best))) best = r;
   }
   return best;
 }
