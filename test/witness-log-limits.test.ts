@@ -131,6 +131,24 @@ describe("a witness that asks to wait", () => {
     writeFileSync(state("state.json"), JSON.stringify({ ...place, asked_all: 0 })); // no longer under its MAC: not known when
     expect(await run([log])).toMatchObject({ code: 10, err: expect.stringContaining("FORKED") });
   });
+  it("a witness that goes on asking to wait is said to do so by every command, and not to be out of reach", async () => {
+    await receipts(3);
+    const next = `${log}.next`;
+    for (const [args, flags, code] of [
+      [["erase", log, "2"], { yes: true }, 5],
+      [[log], {}, 3],
+      [["successor", log, next], {}, 5],
+      [["successor", log, `${log}.other`], { overtaken: true }, 3],
+    ] as [string[], Record<string, true>, number][]) {
+      writeFileSync(state("state.json"), JSON.stringify({ ...JSON.parse(readFileSync(state("state.json"), "utf8")), asked_all: 0 }));
+      w.instead = (q) => (q.path === "/v1/witness/checkpoints" && q.method === "GET" ? { status: 429, body: { error: "RATE_LIMITED" }, headers: { "retry-after": "300" } } : undefined);
+      const r = await run(args, flags, { named: args[0] !== "erase" });
+      expect(r, args[0]).toMatchObject({ code, err: expect.stringMatching(/asked to wait|returned 429/) });
+      expect(r.err, args[0]).not.toContain("could not be reached");
+      w.instead = () => undefined;
+    }
+    expect((await run(["successor", log, next])).code).toBe(0);
+  }, 60_000);
   it("the owner's own read of the list waits as told, says so, and goes on", async () => {
     await receipts(2);
     appendFileSync(log, lines(1, 3));

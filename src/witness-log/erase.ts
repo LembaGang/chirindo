@@ -10,7 +10,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { spans } from "./check.js";
 import { erasedLine, hashOfLine, readNotice, type Erased } from "./erased.js";
 import { asideName, endAside, fileId, readable, rotatedFiles, withEntries } from "./files.js";
-import { LogWriter, Pump, explain, sentence } from "./log.js";
+import { LogWriter, ONCE_MS, Pump, explain, sentence } from "./log.js";
 import { EXIT, SECRET_ENV, WitnessLogError, hasState, loadIdentity, readErasing, stateDirFor, takeLock, writeErasing, writeOver } from "./state.js";
 import { inCommand, quoted } from "./say.js";
 import { nobodyWrites, writerOf } from "./succeed.js";
@@ -29,7 +29,6 @@ export interface Erase {
   notice(text: string): void;
 }
 
-const COVER_MS = 60_000;
 const LATE_MS = 100;
 const MAX_LATE_WAITS = 50;
 
@@ -122,7 +121,7 @@ export async function erase(o: Erase): Promise<number> {
     } else writeErasing(dir, []);
 
     const pump = new Pump(log);
-    const covered = await pump.close(COVER_MS);
+    const covered = await pump.close(ONCE_MS);
     o.say(
       [
         `${gone.length === 0 ? "ALREADY ERASED" : "ERASED"}: ${spans(all)}.${by === null ? "" : ` Entry ${by} of the log announces it.`}`,

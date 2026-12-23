@@ -7,7 +7,7 @@ import { basename, dirname, relative, resolve } from "node:path";
 import { collectReceiptsFromWitness, type WitnessReceipt } from "../witness.js";
 import { checkFiles, flagsFor } from "./check.js";
 import { entriesOf, isRotatedName } from "./files.js";
-import { LogWriter, Pump, appendLine, explain, needKey, sentence } from "./log.js";
+import { LogWriter, ONCE_MS, Pump, appendLine, explain, needKey, sentence } from "./log.js";
 import type { KeyObject } from "node:crypto";
 import { HEADLESS_ORACLE } from "./pins.js";
 import { evidenceBeside } from "./prooffile.js";
@@ -33,7 +33,6 @@ export interface Succeed {
 
 const PREDECESSOR_START = '{"entries":"';
 const QUIET_MS = 1_500;
-const COVER_MS = 60_000;
 
 export async function succeed(o: Succeed): Promise<number> {
   const { old, next, how } = o;
@@ -154,7 +153,7 @@ async function close(o: Succeed, nextId: string, recovery: KeyObject | undefined
 // The last receipt that the old log's file still fits, and how many entries come after it.
 async function lastFit(o: Succeed): Promise<{ fit: WitnessReceipt; left: number; first: number }> {
   const dir = stateDirFor(o.old);
-  const r = await checkFiles({ paths: [o.old], chosen: chooseWitness(o.witness) ?? (hasState(dir) ? loadIdentity(dir).witness : HEADLESS_ORACLE) });
+  const r = await checkFiles({ paths: [o.old], chosen: chooseWitness(o.witness) ?? (hasState(dir) ? loadIdentity(dir).witness : HEADLESS_ORACLE), onWait: waiting(o) });
   if (r.exit === EXIT.unreachable) throw new WitnessLogError(r.exit, r.text);
   if (r.lastFit === undefined) throw new WitnessLogError(worstOf(r.exit), `NOT DONE: no receipt fits ${quoted(o.old)} as it is here, so there is nothing to go on from.\n${r.text}`);
   const { lastFit: fit } = r;
@@ -165,14 +164,18 @@ async function lastFit(o: Succeed): Promise<{ fit: WitnessReceipt; left: number;
 
 const worstOf = (exit: number): number => (exit === EXIT.ok ? EXIT.unreadable : exit);
 
+const waiting = (o: Succeed) => (ms: number): void => o.notice(`The witness asks to wait ${Math.ceil(ms / 1000)} s. Going on by itself.`);
+
 async function listed(o: Succeed, r: Awaited<ReturnType<typeof checkFiles>>): Promise<WitnessReceipt[]> {
-  const got = await collectReceiptsFromWitness(r.witness.url, r.id.kid, r.id.sessionId, { onWait: () => {} });
-  return got.ok ? (got.receipts as WitnessReceipt[]) : (evidenceBeside(o.old)?.receipts ?? []);
+  const got = await collectReceiptsFromWitness(r.witness.url, r.id.kid, r.id.sessionId, { onWait: waiting(o) });
+  if (got.ok) return got.receipts as WitnessReceipt[];
+  if (o.how === "overtaken") throw new WitnessLogError(EXIT.unreachable, `NOT DONE: the witness could not be asked whether somebody got ahead of this log (${got.reason}).`);
+  return evidenceBeside(o.old)?.receipts ?? [];
 }
 
 async function cover(log: LogWriter): Promise<void> {
   const pump = new Pump(log);
-  if (await pump.close(COVER_MS)) return;
+  if (await pump.close(ONCE_MS)) return;
   if (pump.fatal !== undefined) throw pump.fatal;
   throw new WitnessLogError(EXIT.waiting, `NOT FINISHED: ${quoted(basename(log.path))} has no receipt for its last entry yet: ${sentence(explain(pump.why, log.witness.url))} Run the same command again: it goes on where it stopped.`);
 }

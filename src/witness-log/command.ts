@@ -14,7 +14,7 @@ import { REASONS, keyLines, readErased } from "./erased.js";
 import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
-import { LogWriter, POLL_MS, Pump, Reopen, TakenOver, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
+import { LogWriter, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
 import { olderFiles } from "./older.js";
 import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLimit, proofFileLogId, readEvidence } from "./prooffile.js";
@@ -414,8 +414,6 @@ function idText(log: LogWriter, shown: string, first: boolean): string {
   );
 }
 
-// Long enough to wait as a busy witness asks, and then for its receipt.
-const ONCE_MS = 200_000;
 // Once a day, reading the witness's whole list for a log with many receipts.
 const LIST_MS = 600_000;
 

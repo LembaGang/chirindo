@@ -70,6 +70,8 @@ import { HASH, HashList, LogTree, contentHash, tagged, type HashTree } from "./t
 // Each covers every entry written so far, however many. An Evidence plan key has a
 // quota of its own, which the witness states; until it is known, the smallest plan's.
 export const BURST = 40;
+// For one command: long enough to wait as a busy witness asks, and then for its receipt.
+export const ONCE_MS = 200_000;
 export const REFILL_SECONDS = 180;
 const ACCOUNT_KEY_ENV = "CHIRINDO_WITNESS_ACCOUNT_KEY";
 const SMALLEST_QUOTA = 1_000;
@@ -1233,7 +1235,7 @@ export class LogWriter {
         }
       }
     } catch (e) {
-      if (e instanceof NoList) return { ok: false, error: "witness_unreachable" };
+      if (e instanceof NoList) return e.waitMs === undefined ? { ok: false, error: "witness_unreachable" } : { ok: false, error: "witness_busy", waitMs: e.waitMs };
       throw e;
     }
     for (const r of found) this.takeIn(r);
@@ -1382,6 +1384,8 @@ export function explain(r: CoverResult | undefined, url?: string): string {
     case "witness_unreachable":
     case "witness_timeout":
       return `the witness${url === undefined ? "" : ` at ${quoted(url)}`} could not be reached`;
+    case "witness_busy":
+      return `the witness${url === undefined ? "" : ` at ${quoted(url)}`} asked to wait${wait === undefined ? "" : `; the next request may go ${when(wait)}`}`;
     case "witness_unavailable":
       return r?.limit === undefined && r?.upgrade === undefined ? "the witness's store is down at the moment" : spent(LIMITS[r.limit ?? ""] ?? LIMITS["all_free"]!);
     case "witness_key_unconfigured":

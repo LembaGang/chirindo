@@ -430,8 +430,13 @@ export async function fetchWitnessQuota(baseUrl: string, accountKey: string, sto
 
 export type Collected = { ok: true; receipts: unknown[] } | { ok: false; reason: string };
 
-// Why the witness's list can't be had.
-export class NoList extends Error {}
+// Why the witness's list can't be had. `waitMs`: it asked to wait this long, and longer or more
+// often than is waited for.
+export class NoList extends Error {
+  constructor(why: string, readonly waitMs?: number) {
+    super(why);
+  }
+}
 
 export interface ListOptions {
   stop?: AbortSignal | undefined;
@@ -472,9 +477,11 @@ export async function* receiptPages(baseUrl: string, kid: string, sessionId: str
       }
       const busy = res.status === 429 || res.status === 503;
       const ms = askedWait(res) ?? 1_000 * 2 ** waits;
-      if (!busy || o.onWait === undefined || waits === MAX_WAITS || ms > MAX_WAIT_MS) throw new NoList(`GET ${url} returned ${res.status}`);
+      if (!busy || o.onWait === undefined || waits === MAX_WAITS || ms > MAX_WAIT_MS) throw new NoList(`GET ${url} returned ${res.status}`, busy ? ms : undefined);
       o.onWait(ms, got);
+      const from = Date.now();
       await rest(ms, o.stop);
+      if (o.stop?.aborted) throw new NoList(`GET ${url} returned ${res.status}`, Math.max(1_000, ms - (Date.now() - from)));
     }
     if (typeof body !== "object" || body === null) throw new NoList(`GET ${url} did not return a JSON object`);
     const b = body as Record<string, unknown>;
