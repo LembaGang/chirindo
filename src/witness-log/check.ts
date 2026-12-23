@@ -353,7 +353,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
       exit: EXIT.shorter,
       verdict: "SHORTER",
       first: `SHORTER: ${through >= first ? unchanged : "no entry here has a receipt yet that it could be compared with"}.${older}${open > 0 && through >= first ? ` ${s(open, "entry", "entries")} after ${through} NOT COVERED.` : ""}${offline ? " The witness was NOT asked." : ""}`,
-      more: [`Ask for the older files too, and name all of them, oldest first. If you want to look at the entries from ${first} on alone: --from ${first}.`],
+      more: ["Ask for the older files too, and name all of them, oldest first."],
     });
   }
   if (unread) {
