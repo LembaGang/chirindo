@@ -13,7 +13,7 @@ import { createHash, verify as cryptoVerify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { collectReceiptsFromWitness, witnessPubFromRaw, type WitnessReceipt } from "../witness.js";
-import { checkFiles, type CheckRequest, type CheckResult } from "./check.js";
+import { checkFiles, spans, type CheckRequest, type CheckResult } from "./check.js";
 import { EntrySplitter } from "./files.js";
 import { readOts } from "./ots.js";
 import { countOf, receiptFault } from "./receipt.js";
@@ -259,6 +259,8 @@ export interface KeepersResult {
   payloadOnly: { entry: number; unseen: string[] }[];
   // TrustNotch's receipt is older than the entry can be. Not counted either.
   misdated: number[];
+  // The owner took out what they said.
+  erased: number[];
   // Entries in older files that weren't given.
   notGiven: number;
   // Good TrustNotch receipts for content that no entry here has.
@@ -309,13 +311,15 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
 
   // Entries whose older files weren't given are left out of the comparison.
   const from = w.first - 1;
-  const covered = w.verdict === "UNCHANGED" ? w.coveredThrough : 0;
+  const covered = w.verdict === "UNCHANGED" || w.verdict === "ERASED" ? w.coveredThrough : 0;
+  const erased = (w.erased ?? []).map((e) => e.entry);
   const groups = { both: [] as number[], witnessOnly: [] as number[], trustNotchOnly: [] as number[], neither: [] as number[], unmatched: [] as number[], payloadOnly: [] as { entry: number; unseen: string[] }[], misdated: [] as number[] };
   const used = new Set<string>();
   const early: string[] = [];
   const before = good.size === 0 ? null : await seenBefore(q, w);
   read.forEach(({ sent, held }, i) => {
     const n = from + i + 1;
+    if (erased.includes(n)) return; // nobody can vouch any more for what it said
     // One receipt stands for one entry; the one the entry holds comes first.
     const own = held.filter((p) => good.has(p.id) && !used.has(p.id)).map((p) => p.id);
     let match: { id: string; s: Sent; why: string | null } | undefined;
@@ -361,6 +365,7 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   if (groups.witnessOnly.length > 0) lines.push(`Only ${wName}: ${spans(groups.witnessOnly)}.`);
   if (groups.trustNotchOnly.length > 0) lines.push(`Only TrustNotch, for all or part of it: ${spans(groups.trustNotchOnly)}.`);
   if (groups.unmatched.length > 0) lines.push(`A TrustNotch receipt is in the entry, but not for anything the entry says as a whole, so it doesn't count: ${spans(groups.unmatched)}. Keep the exact payload you sent beside it, as "payload".`);
+  if (erased.length > 0) lines.push(`Erased by the log's owner, so neither counts for what it said: ${spans(erased)}.`);
   if (groups.neither.length > 0) lines.push(`Nobody outside: ${spans(groups.neither)}.`);
   for (const e of early.slice(0, 5)) lines.push(`TrustNotch's date DOESN'T FIT, so its receipt doesn't count: ${e}.`);
   if (early.length > 5) lines.push(`${early.length - 5} more dates don't fit.`);
@@ -378,7 +383,7 @@ export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
   lines.push("", `${wName}: ${w.text}`, "", "What each one shows: TrustNotch's receipt is for one entry by itself. The witness's is for the whole log so far, so it also shows each entry's place, and an entry taken out after its receipt.");
   const fine = all && strays.length === 0 && bad.length === 0 && before !== null;
   const exit = worst(w.exit, fine ? EXIT.ok : EXIT.waiting);
-  return { exit, text: lines.join("\n"), ...groups, notGiven: from, strays, witness: w };
+  return { exit, text: lines.join("\n"), ...groups, erased, notGiven: from, strays, witness: w };
 }
 
 // A program may ask TrustNotch first and write its entry afterwards, or export its log
@@ -418,17 +423,4 @@ async function seenBefore(q: KeepersRequest, w: Awaited<ReturnType<typeof checkF
 function names(n: readonly string[]): string {
   const shown = n.slice(0, 6).map((x) => JSON.stringify(x.length > 60 ? `${x.slice(0, 57)}...` : x));
   return shown.join(", ") + (n.length > 6 ? ` and ${n.length - 6} more` : "");
-}
-
-// "entries 1 to 3, 7"
-function spans(n: readonly number[]): string {
-  const out: string[] = [];
-  for (let i = 0; i < n.length; ) {
-    let j = i;
-    while (j + 1 < n.length && n[j + 1] === n[j]! + 1) j++;
-    out.push(i === j ? String(n[i]) : `${n[i]} to ${n[j]}`);
-    i = j + 1;
-  }
-  const shown = out.length > 12 ? [...out.slice(0, 12), "..."] : out;
-  return `${n.length === 1 ? "entry" : "entries"} ${shown.join(", ")}`;
 }

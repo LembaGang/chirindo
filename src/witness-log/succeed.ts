@@ -80,7 +80,7 @@ async function idFor(o: Succeed): Promise<string> {
 async function close(o: Succeed, nextId: string): Promise<WitnessReceipt> {
   const lock = await takeLock(stateDirFor(o.old), 1_000).catch(() => null);
   if (lock === null) throw new WitnessLogError(EXIT.usage, `NOT DONE: another process is getting receipts for ${o.old}. Stop it first: an entry after the closing one would read CHANGED for ever.`);
-  const { closing } = atOnce(entriesOf(o.old, false));
+  const { closing, hashes } = atOnce(entriesOf(o.old, false));
   const log = await LogWriter.open({ path: o.old, witness: o.witness, lock, ending: true, onNotice: o.notice });
   try {
     const { header, privateKey } = log.identity;
@@ -88,9 +88,10 @@ async function close(o: Succeed, nextId: string): Promise<WitnessReceipt> {
     const done = closing.map((c) => ({ n: start + c.at + 1, to: readSuccessor(c.entry, start + c.at + 1, header) })).find((c) => c.to !== null);
     if (done === undefined) log.append(Buffer.from(successorLine(header, log.tree.size + 1, nextId, privateKey)));
     else if (done.to !== nextId) throw new WitnessLogError(EXIT.usage, `${o.old} names another successor already, in its entry ${done.n}: ${done.to}.`);
-    else if (done.n !== log.tree.size) throw new WitnessLogError(EXIT.changed, `CHANGED: ${o.old} went on after it was closed at its entry ${done.n}.`);
+    else if (done.n + hashes.notices(start + 1, log.logId).filter((x) => x.by > done.n).length < log.tree.size) throw new WitnessLogError(EXIT.changed, `CHANGED: ${o.old} went on after it was closed at its entry ${done.n}.`);
     await cover(log);
-    return log.receipts.reduce((a, b) => (countOf(b) >= countOf(a) ? b : a));
+    const ended = done === undefined ? undefined : log.receipts.find((r) => countOf(r) === done.n);
+    return ended ?? log.receipts.reduce((a, b) => (countOf(b) >= countOf(a) ? b : a));
   } finally {
     log.close();
   }
@@ -123,9 +124,9 @@ async function cover(log: LogWriter): Promise<void> {
 
 // Refuses while a program still has the log open for writing, or writes to it. The first
 // can be seen on Linux only.
-async function nobodyWrites(path: string): Promise<void> {
+export async function nobodyWrites(path: string, why = "or make it write to the new log: an entry after the closing one would read CHANGED for ever"): Promise<void> {
   const writer = writerOf(path);
-  if (writer !== null) throw new WitnessLogError(EXIT.usage, `NOT DONE: process ${writer} has ${path} open for writing. Stop it first, or make it write to the new log: an entry after the closing one would read CHANGED for ever.`);
+  if (writer !== null) throw new WitnessLogError(EXIT.usage, `NOT DONE: process ${writer} has ${path} open for writing. Stop it first, ${why}.`);
   const { size } = statSync(path);
   await new Promise((r) => setTimeout(r, QUIET_MS));
   if (statSync(path).size !== size) throw new WitnessLogError(EXIT.usage, `NOT DONE: something is writing to ${path} at this moment. Stop it first.`);

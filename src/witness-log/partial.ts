@@ -4,7 +4,7 @@
 // only when a receipt fits, and a receipt fits only the true hashes and true entries.
 
 import type { WitnessReceipt } from "../witness.js";
-import { MAX_COUNT, sealedLeaf, type SaltSource } from "./seal.js";
+import { MAX_COUNT, NONE, sealedLeaf, type Leaves, type SaltSource } from "./seal.js";
 import { TAGGED, decimal, isObject } from "./signed.js";
 import { nodeHash, tagged, untag, type HashTree } from "./tree.js";
 
@@ -89,10 +89,11 @@ export interface PartResult {
 // line, so more than one start can fit a receipt. The answer is the first that fits
 // all of them, else the one under which most of the entries are unchanged. Null when none
 // fits any: then nothing shows where the entries belong.
-export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints: readonly FileStart[], receipts: readonly WitnessReceipt[]): PartResult | null {
+// `leaves` gives those that are known without the entry, once its number is.
+export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints: readonly FileStart[], receipts: readonly WitnessReceipt[], leaves: (first: number) => Leaves = () => NONE): PartResult | null {
   const salted = (at: number): Buffer | null => {
     const salt = salts.salt(at);
-    return salt === null ? null : sealedLeaf(salt, hashes[0]!);
+    return leaves(at).get(at)?.leaf ?? (salt === null ? null : sealedLeaf(salt, hashes[0]!));
   };
   if (hashes.length === 0 || receipts.length === 0) return null;
   const sorted = [...receipts].sort((a, b) => Number(a["count"]) - Number(b["count"]));
@@ -103,14 +104,14 @@ export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints:
   let best: PartResult | null = null;
   for (const start of starts) {
     if (salted(start.first)?.equals(start.firstLeaf) !== true) continue;
-    const r = compareFrom(hashes, salts, start, sorted);
+    const r = compareFrom(hashes, salts, start, sorted, leaves(start.first));
     if (r?.through === top) return r;
     if (r !== null && (best === null || unchanged(r) > unchanged(best))) best = r;
   }
   return best;
 }
 
-function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, before }: FileStart, sorted: readonly WitnessReceipt[]): PartResult | null {
+function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, before }: FileStart, sorted: readonly WitnessReceipt[], leaves: Leaves): PartResult | null {
   const tree = new PartialTree(first - 1, before);
   const entries = first - 1 + hashes.length;
   const out: PartResult = { first, through: first - 1, entries };
@@ -132,11 +133,13 @@ function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, befo
   if (ok) {
     let i = 0;
     for (const salt of salts.walk(first, entries)) {
-      if (salt === null) {
+      const known = leaves.get(tree.size + 1);
+      if (salt === null && known === undefined) {
         out.noKey = tree.size + 1;
         break;
       }
-      tree.add(sealedLeaf(salt, hashes[i++]!));
+      tree.add(known?.leaf ?? sealedLeaf(salt!, hashes[i]!));
+      i++;
       if (!(ok = fits())) break;
     }
   }

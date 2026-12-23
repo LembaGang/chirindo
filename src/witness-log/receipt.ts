@@ -76,15 +76,17 @@ export function holdsTogether(a: ActionReceipt): boolean {
   return root !== null && tagged(root) === a.witness_receipt["last_entry_hash"];
 }
 
-export function buildActionReceipt(tree: HashTree, id: LogId, entry: number, r: WitnessReceipt, salt: Buffer): ActionReceipt {
-  const note = firstSeenNote(r);
+const ERASED_NOTE = "The log's owner erased this entry: its number and its time stand, and what it said isn't kept.";
+
+export function buildActionReceipt(tree: HashTree, id: LogId, entry: number, r: WitnessReceipt, salt: Buffer | null): ActionReceipt {
+  const note = salt === null ? ERASED_NOTE : firstSeenNote(r);
   return {
     type: ACTION_RECEIPT_TYPE,
     log_id: `${id.kid}/${id.sessionId}`,
     entry,
     leaf_hash: tagged(tree.leaf(entry - 1)),
     path: tree.path(entry - 1, countOf(r)).map(tagged),
-    salt: salt.toString("hex"),
+    ...(salt === null ? {} : { salt: salt.toString("hex") }),
     witness_receipt: r,
     ...(note !== undefined && entry <= countOf(r) ? { note } : {}),
   };

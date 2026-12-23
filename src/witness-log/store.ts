@@ -1,8 +1,9 @@
 // The hashes of a log's entries on disk, in the folder beside it, so that a log of a
 // million entries can be gone on with without reading them all:
 //
-//   leaves  32 bytes per entry: SHA-256 of its bytes. What the log's files are compared
-//           with, and what `tree` is made from again when it is damaged.
+//   leaves  32 bytes per entry: SHA-256 of its bytes, or for an erased one its leaf, since
+//           that hash would let a guess be tested. What the log's files are compared with,
+//           and what `tree` is made from again when it is damaged.
 //   tree    32 bytes per hash of the log's tree, in the order they come about: each
 //           entry's leaf, followed by every complete subtree that it completes. A hash
 //           never changes once it is written (as in Go's checksum database).
@@ -13,7 +14,7 @@
 import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { EXIT, WitnessLogError, replaceFile } from "./state.js";
-import { sealedLeaf, type SaltSource } from "./seal.js";
+import { NONE, sealedLeaf, type Leaves, type SaltSource } from "./seal.js";
 import { HASH, HashList, HashTree, nodeHash } from "./tree.js";
 
 const LEAVES = "leaves";
@@ -79,6 +80,7 @@ export class LogStore extends HashTree {
   constructor(
     private readonly dir: string,
     private readonly salts: SaltSource,
+    private readonly erased: Leaves = NONE,
   ) {
     super();
     this.leaves = open(join(dir, LEAVES));
@@ -87,6 +89,18 @@ export class LogStore extends HashTree {
     let kept = this.kept;
     while (kept > 0 && read(this.leaves, kept - 1, 1, LEAVES).equals(NEVER)) kept--;
     if (kept < this.kept) ftruncateSync(this.leaves, kept * HASH);
+    this.blank();
+  }
+
+  // Puts the leaf of each erased entry where the hash of its content still stands.
+  blank(): void {
+    let some = false;
+    for (const [n, { leaf }] of this.erased) {
+      if (n > this.kept || read(this.leaves, n - 1, 1, LEAVES).equals(leaf)) continue;
+      write(this.leaves, leaf, n - 1);
+      some = true;
+    }
+    if (some) fsyncSync(this.leaves);
   }
 
   // Entries that `leaves` has.
@@ -131,7 +145,8 @@ export class LogStore extends HashTree {
     let end = 0;
     let i = 0;
     for (const salt of this.salts.walk(this.size + 1, this.size + part.length)) {
-      let h = sealedLeaf(salt!, part.at(i++));
+      const own = part.at(i++);
+      let h = salt === null ? own : sealedLeaf(salt, own); // null: erased, and it is the leaf
       let k = 0;
       end += h.copy(out, end);
       for (; this.last[k] !== undefined; k++) {

@@ -8,11 +8,12 @@ import { createHash, type Hash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { findDuplicateMember } from "../vendor/recorder/index.js";
 import type { WitnessReceipt } from "../witness.js";
+import { ERASED_TYPE, keyLines, readErased, type Erased } from "./erased.js";
 import { FILE_TYPE, readFileLine, type FileStart } from "./partial.js";
 import { countOf } from "./receipt.js";
-import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, readingKeyLine, type LogHeader, type SaltNode } from "./seal.js";
+import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, type LogHeader, type SaltNode } from "./seal.js";
 import { isObject, type Strings } from "./signed.js";
-import { EXIT, WitnessLogError, hashOf, type Identity, type Prefix } from "./state.js";
+import { EXIT, WitnessLogError, hashOf, writeOver, type Identity, type Prefix } from "./state.js";
 
 const ANCHOR = "witness.anchor/1";
 const ANCHOR_PROOF = "witness.anchor-proof/1";
@@ -35,17 +36,19 @@ export interface Evidence {
   files: FileStart[];
   names: { first: number; name: string }[];
   keys: SaltNode[];
-  // The last entry that the keys reach.
+  // Entries whose key gave way to the owner's line that they were erased.
+  erased: Map<number, Erased>;
+  // The last entry that the keys and those lines reach.
   keysThrough: number;
 }
 
-const nothing = (): Evidence => ({ receipts: [], proofs: [], handovers: [], statements: [], files: [], names: [], keys: [], keysThrough: 0 });
+const nothing = (): Evidence => ({ receipts: [], proofs: [], handovers: [], statements: [], files: [], names: [], keys: [], erased: new Map(), keysThrough: 0 });
 
 // Reads a proof file, one that somebody handed over (`given`), or the one beside a log, which
 // a program may be writing at this moment: there the last line may be half written.
 export function readEvidence(path: string, given: boolean): Evidence {
   const out = nothing();
-  const rows: { v: Row; line: number }[] = [];
+  const rows: { v: Row; line: number; text: string }[] = [];
   const text = readFileSync(path, "utf8");
   const lines = text.split("\n");
   lines.forEach((l, i) => {
@@ -60,7 +63,7 @@ export function readEvidence(path: string, given: boolean): Evidence {
     if (!isObject(v)) throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} is not JSON of the kind this file holds.`);
     const twice = findDuplicateMember(l);
     if (twice !== null) throw new WitnessLogError(EXIT.unreadable, `${path} line ${i + 1} names a member twice, so it could be read in two ways.`);
-    rows.push({ v, line: i + 1 });
+    rows.push({ v, line: i + 1, text: l });
   });
   const head = rows.find((r) => r.v["type"] === HEADER_TYPE);
   if (head !== undefined) {
@@ -77,7 +80,7 @@ export function readEvidence(path: string, given: boolean): Evidence {
     have.add(sig);
     out.receipts.push(r as WitnessReceipt);
   };
-  for (const { v, line } of rows) {
+  for (const { v, line, text: l } of rows) {
     switch (v["type"]) {
       case RECEIPT:
         take(v);
@@ -96,6 +99,13 @@ export function readEvidence(path: string, given: boolean): Evidence {
         }
         out.keysThrough = Math.max(out.keysThrough, Number(v["through"]));
         break;
+      case ERASED_TYPE: {
+        const e = out.header === undefined ? null : readErased(Buffer.from(l), logIdOf(out.header));
+        if (e === null) break;
+        out.erased.set(e.entry, e);
+        out.keysThrough = Math.max(out.keysThrough, e.entry);
+        break;
+      }
       case HANDOVER:
         out.handovers.push(v);
         break;
@@ -139,6 +149,7 @@ export function proofFileLogId(path: string): string | undefined {
   }
 }
 
+const KEY_RANGE = /"from":"(\d+)","through":"(\d+)"/;
 const KEY_LINE = `{"type":"${READING_KEY_TYPE}"`;
 const row = (o: object): string => JSON.stringify(o) + "\n";
 
@@ -179,6 +190,29 @@ export class ProofFile {
       this.read(b.toString("utf8"));
     }
     this.verified = sealed !== undefined && sealed.bytes <= b.length && hashOf(b.subarray(0, sealed.bytes)) === sealed.sha256 ? sealed.count : 0;
+    this.dropErased();
+  }
+
+  // Takes the keys of erased entries out, wherever a line still holds one. This is the only
+  // time that the file is written anew. Every other line stays as it is.
+  dropErased(): void {
+    const { header, salts, erased, privateKey } = this.id;
+    if (erased.size === 0) return;
+    let some = false;
+    const text = readFileSync(this.path, "utf8")
+      .split("\n")
+      .map((l) => {
+        if (!l.startsWith(KEY_LINE)) return l;
+        const [, from, through] = KEY_RANGE.exec(l)!.map(Number) as [number, number, number];
+        if (![...erased.keys()].some((n) => n >= from && n <= through)) return l;
+        some = true;
+        return keyLines(header, salts, erased, from, through, privateKey).join("\n");
+      })
+      .join("\n");
+    if (!some) return;
+    writeOver(this.path, Buffer.from(text));
+    this.hash = createHash("sha256").update(text);
+    this.bytes = Buffer.byteLength(text);
   }
 
   // The owner has the reading key itself, so of those lines only the reach matters.
@@ -198,6 +232,7 @@ export class ProofFile {
       const type = isObject(v) ? v["type"] : undefined;
       if (type === RECEIPT) this.receipts.push(v as WitnessReceipt);
       else if (type === ANCHOR_PROOF) this.proofs.push(v);
+      else if (type === ERASED_TYPE) this.keysThrough = Math.max(this.keysThrough, Number(v["entry"]));
       else if (type === HANDOVER) this.handovers.push(v);
       else if (type === FILE_TYPE) this.noted.add(Number(v["first"]));
       else if (type === ANCHOR) this.statements.add(v["signature"]);
@@ -215,7 +250,8 @@ export class ProofFile {
   // The keys for exactly the entries that a receipt adds go in one write with it.
   addReceipt(r: WitnessReceipt): void {
     const through = countOf(r);
-    const keys = through > this.keysThrough ? row(readingKeyLine(this.id.header, this.id.readingKey, this.keysThrough + 1, through, this.id.privateKey)) : "";
+    const { header, salts, erased, privateKey } = this.id;
+    const keys = keyLines(header, salts, erased, this.keysThrough + 1, through, privateKey).map((l) => l + "\n").join("");
     this.write(keys + row({ type: r["type"], ...r })); // `type` first, as lastReceipts looks for it
     this.keysThrough = Math.max(this.keysThrough, through);
     this.receipts.push(r);

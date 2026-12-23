@@ -4,10 +4,10 @@
 // unsigned one, or one at another place, is an entry like any other.
 
 import type { KeyObject } from "node:crypto";
-import { jcs, strictJsonParse } from "../vendor/recorder/index.js";
+import { jcs } from "../vendor/recorder/index.js";
 import type { WitnessReceipt } from "../witness.js";
 import { MAX_COUNT, SESSION_ID, logIdOf, type LogHeader } from "./seal.js";
-import { HEX32, TAGGED, allStrings, decimal, keyHash, keyHex, objectHash, signatureHolds, signatureOver, thumbprint, type Strings } from "./signed.js";
+import { HEX32, TAGGED, allStrings, decimal, keyHash, keyHex, objectHash, readLine, signatureHolds, signatureOver, thumbprint, type Strings } from "./signed.js";
 
 export const SUCCESSOR_TYPE = "witness.successor/1";
 export const PREDECESSOR_TYPE = "witness.predecessor/1";
@@ -20,13 +20,8 @@ export function isLogId(s: unknown): s is string {
 }
 
 function read(entry: Buffer, type: string): Strings | null {
-  if (!entry.includes(type)) return null;
-  try {
-    const v = strictJsonParse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(entry));
-    return allStrings(v) && v["type"] === type ? v : null;
-  } catch {
-    return null;
-  }
+  const v = readLine(entry, type);
+  return allStrings(v) ? v : null;
 }
 
 // The line that closes a log, to be written as its entry number `entry`. Signed with the
@@ -56,6 +51,8 @@ export interface Closing {
   recovery: boolean;
   // Entries after the closing line. The log was closed and went on: exit 10.
   after: number;
+  // Entries after it that only announce erasures.
+  notices?: number;
 }
 
 // The first valid closing line among a log's entries, the first of which is number `first`.
@@ -113,7 +110,7 @@ export function checkLink(newId: string, p: Predecessor, receipts: readonly Witn
   const says = `Entry 1 says that this log goes on from ${p.logId} after its entry ${p.entries}`;
   const no = (why: string): Link => ({ confirmed: false, later, text: `${says}. Not confirmed: ${why}` });
   if (!held) return no("the witness holds no such receipt for that log.");
-  const more = later > 0 ? ` The witness signed ${later} later receipt(s) for the old log: it went on after that.` : "";
+  const more = later > 0 ? ` The witness signed ${later} later receipt(s) for the old log: ${closing?.notices ? "after its end it announces erasures" : "it went on after that"}.` : "";
   // A log whose key is gone gets no receipt for its closing line, so that line stands
   // after the last receipt, and only a recovery key can vouch for it.
   const ends = closing != null && closing.successor === newId && closing.after === 0 && (p.reason === "closed" ? closing.entry === p.entries : closing.recovery && closing.entry > p.entries);

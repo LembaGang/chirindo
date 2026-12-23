@@ -2,7 +2,7 @@
 // every member but the signature, as 128 lowercase hex characters.
 
 import { createHash, createPublicKey, sign as edSign, verify as edVerify, type KeyObject } from "node:crypto";
-import { base64UrlNoPad, jcsBytes } from "../vendor/recorder/index.js";
+import { base64UrlNoPad, jcsBytes, strictJsonParse } from "../vendor/recorder/index.js";
 import { witnessPubFromRaw } from "../witness.js";
 import { tagged } from "./tree.js";
 
@@ -34,6 +34,19 @@ export function isObject(v: unknown): v is Record<string, unknown> {
 
 export function allStrings(v: unknown): v is Strings {
   return isObject(v) && Object.values(v).every((x) => typeof x === "string");
+}
+
+// An entry that is a JSON object of this type, or of any that begins with it when it ends in
+// a dot. Null for every other entry, and for one that names a member twice.
+export function readLine(entry: Buffer, type: string): Record<string, unknown> | null {
+  if (!entry.includes(type)) return null;
+  try {
+    const v = strictJsonParse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(entry));
+    if (!isObject(v) || typeof v["type"] !== "string") return null;
+    return v["type"] === type || (type.endsWith(".") && v["type"].startsWith(type)) ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 export function keyHex(key: KeyObject): string {

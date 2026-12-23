@@ -6,10 +6,12 @@
 import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync, type BigIntStats } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, gunzipSync } from "node:zlib";
+import { fromLaterVersion, readErased, readNotice, type Announced, type Erased } from "./erased.js";
+import { NONE } from "./seal.js";
 import { EXIT, WitnessLogError } from "./state.js";
 import type { Work } from "./store.js";
 import { SUCCESSOR_TYPE } from "./successor.js";
-import { HashList, contentHash } from "./tree.js";
+import { HASH, HashList, contentHash } from "./tree.js";
 
 const CHUNK = 1 << 18;
 const MAX_UNPACKED = 1 << 30;
@@ -53,10 +55,64 @@ export class EntrySplitter {
   }
 }
 
-export function hashesOf(entries: readonly Buffer[]): HashList {
-  const out = new HashList();
-  for (const e of entries) out.push(contentHash(e));
-  return out;
+// Entries by their hashes, and the text of those that may be lines of the package's own:
+// what these mean depends on the number that they stand at.
+export class Entries extends HashList {
+  private readonly own: { at: number; line: Buffer }[] = [];
+
+  static of(lines: readonly Buffer[]): Entries {
+    const out = new Entries();
+    out.take(lines);
+    return out;
+  }
+
+  take(lines: readonly Buffer[]): void {
+    for (const e of lines) {
+      if (e.includes('"witness.')) this.own.push({ at: this.length, line: Buffer.from(e) });
+      this.push(contentHash(e));
+    }
+  }
+
+  append(o: Entries): void {
+    for (const { at, line } of o.own) this.own.push({ at: this.length + at, line });
+    this.push(o.bytes);
+  }
+
+  override slice(from: number, to = this.length): Entries {
+    const out = new Entries(super.slice(from, to).bytes);
+    for (const { at, line } of this.own) if (at >= from && at < to) out.own.push({ at: at - from, line });
+    return out;
+  }
+
+  // Lines among these that say that an entry was erased, wherever they stand.
+  erasedLines(logId: string): Erased[] {
+    return this.own.map(({ line }) => readErased(line, logId)).filter((e) => e !== null);
+  }
+
+  // The erased entries among these, when the first is entry `first` of the log.
+  erased(first: number, logId: string): Map<number, Erased> {
+    const out = new Map<number, Erased>();
+    for (const { at, line } of this.own) {
+      const e = readErased(line, logId);
+      if (e?.entry === first + at) out.set(e.entry, e);
+      else if (e === null && fromLaterVersion(line, first + at, logId)) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: entry ${first + at} is a line of a kind that this version doesn't know, signed with the log's key. A newer version of the package made it: update the package.`);
+    }
+    return out;
+  }
+
+  // The erasures announced among these, each with the number of the entry that does so.
+  notices(first: number, logId: string): (Announced & { by: number })[] {
+    return this.own.flatMap(({ at, line }) => (readNotice(line, logId) ?? []).map((a) => ({ ...a, by: first + at })));
+  }
+
+  // As they are kept beside the log: an erased entry by the leaf that it states.
+  kept(first: number, logId: string): HashList {
+    const gone = this.own.length === 0 ? NONE : this.erased(first, logId);
+    if (gone.size === 0) return this;
+    const out = Buffer.from(this.bytes);
+    for (const [n, { leaf }] of gone) leaf.copy(out, (n - first) * HASH);
+    return new HashList(out);
+  }
 }
 
 export function* chunksOf(fd: number, from = 0, to = Infinity): Generator<Buffer> {
@@ -70,7 +126,7 @@ export function* chunksOf(fd: number, from = 0, to = Infinity): Generator<Buffer
 }
 
 export interface FileEntries {
-  hashes: HashList;
+  hashes: Entries;
   unfinished: Buffer; // bytes after the last newline
   first?: Buffer | undefined; // the first entry
   // Entries that may close the log, with their place among these, from 0.
@@ -81,7 +137,7 @@ export interface FileEntries {
 // last newline as an entry.
 export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
   const s = new EntrySplitter();
-  const hashes = new HashList();
+  const hashes = new Entries();
   const closing: FileEntries["closing"] = [];
   let first: Buffer | undefined;
   const take = (entries: Buffer[]): void => {
@@ -89,7 +145,7 @@ export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
     entries.forEach((e, i) => {
       if (e.includes(SUCCESSOR_TYPE)) closing.push({ at: hashes.length + i, entry: Buffer.from(e) });
     });
-    hashes.push(hashesOf(entries).bytes);
+    hashes.take(entries);
   };
   let fd = -1;
   try {
@@ -144,29 +200,53 @@ export function findEntry(paths: readonly string[], hash: Buffer): Buffer | null
   return null;
 }
 
-// The entries of a file that begins with exactly these, or null.
-export function* startsWith(path: string, seg: HashList): Work<HashList | null> {
+// The bytes of a file with other text in place of some entries, by their place from 0, and
+// what those said. Not one byte beside them changes.
+export function withEntries(all: Buffer, put: ReadonlyMap<number, string>): { bytes: Buffer; was: Map<number, Buffer> } {
+  const parts: Buffer[] = [];
+  const was = new Map<number, Buffer>();
+  let done = 0;
+  for (let at = 0, i = 0; at < all.length; ) {
+    const nl = all.indexOf(10, at);
+    let end = nl < 0 ? all.length : nl;
+    if (end > at && all[end - 1] === 13) end--;
+    if (end > at) {
+      const text = put.get(i++);
+      if (text !== undefined) {
+        was.set(i - 1, all.subarray(at, end));
+        parts.push(all.subarray(done, at), Buffer.from(text));
+        done = end;
+      }
+    }
+    at = nl < 0 ? all.length : nl + 1;
+  }
+  return { bytes: Buffer.concat([...parts, all.subarray(done)]), was };
+}
+
+// The entries of a file that begins with exactly these, kept as they are for the log's
+// entries from `first` on; or null.
+export function* startsWith(path: string, seg: HashList, first: number, logId: string): Work<Entries | null> {
   try {
-    if (seg.length > 0 && !beginsLike(path, seg)) return null;
+    if (seg.length > 0 && !beginsLike(path, seg, first, logId)) return null;
     const { hashes } = yield* entriesOf(path, true);
-    return hashes.sameUpTo(seg) === seg.length ? hashes : null;
+    return hashes.kept(first, logId).sameUpTo(seg) === seg.length ? hashes : null;
   } catch {
     return null; // can't be read, or is still being compressed
   }
 }
 
 // A look at the first part only: most files beside a log differ from the first line on.
-function beginsLike(path: string, seg: HashList): boolean {
+function beginsLike(path: string, seg: HashList, first: number, logId: string): boolean {
   const fd = openSync(path, "r");
-  let first: Buffer;
+  let part: Buffer;
   try {
     const b = Buffer.alloc(CHUNK);
-    first = b.subarray(0, readSync(fd, b, 0, CHUNK, 0));
+    part = b.subarray(0, readSync(fd, b, 0, CHUNK, 0));
   } finally {
     closeSync(fd);
   }
-  if (path.endsWith(".gz")) first = gunzipSync(first, { finishFlush: zlib.Z_SYNC_FLUSH, maxOutputLength: MAX_UNPACKED });
-  const some = hashesOf(new EntrySplitter().push(first));
+  if (path.endsWith(".gz")) part = gunzipSync(part, { finishFlush: zlib.Z_SYNC_FLUSH, maxOutputLength: MAX_UNPACKED });
+  const some = Entries.of(new EntrySplitter().push(part)).kept(first, logId);
   return some.sameUpTo(seg) === Math.min(some.length, seg.length);
 }
 

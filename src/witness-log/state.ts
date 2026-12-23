@@ -8,6 +8,7 @@
 //   closed.json      the log that this one goes on in.
 //   pace.json        how many receipts this log may still ask for right now.
 //   quota.json       how many a day the account's plan allows, as the witness says.
+//   erasing.json     the lines of an erasure that was begun and isn't finished.
 //   lock             held by the one process that asks for receipts.
 //
 // The receipts are in the proof file, <log name>.witness beside the log: see prooffile.ts.
@@ -17,11 +18,17 @@
 
 import { createHash, createHmac, createPrivateKey, generateKeyPairSync, randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import {
+  chmodSync,
+  chownSync,
+  closeSync,
   existsSync,
+  fsyncSync,
   linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -32,7 +39,8 @@ import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { checkWitnessBaseUrl, parseWitnessKeyArg } from "../witness.js";
 import { HEADLESS_ORACLE, type PinnedWitness } from "./pins.js";
-import { SESSION_ID, checkHeader, checkLogName, keysFromSecret, logIdOf, makeHeader, readingKeyHash, sessionIdOf, type LogHeader } from "./seal.js";
+import { keyLines, readErased, readKeyLines, type Erased } from "./erased.js";
+import { SALT_LEVELS, SESSION_ID, SaltSource, checkHeader, checkLogName, keysFromSecret, logIdOf, makeHeader, readingKeyHash, sessionIdOf, wholeTree, type LogHeader } from "./seal.js";
 import { HEX32, TAGGED, keyHex, thumbprint } from "./signed.js";
 
 export const URL_ENV = "CHIRINDO_WITNESS_URL";
@@ -54,9 +62,9 @@ export class WitnessLogError extends Error {
 }
 
 // One table: usage texts, README and spec say the same.
-export const EXIT = { ok: 0, usage: 2, unreachable: 3, unreadable: 4, waiting: 5, readingKey: 6, offline: 7, overdue: 8, changed: 10, shorter: 11 } as const;
+export const EXIT = { ok: 0, usage: 2, unreachable: 3, unreadable: 4, waiting: 5, readingKey: 6, offline: 7, overdue: 8, quiet: 9, changed: 10, shorter: 11, erased: 12 } as const;
 
-const WORST_FIRST = [EXIT.changed, EXIT.shorter, EXIT.usage, EXIT.unreadable, EXIT.readingKey, EXIT.unreachable, EXIT.waiting, EXIT.overdue, EXIT.offline] as const;
+const WORST_FIRST = [EXIT.changed, EXIT.shorter, EXIT.erased, EXIT.usage, EXIT.unreadable, EXIT.readingKey, EXIT.unreachable, EXIT.quiet, EXIT.waiting, EXIT.overdue, EXIT.offline] as const;
 export const worst = (...exits: readonly number[]): number => WORST_FIRST.find((e) => exits.includes(e)) ?? EXIT.ok;
 
 // A witness by its address and its keys.
@@ -104,7 +112,9 @@ export interface Identity extends LogId {
   logId: string;
   header: LogHeader;
   privateKey: KeyObject;
-  readingKey: Buffer;
+  // Its reading key, or once an entry was erased what is left of it: the keys of all others.
+  salts: SaltSource;
+  erased: Map<number, Erased>;
   // Its name under the secret in the environment, when it was made from one.
   secretName?: string;
   // The log that it goes on from, by its path.
@@ -141,10 +151,12 @@ export function loadIdentity(dir: string): Identity {
     const header = checkHeader(o["header"]);
     const privateKey = createPrivateKey({ key: o["jwk"] as never, format: "jwk" });
     const readingKey = Buffer.from(String(o["reading_key"]), "hex");
-    if (thumbprint(keyHex(privateKey)) !== header.kid || !HEX32.test(String(o["reading_key"])) || readingKeyHash(readingKey) !== header.reading_key_sha256) throw new Error("its keys aren't the header's");
+    const whole = o["reading_keys"] === undefined;
+    if (thumbprint(keyHex(privateKey)) !== header.kid || (whole && (!HEX32.test(String(o["reading_key"])) || readingKeyHash(readingKey) !== header.reading_key_sha256))) throw new Error("its keys aren't the header's");
     const witness = readWitness(o["witness"]);
     return {
-      kid: header.kid, sessionId: sessionIdOf(header), logId: logIdOf(header), header, privateKey, readingKey, witness,
+      kid: header.kid, sessionId: sessionIdOf(header), logId: logIdOf(header), header, privateKey, witness,
+      ...(whole ? { salts: new SaltSource([wholeTree(readingKey)]), erased: new Map<number, Erased>() } : readKeyLines(o["reading_keys"], header)),
       ...(typeof o["secret_name"] === "string" ? { secretName: o["secret_name"] } : {}),
       ...(typeof o["before"] === "string" ? { before: o["before"] } : {}),
     };
@@ -238,7 +250,7 @@ function make(o: Start, k: NewKeys): { identity: Identity; created: boolean } {
   if (o.expect !== undefined && logId !== o.expect.trim()) {
     throw new WitnessLogError(EXIT.unreadable, `NOT DONE: --id says ${o.expect}, and ${dir}, which held that log's key, isn't there. Going on would start another record. Bring the folder back.`);
   }
-  const id: Identity = { kid: header.kid, sessionId: sessionIdOf(header), logId, header, privateKey: k.privateKey, readingKey: k.readingKey, witness: o.choice ?? HEADLESS_ORACLE, ...(k.secretName === undefined ? {} : { secretName: k.secretName }), ...(o.before === undefined ? {} : { before: o.before }) };
+  const id: Identity = { kid: header.kid, sessionId: sessionIdOf(header), logId, header, privateKey: k.privateKey, salts: new SaltSource([wholeTree(k.readingKey)]), erased: new Map(), witness: o.choice ?? HEADLESS_ORACLE, ...(k.secretName === undefined ? {} : { secretName: k.secretName }), ...(o.before === undefined ? {} : { before: o.before }) };
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeIdentity(dir, id);
   // Keeps the key out of a commit made with `git add .`.
@@ -253,13 +265,34 @@ function writeIdentity(dir: string, id: Identity): void {
     note: "Private. Whoever holds this file can put a false state of this log on record, and can test guesses at its entries. Keep it out of git and out of anything you hand over.",
     header: id.header,
     jwk: id.privateKey.export({ format: "jwk" }),
-    reading_key: id.readingKey.toString("hex"),
+    ...(id.salts.whole !== undefined ? { reading_key: id.salts.whole.toString("hex") } : { reading_keys: keyLines(id.header, id.salts, id.erased, 1, 2 ** SALT_LEVELS, id.privateKey).map((l) => JSON.parse(l) as object) }),
     ...(id.secretName === undefined ? {} : { secret_name: id.secretName }),
     ...(id.before === undefined ? {} : { before: id.before }),
     witness: w === HEADLESS_ORACLE ? { name: w.name, url: w.url } : w,
     created_at: new Date().toISOString(),
   };
-  replaceFile(dir, "key.json", JSON.stringify(doc, null, 2) + "\n");
+  replaceFile(dir, "key.json", JSON.stringify(doc, null, 2) + "\n", true);
+}
+
+// Forgets the salts of erased entries for good. The rest of the log goes on.
+export function dropSalts(dir: string, id: Identity, erased: readonly Erased[]): void {
+  for (const e of erased) {
+    id.salts.drop(e.entry);
+    id.erased.set(e.entry, e);
+  }
+  writeIdentity(dir, id);
+}
+
+// The lines of an erasure that was begun, until all of it is done.
+export function writeErasing(dir: string, erased: readonly Erased[]): void {
+  if (erased.length === 0) rmSync(file(dir, "erasing.json"), { force: true });
+  else replaceFile(dir, "erasing.json", JSON.stringify(erased.map((e) => e.line)) + "\n", true);
+}
+
+export function readErasing(dir: string, logId: string): Erased[] {
+  if (!existsSync(file(dir, "erasing.json"))) return [];
+  const lines = JSON.parse(readFileSync(file(dir, "erasing.json"), "utf8")) as string[];
+  return lines.map((l) => readErased(Buffer.from(l), logId)).filter((e) => e !== null);
 }
 
 // Written beside and renamed, so a stopped process never leaves half a file. The
@@ -273,6 +306,33 @@ export function replaceFile(dir: string, name: string, text: string | Buffer, fl
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;
+  }
+}
+
+// Puts other content in the place of a file that others read: they get all of the old one
+// or all of the new one. It keeps its owner, its mode and its time, which rotation goes by.
+export function writeOver(path: string, bytes: Buffer): void {
+  const real = realpathSync(path);
+  const st = statSync(real);
+  const mode = st.mode & 0o7777;
+  const tmp = join(dirname(real), `.${basename(real)}.erasing`);
+  rmSync(tmp, { force: true }); // of a run that was stopped
+  try {
+    writeFileSync(tmp, bytes, { mode, flag: "wx", flush: true });
+    chmodSync(tmp, mode);
+    if (st.uid !== process.getuid?.() || st.gid !== process.getgid?.()) chownSync(tmp, st.uid, st.gid);
+    utimesSync(tmp, st.atime, st.mtime);
+    renameSync(tmp, real);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  try {
+    const fd = openSync(dirname(real), "r");
+    fsyncSync(fd);
+    closeSync(fd);
+  } catch {
+    /* not on this system */
   }
 }
 

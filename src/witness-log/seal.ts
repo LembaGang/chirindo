@@ -78,7 +78,7 @@ function below(n: SaltNode, from: number, entries: number): Buffer {
 }
 
 // The fewest keys that give the salts of entries `from` to `through` and of no others.
-export function keysFor(readingKey: Buffer, from: number, through: number): SaltNode[] {
+export function keysFor(source: Buffer | SaltSource, from: number, through: number): SaltNode[] {
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(through) || from < 1 || through < from || through > ALL) throw new Error("no such entries");
   const out: SaltNode[] = [];
   const go = (n: SaltNode): void => {
@@ -88,7 +88,7 @@ export function keysFor(readingKey: Buffer, from: number, through: number): Salt
     go({ from: n.from, entries: half, key: child(n.key, 0) });
     go({ from: n.from + half, entries: half, key: child(n.key, 1) });
   };
-  go(wholeTree(readingKey));
+  for (const n of source instanceof SaltSource ? source.nodes : [wholeTree(source)]) go(n);
   return out;
 }
 
@@ -96,7 +96,7 @@ export function keysFor(readingKey: Buffer, from: number, through: number): Salt
 // ranges that a proof file holds.
 export class SaltSource {
   // In order and apart from each other.
-  private readonly nodes: SaltNode[] = [];
+  readonly nodes: SaltNode[] = [];
 
   constructor(nodes: Iterable<SaltNode>) {
     for (const n of [...nodes].sort((a, b) => a.from - b.from || b.entries - a.entries)) {
@@ -106,7 +106,21 @@ export class SaltSource {
     }
   }
 
-  private find(entry: number): SaltNode | undefined {
+  // The reading key itself, when this holds it.
+  get whole(): Buffer | undefined {
+    return this.nodes[0]?.entries === ALL ? this.nodes[0].key : undefined;
+  }
+
+  // Forgets one entry's salt for good: the keys above it give way to those beside its path.
+  drop(entry: number): void {
+    const at = this.place(entry);
+    const n = this.nodes[at];
+    if (n === undefined || entry >= n.from + n.entries) return;
+    this.nodes.splice(at, 1, ...(entry > n.from ? keysFor(new SaltSource([n]), n.from, entry - 1) : []), ...(entry < n.from + n.entries - 1 ? keysFor(new SaltSource([n]), entry + 1, n.from + n.entries - 1) : []));
+  }
+
+  // The last node that begins at `entry` or before it; -1 when there is none.
+  private place(entry: number): number {
     let lo = 0;
     let hi = this.nodes.length;
     while (lo < hi) {
@@ -114,7 +128,11 @@ export class SaltSource {
       if (this.nodes[mid]!.from <= entry) lo = mid + 1;
       else hi = mid;
     }
-    const n = this.nodes[lo - 1];
+    return lo - 1;
+  }
+
+  private find(entry: number): SaltNode | undefined {
+    const n = this.nodes[this.place(entry)];
     return n !== undefined && entry < n.from + n.entries ? n : undefined;
   }
 
@@ -150,15 +168,21 @@ export class SaltSource {
   }
 }
 
+// The leaves of entries that were erased, by the entry's number.
+export type Leaves = ReadonlyMap<number, { leaf: Buffer }>;
+export const NONE: Leaves = new Map();
+
 export const entryHash = (entry: Buffer): Buffer => sha256(entry);
 export const sealedLeaf = (salt: Buffer, hashOfEntry: Buffer): Buffer => sha256(ZERO, salt, hashOfEntry);
 
 // Adds the entries after `tree.size`, given as SHA-256 of their bytes, up to the first one
-// that no key was given for: its number, or null when there is none. Stops now and then.
-export function* sealInto(tree: LogTree, contents: HashList, salts: SaltSource): Generator<void, number | null> {
+// that no key was given for: its number, or null when there is none. The leaf of an entry
+// that was erased is known as it is. Stops now and then.
+export function* sealInto(tree: LogTree, contents: HashList, salts: SaltSource, erased: Leaves = NONE): Generator<void, number | null> {
   for (const salt of salts.walk(tree.size + 1, contents.length)) {
-    if (salt === null) return tree.size + 1;
-    tree.add(sealedLeaf(salt, contents.at(tree.size)));
+    const known = erased.get(tree.size + 1);
+    if (salt === null && known === undefined) return tree.size + 1;
+    tree.add(known?.leaf ?? sealedLeaf(salt!, contents.at(tree.size)));
     if (tree.size % 4096 === 0) yield;
   }
   return null;
@@ -176,7 +200,7 @@ export interface ReadingKeyLine {
 
 // What an owner hands over so that entries `from` to `through` can be compared. With
 // `through` 2^40 it holds the reading key itself, and so every future entry.
-export function readingKeyLine(h: LogHeader, readingKey: Buffer, from: number, through: number, key: KeyObject): ReadingKeyLine {
+export function readingKeyLine(h: LogHeader, readingKey: Buffer | SaltSource, from: number, through: number, key: KeyObject): ReadingKeyLine {
   const o = {
     type: READING_KEY_TYPE as typeof READING_KEY_TYPE,
     log_id: logIdOf(h),
