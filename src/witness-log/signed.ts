@@ -34,7 +34,7 @@ export function isObject(v: unknown): v is Record<string, unknown> {
 }
 
 // Half a surrogate pair is no text: RFC 8785 has no bytes for it.
-const HALF = /[\ud800-\udfff]/u;
+export const HALF = /[\ud800-\udfff]/u;
 
 export function allStrings(v: unknown): v is Strings {
   return isObject(v) && Object.entries(v).every(([k, x]) => typeof x === "string" && !HALF.test(x) && !HALF.test(k));

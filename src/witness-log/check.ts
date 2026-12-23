@@ -5,7 +5,7 @@
 // gives the first line, the verdict and the exit code. Which witness is asked is up to
 // whoever checks, never to a file that came with the log.
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { NoList, receiptPages, type WitnessReceipt } from "../witness.js";
 import { batchWarning, batchesAfter, twoAmong } from "./batches.js";
@@ -163,7 +163,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   return finish(await compareLog(o, await listOf(o.witness, o.id, o)));
 }
 
-type Listed = { rows: readonly unknown[] } | { why: string };
+type Listed = { rows: readonly unknown[] } | { none: Found };
 
 // Asks the witness for the log's receipts, and then for the changes of its key.
 async function listOf(witness: KnownWitness, id: LogId, o: Pick<CheckInput, "offline" | "onWait">, latest = false): Promise<Listed> {
@@ -176,17 +176,16 @@ async function listOf(witness: KnownWitness, id: LogId, o: Pick<CheckInput, "off
       // Each receipt is for more entries than the one before. Some room for a witness that
       // contradicts itself, which is to be shown.
       const newest = countOf((rows.at(-1) ?? {}) as WitnessReceipt);
-      if (rows.length > 2 * newest + 1_000) return { why: `its list is longer than a log of ${newest} entries can have` };
+      if (rows.length > 2 * newest + 1_000) return { none: not(EXIT.unreadable, `the witness's list can't be used: it is longer than a log of ${newest} entries can have. Ask the witness why.`) };
     }
   } catch (e) {
-    if (e instanceof NoList) return { why: escaped(e.message) };
+    if (e instanceof NoList) return { none: not(EXIT.unreachable, `the witness could not be asked (${escaped(e.message)}).`) };
     throw e;
   }
   await witness.ask();
   return { rows };
 }
 
-const unasked = (why: string, how = ""): Found => not(EXIT.unreachable, `the witness could not be asked (${why}).${how}`);
 const KEYS_UNASKED: Found = not(EXIT.unreachable, "it isn't known whether the witness's signing key has been replaced since: the witness gave no answer to that. If a key was stolen, only that answer shows it. Check again later.");
 
 function age(facts: Facts, maxAgeMs: number): Found {
@@ -206,8 +205,8 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   const found: Found[] = [];
   const notes: string[] = [];
   const seen: Seen = { facts, found, notes };
-  if ("why" in list) {
-    found.push(unasked(list.why, ` With the log's proof file (${quoted(o.proofFile ?? "<log>.witness")}) it can be checked without the witness: --offline.`));
+  if ("none" in list) {
+    found.push({ ...list.none, more: [`With the log's proof file, ${quoted(o.proofFile ?? "<log>.witness")}, it can be checked without the witness: --offline.`] });
     return seen;
   }
   if (!offline && !witness.asked) found.push(KEYS_UNASKED);
@@ -670,7 +669,7 @@ export async function checkSilence(q: { id: string; maxAgeMs: number; witness?: 
   const found: Found[] = [];
   const notes: string[] = [];
   const list = await listOf(witness, id, q, true);
-  if ("why" in list) found.push(unasked(list.why));
+  if ("none" in list) found.push(list.none);
   else {
     if (!witness.asked) found.push(KEYS_UNASKED);
     const { judged, aside } = await sortOut({ id, witness }, list.rows.slice(-1));
@@ -699,6 +698,7 @@ export async function checkFiles(q: CheckRequest): Promise<FilesResult> {
 // private folder, which a file handed over with the log may not stand in for.
 interface Beside {
   id: LogId;
+  read: string; // the proof file as it was read: when, and how long it was
   ev: Evidence | null;
   own: Identity | undefined;
   header: LogHeader | undefined;
@@ -706,8 +706,11 @@ interface Beside {
   erased: Map<number, Erased>;
 }
 
-function readBeside(q: CheckRequest): Beside {
+function readBeside(q: CheckRequest, last?: Beside): Beside {
   const log = q.paths.at(-1)!;
+  const st = statSync(q.receipts ?? proofFileFor(log), { throwIfNoEntry: false });
+  const read = `${st?.ino} ${st?.mtimeMs} ${st?.size}`;
+  if (last !== undefined && last.own === undefined && last.read === read) return last;
   const dir = stateDirFor(log);
   let ev: Evidence | null = q.receipts === undefined ? evidenceBeside(log) : readEvidence(q.receipts, true);
   if (q.receipts !== undefined && ev!.receipts.length === 0) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: ${quoted(q.receipts)} holds no receipts.`);
@@ -732,7 +735,7 @@ function readBeside(q: CheckRequest): Beside {
     for (const [n, e] of k.erased) erased.set(n, e);
   }
   try {
-    return { id, ev, own, header, erased: own?.erased ?? erased, salts: own !== undefined ? own.salts : keys.length > 0 || erased.size > 0 ? new SaltSource(keys) : null };
+    return { id, read, ev, own, header, erased: own?.erased ?? erased, salts: own !== undefined ? own.salts : keys.length > 0 || erased.size > 0 ? new SaltSource(keys) : null };
   } catch (e) {
     throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${(e as Error).message}. Ask the log's owner for the proof file again.`);
   }
@@ -760,7 +763,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>): Promise<FilesRes
   for (let again = false; ; again = true) {
     files = [];
     for (const [i, p] of q.paths.entries()) files.push(await readLog(p, i < q.paths.length - 1));
-    beside = readBeside(q);
+    beside = readBeside(q, beside);
     const { ev, own, salts, erased } = beside;
     const entries = new Entries();
     for (const f of files) entries.append(f.hashes);
@@ -828,9 +831,9 @@ async function goOnFrom(q: CheckRequest, id: LogId, witness: KnownWitness, files
   const oldId = parseLogId(p.logId);
   const old = path === undefined || visited.size >= MAX_LOGS ? undefined : await checkOne({ paths: [path], id: p.logId, witness: q.witness, offline: q.offline, before: q.before, onWait: q.onWait }, visited);
   const list: Listed = old !== undefined ? { rows: old.used ?? [] } : await listOf(witness, oldId, q);
-  const receipts = "why" in list ? [] : judgeReceipts(witness.history, list.rows.filter((r) => receiptFault(r, oldId, witness) === null) as WitnessReceipt[]).good;
-  if ("why" in list || old?.exit === EXIT.unreachable) found.push(unasked("why" in list ? list.why : "see below", ` Entry 1 says that this log goes on from ${p.logId}, and nothing is known of that one.`));
-  else if (receipts.length === 0 && q.offline === true) found.push(notConfirmed(`Entry 1 says that this log goes on from ${p.logId} after its entry ${p.entries}. The witness was not asked about that log.`));
+  const receipts = "none" in list ? [] : judgeReceipts(witness.history, list.rows.filter((r) => receiptFault(r, oldId, witness) === null) as WitnessReceipt[]).good;
+  if ("none" in list) found.push({ ...list.none, more: [`Entry 1 says that this log goes on from ${p.logId}, and nothing is known of that one.`] });
+  else if (receipts.length === 0 && (q.offline === true || old?.exit === EXIT.unreachable)) found.push(notConfirmed(`Entry 1 says that this log goes on from ${p.logId} after its entry ${p.entries}. The witness was not asked about that log.`));
   else {
     const link = checkLink(`${id.kid}/${id.sessionId}`, p, receipts, old === undefined ? undefined : (old.closing ?? null));
     facts.predecessor.confirmed = link.confirmed;

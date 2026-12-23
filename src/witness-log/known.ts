@@ -74,8 +74,9 @@ export class KnownWitness {
       const rows = from.get(key) ?? [];
       from.delete(key);
       for (const s of rows) {
+        if (!this.pledged.has(keyHash(s["to_key"] ?? ""))) continue;
         const hash = objectHash(s);
-        if (this.seen.has(hash) || !this.pledged.has(keyHash(s["to_key"] ?? "")) || handoverFault(s, this.pins.name) !== null) continue;
+        if (this.seen.has(hash) || handoverFault(s, this.pins.name) !== null) continue;
         this.seen.set(hash, s);
         this.pledged.add(s["next_key_sha256"]!);
         keys.push(s["to_key"]!);

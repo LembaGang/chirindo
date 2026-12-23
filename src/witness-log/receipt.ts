@@ -13,7 +13,7 @@ import type { KnownWitness } from "./known.js";
 import { readOts, type BitcoinClaim } from "./ots.js";
 import { quoted } from "./say.js";
 import { MAX_COUNT, sealedLeaf } from "./seal.js";
-import { HEX32, allStrings, decimal, isObject, isTime, objectHash, type Strings } from "./signed.js";
+import { HALF, HEX32, allStrings, decimal, isObject, isTime, objectHash, type Strings } from "./signed.js";
 import { parseLogId, type LogId } from "./state.js";
 import { contentHash, leafHash, rootFromPath, tagged, untag, type HashTree } from "./tree.js";
 
@@ -153,7 +153,9 @@ export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: KnownWit
   if (!(Date.parse(createdAt) >= Date.parse(receipt["received_at"]!))) throw new Error("its batch is dated before the receipt");
   if (ots["proof_base64"] === null || ots["proof_base64"] === undefined) return { ...base, status: "failed", claims: [] };
   if (typeof ots["proof_base64"] !== "string") throw new Error("its timestamp part is malformed");
-  const read = readOts(Buffer.from(ots["proof_base64"], "base64"));
+  const file = Buffer.from(ots["proof_base64"], "base64");
+  if (file.toString("base64") !== ots["proof_base64"]) throw new Error("its timestamp part is malformed");
+  const read = readOts(file);
   if (read.digest !== createHash("sha256").update(jcsBytes(b)).digest("hex")) throw new Error("its timestamp is for something else");
   // What the proof ends in decides, not the status the witness reports.
   return { ...base, status: read.bitcoin.length > 0 ? "complete" : "pending", claims: read.bitcoin };
@@ -198,7 +200,7 @@ export function checkActionReceipt(o: unknown, w: KnownWitness, given?: Buffer, 
   if (root === null || tagged(root) !== r["last_entry_hash"]) throw new Error("its proof does not lead to what the witness signed");
   const { salt, entry_text: text } = o;
   if (salt !== undefined && (typeof salt !== "string" || !HEX32.test(salt))) throw new Error("its salt is malformed");
-  if (text !== undefined && (typeof text !== "string" || /[\r\n]/.test(text))) throw new Error("the entry in it is not one line of text");
+  if (text !== undefined && (typeof text !== "string" || text === "" || HALF.test(text) || /[\r\n]/.test(text))) throw new Error("the entry in it is not one line of text");
   const inside = text === undefined ? undefined : Buffer.from(text, "utf8");
   const fits = (e: Buffer): boolean => sealedLeaf(Buffer.from(salt as string, "hex"), contentHash(e)).equals(leaf);
   if (salt !== undefined && inside !== undefined && !fits(inside)) throw new Error("the entry in it is not the one this receipt is for");

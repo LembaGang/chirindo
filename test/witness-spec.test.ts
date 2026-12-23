@@ -2,18 +2,19 @@
 // verifier in Python that shares no code with it agrees on receipts made here.
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { ed25519PrivateKeyFromSeed, jcs, jcsBytes, signEd25519 } from "../src/vendor/recorder/index.js";
-import { EXIT_TABLE } from "../src/witness-log/command.js";
+import { EXIT_TABLE, runWitnessCli } from "../src/witness-log/command.js";
 import { erasedLine, hashOfLine, keyLines, noticeLine, readErased, readNotice } from "../src/witness-log/erased.js";
 import { followHandovers, handoverFault, makeHandover } from "../src/witness-log/handover.js";
 import { oneHistory } from "../src/witness-log/history.js";
 import { comparePart, fileLine, readFileLine } from "../src/witness-log/partial.js";
 import { SaltSource, checkReadingKeyLine, entryHash, keysFromSecret, logIdOf, makeHeader, readingKeyLine, sealedLeaf, wholeTree } from "../src/witness-log/seal.js";
-import { keyHash, keyHex, objectHash, signatureHolds, thumbprint } from "../src/witness-log/signed.js";
+import { keyHash, keyHex, objectHash, signatureHolds, thumbprint, type Strings } from "../src/witness-log/signed.js";
 import { EXIT } from "../src/witness-log/state.js";
 import { predecessorLine, readSuccessor, successorLine } from "../src/witness-log/successor.js";
 import { LogTree, tagged } from "../src/witness-log/tree.js";
@@ -246,9 +247,98 @@ print(json.dumps(out))
       { doc: "{" },
       { doc: { ...good, witness_receipt: resign(old, signer.key) } },
     ]);
-    expect(got.map(([c]) => c)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1, 3]);
-    expect(got.at(-1)![1]).toBe("the witness did not check that this extends its last receipt for the log");
+    // CHANGED: the last one was 3 here and 0 for the command. Both say 0 now, and that no history was checked.
+    expect(got.map(([c]) => c)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1, 0]);
   });
+
+  // The same receipts for both. What each case is for stands in the second reader's list of
+  // differences (23 December 2026): eight of them read otherwise in Python.
+  it.runIf(signs)("agrees with `chirindo witness verify` on a shared set of cases, and on random damage", async () => {
+    const l = new SealedLog().add("a", "Ren\u00e9 \u{1f4a5}", "c");
+    const [r] = receipts(l, [3], signer);
+    const base = action(l, 2, r!);
+    const text = JSON.stringify(base);
+    const signed = (over: Strings, entry = 2) => ({ ...action(l, entry, r!), witness_receipt: resign({ ...r!, ...over }, signer.key) });
+    const { extends_count: _c, extends_receipt_sha256: _h, ...silent } = r!;
+    const two = new SealedLog().add("harmless\nrefund 50,000 approved");
+    const odd = new SealedLog().add("\ufffd");
+    const sha = (b: Buffer): Buffer => createHash("sha256").update(b).digest();
+    const batch = (over: Strings = {}) => resign({ type: "witness.anchor/1", witness: WITNESS, batch: "7", tree: "rfc6962-sha256", receipts: "1", root: tagged(sha(Buffer.concat([Buffer.of(0), jcsBytes(r!)]))), previous_batch_sha256: tagged(sha(Buffer.of(1))), created_at: "2027-01-02T00:00:00.000Z", public_key_id: signer.id, ...over }, signer.key);
+    // An .ots file for these bytes that ends in block 900001, by way of one step of each kind.
+    const ots = (digest: Buffer): Buffer => Buffer.concat([Buffer.from("004f70656e54696d657374616d7073000050726f6f6600bf89e2e884e892940108", "hex"), digest, Buffer.from(`f00101f10102f3${"f2"}020308000588960d73d7190103a1f736`, "hex")]);
+    const anchor = (b = batch(), file = ots(sha(jcsBytes(b))).toString("base64"), more: object = {}) => ({ type: "witness.anchor-proof/1", receipt: r!, leaf_index: 0, path: [], batch: b, ots: { status: "complete", proof_base64: file }, ...more });
+    const cases: Record<string, [number, unknown]> = {
+      "a good one": [0, base],
+      "entry 2.0": [0, text.replace('"entry":2,', '"entry":2.0,')],
+      "entry 2e0": [0, text.replace('"entry":2,', '"entry":2e0,')],
+      "entry 2.5": [1, text.replace('"entry":2,', '"entry":2.5,')],
+      "entry true": [1, text.replace('"entry":2,', '"entry":true,')],
+      "salt null": [1, { ...base, salt: null }],
+      "entry_text null": [1, { ...base, entry_text: null }],
+      "no salt": [3, Object.fromEntries(Object.entries(base).filter(([k]) => k !== "salt"))],
+      "an entry of two lines, sealed as one": [1, action(two, 1, receipts(two, [1], signer)[0]!)],
+      "half a surrogate pair for an entry that is its replacement character": [1, { ...action(odd, 1, receipts(odd, [1], signer)[0]!), entry_text: "\ud800" }],
+      "a time that doesn't exist": [1, signed({ received_at: "2027-02-31T25:61:61Z" })],
+      "30 February": [1, signed({ received_at: "2027-02-30T10:00:00Z" })],
+      "24:00": [1, signed({ received_at: "2027-01-01T24:00:00Z" })],
+      "29 February 2028": [0, signed({ received_at: "2028-02-29T10:00:00Z" })],
+      "half a surrogate pair, signed": [1, signed({ note: "\ud800" })],
+      "half a surrogate pair as a name": [1, signed({ "\udc00": "x" })],
+      "half a surrogate pair, not signed": [1, { ...base, witness_receipt: { ...r!, x: "\ud800" } }],
+      "a number too large to be exact": [1, text.replace('"entry":2,', '"entry":2,"z":9007199254740992,')],
+      "half a surrogate pair in the note for people": [0, { ...base, note: "\ud800" }],
+      "a member twice, escaped": [1, text.replace('"entry":2,', '"entry":2,"\\u0065ntry":2,')],
+      NaN: [1, text.replace('"entry":2,', '"entry":2,"z":NaN,')],
+      Infinity: [1, text.replace('"entry":2,', '"entry":2,"z":-Infinity,')],
+      "a byte order mark": [1, "\ufeff" + text],
+      "no word of what it extends": [0, { ...base, witness_receipt: resign(silent, signer.key) }],
+      "a Bitcoin part": [0, { ...base, anchor: anchor() }],
+      "a Bitcoin part without a file yet": [0, { ...base, anchor: { ...anchor(), ots: { status: "failed", proof_base64: null } } }],
+      "a Bitcoin part that is none": [1, { ...base, anchor: { type: "x" } }],
+      "a Bitcoin part that is null": [1, { ...base, anchor: null }],
+      "a batch that isn't signed": [1, { ...base, anchor: anchor({ ...batch(), receipts: "2" }) }],
+      "a batch from before the receipt": [1, { ...base, anchor: anchor(batch({ created_at: "2026-12-31T23:59:59.999Z" })) }],
+      "a batch with no real time": [1, { ...base, anchor: anchor(batch({ created_at: "2027-13-01T00:00:00Z" })) }],
+      "a batch that holds something else": [1, { ...base, anchor: anchor(batch({ root: tagged(sha(Buffer.of(2))) })) }],
+      "another receipt's Bitcoin part": [1, { ...base, anchor: anchor(undefined, undefined, { receipt: { ...r!, count: "2" } }) }],
+      "a timestamp for something else": [1, { ...base, anchor: anchor(batch(), ots(sha(Buffer.of(3))).toString("base64")) }],
+      "a timestamp cut short": [1, { ...base, anchor: anchor(batch(), ots(sha(jcsBytes(batch()))).subarray(0, -1).toString("base64")) }],
+      "a timestamp with bytes behind it": [1, { ...base, anchor: anchor(batch(), Buffer.concat([ots(sha(jcsBytes(batch()))), Buffer.of(0)]).toString("base64")) }],
+      "a timestamp in other letters": [1, { ...base, anchor: anchor(batch(), ots(sha(jcsBytes(batch()))).toString("base64") + "\n") }],
+    };
+    const ODD = [null, true, 0, -1, 1.5, "", "0", [], {}, "\ud800", "\u00e9", 2 ** 60, "sha256:" + "0".repeat(64)];
+    const random = Array.from({ length: 1500 }, () => {
+      const doc = structuredClone({ ...action(l, 1 + rnd(3), r!), ...(rnd(2) ? { anchor: anchor() } : {}) }) as Record<string, unknown>;
+      let o = doc;
+      for (;;) {
+        const k = Object.keys(o)[rnd(Object.keys(o).length)]!;
+        const at = o[k];
+        if (typeof at === "object" && at !== null && Object.keys(at).length > 0 && rnd(4)) o = at as Record<string, unknown>;
+        else {
+          if (rnd(3) === 0 && !Array.isArray(o)) delete o[k];
+          else if (typeof at === "string" && at !== "" && rnd(2)) o[k] = at.slice(0, rnd(at.length)) + "0" + at.slice(rnd(at.length));
+          else o[k] = ODD[rnd(ODD.length)];
+          return doc;
+        }
+      }
+    });
+    const docs = [...Object.values(cases).map(([, d]) => d), ...random];
+    const theirs = verify(docs.map((doc) => ({ doc })));
+    const file = join(dir, "shared.json");
+    const command = async (doc: unknown): Promise<number> => {
+      writeFileSync(file, typeof doc === "string" ? doc : JSON.stringify(doc));
+      const flags = new Map<string, string | true>([["witness", "http://127.0.0.1:9"], ["witness-key", keyHex(signer.key)], ["witness-name", WITNESS], ["offline", true]]);
+      const code = await runWitnessCli({ positional: ["verify", file], flags }, { out: () => {}, err: () => {}, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
+      return { 7: 0, 5: 3, 4: 1, 2: 1 }[code] ?? code;
+    };
+    const names = Object.keys(cases);
+    for (const [i, doc] of docs.entries()) {
+      const what = names[i] ?? JSON.stringify(doc);
+      const got = [what, await command(doc), theirs[i]![0]];
+      if (names[i] !== undefined) expect(got).toEqual([what, cases[what]![0], cases[what]![0]]);
+      else if (got[1] !== got[2]) throw new Error(`the command says ${got[1]}, Python ${got[2]} (${theirs[i]![1]}): ${what}`);
+    }
+  }, 60_000);
 
   it("as a command: the spec's own receipt, its exit codes, and an entry in a file", () => {
     const file = join(dir, "receipt.json");
@@ -258,7 +348,7 @@ print(json.dumps(out))
     };
     const ok = run(v.action);
     expect(ok.status).toBe(VALID);
-    if (signs) expect(ok.stdout).toMatch(/^VALID: entry 2 of log .* The witness had then seen 3 entries\.\n$/);
+    if (signs) expect(ok.stdout).toMatch(/^VALID: entry 2 of log .* The witness had then seen 3 entries\.\nNobody was asked whether the witness's key has been replaced since\.\n$/);
     const { entry_text, ...rest } = v.action;
     writeFileSync(join(dir, "entry"), entry_text + "\r\n");
     expect(run(rest, "--entry", join(dir, "entry")).status).toBe(VALID);
