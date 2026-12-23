@@ -364,7 +364,7 @@ def main():
         for p in open_points:
             print(f"- {p}")
         return 3
-    print(f"VALID: {where}. The witness had then seen {facts['count']} entries.")
+    print(f"VALID: {where}. The witness had then signed for a log of {facts['count']} entries.")
     if not facts["one_history"]:
         print("The witness did not say that it checked this against its last receipt for the log.")
     if facts["blocks"]:

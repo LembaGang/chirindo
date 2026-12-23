@@ -163,7 +163,7 @@ without `consistency`. A receipt is never signed again. This holds for every `wl
 | `witness` | the witness's name |
 | `received_at` | when the witness stored the checkpoint. Never earlier than in the receipt it extends |
 | `kid`, `session_id`, `count`, `last_entry_hash` | the checkpoint's; `count` as a decimal string |
-| `checkpoint_ts` | the checkpoint's `ts` |
+| `checkpoint_ts` | the checkpoint's `ts`: the sender's own time. The witness checks its form and nothing else |
 | `checkpoint_sha256` | the hash of the checkpoint, `sig` included |
 | `fork` | `"false"` |
 | `public_key_id` | the ID of the witness's key that signed this |
@@ -646,7 +646,9 @@ confirmed. The witness knows the same and the address that the requests came fro
 
 ## 12. What it doesn't show
 
-- Whatever the agent did and never wrote to the log, and whether an entry is true.
+- **An action, or a whole run, that was never written to the log.** The log still reads as unchanged. Only a count from a second source shows it, such as the
+  payment provider's list or the scheduler's.
+- Whether an entry is true. The times and names in it are its writer's word.
 - An entry between the moment it is written and the witness's next receipt. A tool must be able to say which entries still wait.
 - Changes made before an entry's first receipt.
 - A second log, or a log started again under a new ID. That is why the ID is handed over on day one.

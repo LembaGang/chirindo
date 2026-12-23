@@ -207,7 +207,7 @@ function age(facts: Facts, maxAgeMs: number): Found {
   const ms = Date.now() - Date.parse(lastSeen);
   if (ms < -CLOCKS_MS) return not(EXIT.unreadable, `the newest receipt is from ${lastSeen}, and this computer's clock says ${new Date().toISOString()}. One of the two clocks is wrong, so nobody can tell from this how old the receipt is. Set this computer's clock and check again.`);
   return ms > maxAgeMs
-    ? { exit: EXIT.quiet, verdict: "QUIET", first: `QUIET: no new entry was put on record for ${ago(ms)}: the newest receipt is from ${lastSeen}. Either nothing was logged, or the program that gets the receipts stopped.` }
+    ? { exit: EXIT.quiet, verdict: "QUIET", first: `QUIET: no new entry was put on record for ${ago(ms)}: the newest receipt is from ${lastSeen}. Either nothing was logged, or the program that gets the receipts stopped.`, more: ["This is the witness's answer: if it had left out a newer receipt, it would look the same."] }
     : { exit: EXIT.ok, verdict: "NOT QUIET", first: `NOT QUIET: the newest receipt is from ${lastSeen}, ${ago(ms)} ago.` };
 }
 
@@ -265,7 +265,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   // The entries against them. When something is wrong, an erased entry may stand elsewhere
   // than at its own number, and is named all the same.
   const signed = [...new Map(o.entries.erasedLines(logId).map((e) => [e.entry, fact(e)])).values()].sort((a, b) => a.entry - b.entry);
-  const named = signed.length === 0 ? [] : [`ERASED by the log's owner, and named here whatever else is wrong: ${spans(signed.map((e) => e.entry))}.`];
+  const named = signed.length === 0 ? [] : [`ERASED with this log's key, and named here whatever else is wrong: ${spans(signed.map((e) => e.entry))}.`];
   const early = (): Seen => {
     if (signed.length > 0) facts.erased = signed;
     notes.push(...named, ...last);
@@ -285,7 +285,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   }
   const forked = all.find((r) => r["fork"] === "true");
   if (forked !== undefined) {
-    found.push({ exit: EXIT.changed, verdict: "CHANGED", first: `CHANGED or forked: the witness holds two different records for ${range(1, countOf(forked))}, both signed with this log's key.` });
+    found.push({ exit: EXIT.changed, verdict: "CHANGED", first: `CHANGED or forked: the witness says that it holds two different records for ${range(1, countOf(forked))}, both signed with this log's key. Ask it for both: until you have them, this rests on its word.` });
     return early();
   }
   const upTo = o.through ?? Infinity;

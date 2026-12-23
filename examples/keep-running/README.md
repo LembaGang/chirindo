@@ -10,7 +10,9 @@ gets the receipts itself.
 
 1. `npm install --global @headlessoracle/chirindo` (0.8.0 or later), and check with `which chirindo` that the path in
    [`chirindo-witness.service`](chirindo-witness.service) is right.
-2. Put in the log's path, twice, and the user that writes the log.
+2. Put in the log's path, twice, and the user that writes the log. If your agents run as that user, they can read the log's key. To keep
+   it from them, take a user of its own that may read the log: make it a folder of mode 700, put a link there
+   (`ln -s /var/log/agent/agent.log agent.log`), and put in the link's path and that folder.
 3. `sudo cp chirindo-witness.service /etc/systemd/system/ && sudo systemctl enable --now chirindo-witness`
 4. `journalctl -u chirindo-witness`, or `chirindo witness id <log>`, shows the log ID. Give it to whoever may need to check the log, today.
 

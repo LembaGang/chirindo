@@ -100,9 +100,9 @@ it("with the log: QUIET comes first when nothing worse is wrong, and is said whe
   later(30);
   const quiet = await run(["check", log], { id, "max-age": "24h" });
   expect(quiet.code).toBe(9);
-  expect(quiet.out).toMatch(/^QUIET: no new entry was put on record for 30 hours: .*\nApart from that: UNCHANGED: entries 1 to 3 are what the witness saw\.\n/);
+  expect(quiet.out).toMatch(/^QUIET: no new entry was put on record for 30 hours: .*\nThis is the witness's answer: .*\nApart from that: UNCHANGED: entries 1 to 3 are what the witness saw\.\n/);
   appendFileSync(log, "d\n"); // entries that got no receipt: the program that gets them stopped
-  expect(await run(["check", log], { id, "max-age": "24h" })).toMatchObject({ code: 9, out: expect.stringMatching(/^QUIET: .*\nApart from that: UNCHANGED through entry 3 of 4\. 1 entry NOT COVERED/) });
+  expect(await run(["check", log], { id, "max-age": "24h" })).toMatchObject({ code: 9, out: expect.stringMatching(/^QUIET: .*\nThis is .*\nApart from that: UNCHANGED through entry 3 of 4\. 1 entry NOT COVERED/) });
   expect((await run(["check", log], { id })).code).toBe(5);
   writeFileSync(log, "a\nx\nc\n");
   const changed = await run(["check", log], { id, "max-age": "24h" });

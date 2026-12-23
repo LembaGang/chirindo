@@ -67,6 +67,7 @@ Beside agent.log stands agent.log.witness, its proof file: receipts, Bitcoin pro
 The folder .witness/ beside the log is private: it holds the log's keys. Back it up. Nobody else should get it.
 Several programs may use one log at once. Rotated logs (rename, not copy and empty) carry on by themselves, or with --rotated <older file>, once for each, oldest first. When it isn't certain which files belong to the log, it asks.
 What is sent to the witness: a count, one hash, an id, a time, a public key and a signature. Never the log. --bitcoin also asks two block explorers.
+What it can't show: an action, or a whole run, that was never logged. Compare the numbers with a second source, such as your payment provider's list or your scheduler's. Nor that an entry is true: its times and names are its writer's word.
 Another witness: --witness <url> --witness-key <hex|jwk-file> [--witness-name <name>] [--witness-next-key sha256:<hash>], or CHIRINDO_WITNESS_URL, _KEY, _NAME and _NEXT_KEY. check, verify, keepers and batches never take a witness from a file beside the log.
 
 ${EXIT_TABLE}`;
@@ -264,7 +265,7 @@ export async function runWitnessCli(args: WitnessCliArgs, given: WitnessCliIo = 
   } catch (e) {
     if (e instanceof WitnessLogError) return failed(e.exit, e.message);
     const { code, path } = e as NodeJS.ErrnoException;
-    return failed(EXIT.usage, typeof code === "string" && path !== undefined ? `Can't use ${quoted(path)}: ${code}.` : `chirindo witness: ${(e as Error).message}`);
+    return failed(EXIT.usage, typeof code === "string" && path !== undefined ? `Can't use ${quoted(path)}: ${code}.${code === "EACCES" ? " This user may not read it or write there. To follow a log that another user writes, link it into a folder of your own (ln -s <log> .) and name the link: the key and the proof file then stand there." : ""}` : `chirindo witness: ${(e as Error).message}`);
   }
 }
 
@@ -874,7 +875,7 @@ async function verify(path: string, o: { entry: string | undefined; receipts: st
     : `SEALED: the entry could not be compared, so this says neither that it is right nor that it is wrong. The receipt itself is signed by the witness: some entry was number ${r.entry} in log ${r.logId} by ${r.receivedAt}. ${entry === undefined ? "To check the entry, add --entry <its line, or the log>, or ask for a receipt that holds it." : "This receipt holds no salt, and without it an entry can't be compared: ask for one that holds the entry."}`;
   const found: Finding[] = [];
   const base = (exit: number, more = ""): void => void found.push({ exit, verdict, first: first + more });
-  const notes = r.entryChecked ? [`The entry, in its writer's words: ${quoted(r.entry_text)}`] : [];
+  const notes = r.entryChecked ? [`The entry, in its writer's words: ${quoted(r.entry_text)}`, "Compare the log ID with the one you were given: anybody can start a log."] : [];
   if (inLog === null) notes.push(`The log's owner has erased this entry in the log since${r.entryChecked ? ". This receipt still shows what it said" : ""}.`);
   if (o.bitcoin) {
     const btc = await compareWithBitcoin(r.anchor, r.receivedAt, r.receivedAt);

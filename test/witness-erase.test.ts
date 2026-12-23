@@ -505,7 +505,7 @@ describe("who might misuse it", () => {
       put(2, line);
       const c = await auditor();
       expect(c.code, line).toBe(10);
-      expect(c.out).toContain("ERASED by the log's owner, and named here whatever else is wrong: entry 4.");
+      expect(c.out).toContain("ERASED with this log's key, and named here whatever else is wrong: entry 4.");
       writeFileSync(log, good);
     }
     // Taken out together with its line, or with everything after it.

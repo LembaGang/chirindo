@@ -21,7 +21,7 @@ const MODERN = "2026-07-28";
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const META = "io.modelcontextprotocol/";
 const SERVER = { name: "chirindo-witness", version: GATE_VERSION };
-const INSTRUCTIONS = "Call record_action for every action you take or refuse. Each call returns an outside party's signed receipt for that entry, so a later change to the log shows.";
+const INSTRUCTIONS = "Call record_action for every action you take or refuse. Each call returns an outside party's signed receipt for that entry, so a later change to the log shows. The witness doesn't check the action, and an action that you don't record shows nowhere.";
 // The tools change only with a new version of this package.
 const CACHE = { ttlMs: 3_600_000, cacheScope: "public" };
 const NO_LOG =
@@ -33,7 +33,7 @@ export const TOOLS = [
     title: "Record an action",
     annotations: { title: "Record an action", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     description:
-      "Write one action to the log and get an outside party's signed receipt for exactly that entry: its number, its hash and the time it was seen. Call it for every action, refusals included, and before any step that must not happen unrecorded. The action's content stays on this machine: the witness gets a count and a hash.",
+      "Write one action to the log and get an outside party's signed receipt for exactly that entry: its number, its hash and the time it was seen. Call it for every action, refusals included, and before any step that must not happen unrecorded: an action that isn't recorded shows nowhere. The action's content stays on this machine: the witness gets a count and a hash.",
     inputSchema: {
       type: "object",
       properties: {

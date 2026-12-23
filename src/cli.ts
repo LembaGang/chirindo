@@ -131,6 +131,7 @@ A witness for any log (one entry per line):
   chirindo witness check <log> --id <ID>     compare a log with what the witness saw
   chirindo witness mcp <log>                 the same as tools an agent can call
   All its commands: chirindo witness --help. One of them: chirindo witness check --help
+  It can't see an action, or a whole run, that was never logged. Compare the numbers with a second source, such as your payment provider's list.
 
 Everything else, one command: chirindo <command> --help. The version: chirindo --version
 

@@ -21,7 +21,8 @@ $ npx -y @headlessoracle/chirindo witness check agent.log --id <log ID>
 CHANGED: Entry 1 fits the receipt of 2026-12-23T04:51:06.104Z. Something in entry 2 was changed, removed, added or moved after 2026-12-23T04:51:06.111Z. Or the proof file doesn't belong to these entries. Either way the owner has to explain it.
 ```
 
-It doesn't show that an entry is true, or what was never logged. As an MCP server the same log gives an agent five
+**It can't see an action, or a whole run, that was never logged.** Compare the numbers with a second source, such as your
+payment provider's list or your scheduler's. Nor does it show that an entry is true. As an MCP server the same log gives an agent five
 tools, `record_action`, `check_log`, `get_receipt`, `get_log_id` and `make_evidence`:
 
 ```json
@@ -285,7 +286,8 @@ file, so a newer one that the owner left out would not show, nor that the witnes
 0, when it finds no fault: a script that takes 7 for a yes has decided to rely on the owner's file. While the witness can be reached,
 check with it.
 
-**What it doesn't show.** That an entry is true. What was never written to the log. Changes made before an entry had its
+**What it doesn't show.** An action, or a whole run, that was never written to the log: compare the number of entries or runs
+with a second source, such as the payment provider's list or the scheduler's. That an entry is true. Changes made before an entry had its
 receipt: `--follow` and `check` say which entries have none. A log its owner started again under a new ID, which is why the ID is
 handed over on day one. That the witness lists every receipt it signed, unless a later one names it.
 

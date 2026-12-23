@@ -349,7 +349,7 @@ print(json.dumps(out))
     };
     const ok = run(v.action);
     expect(ok.status).toBe(VALID);
-    if (signs) expect(ok.stdout).toMatch(/^VALID: entry 2 of log .* The witness had then seen 3 entries\.\nNobody was asked whether the witness's key has been replaced since\.\n$/);
+    if (signs) expect(ok.stdout).toMatch(/^VALID: entry 2 of log .* The witness had then signed for a log of 3 entries\.\nNobody was asked whether the witness's key has been replaced since\.\n$/);
     const { entry_text, ...rest } = v.action;
     writeFileSync(join(dir, "entry"), entry_text + "\r\n");
     expect(run(rest, "--entry", join(dir, "entry")).status).toBe(VALID);
