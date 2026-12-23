@@ -66,7 +66,7 @@ const TOOLS = [
   {
     name: "make_evidence",
     title: "Make the evidence file",
-    annotations: { title: "Make the evidence file", readOnlyHint: true, openWorldHint: true },
+    annotations: { title: "Make the evidence file", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description:
       "What to hand over so that somebody else can check the whole log: the log's files, its proof file, the log ID and the command that checks them. The proof file lies beside the log and is kept up to date by itself. It holds the receipts, their Bitcoin proofs and what is needed to compare the entries with them, and not the entries.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
@@ -81,6 +81,7 @@ export async function runWitnessMcp(path: string | undefined, witness: WitnessOp
   const log = path === undefined ? null : await openWitnessedLog(path, { witness, ...(name === undefined ? {} : { name }) }).catch((e: Error) => e);
   const send = (m: Record<string, unknown>): void => void output.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
   const running = new Set<Promise<void>>();
+  const recording = new Set<Promise<void>>();
   const asked = new Set<unknown>();
   const lines = createInterface({ input, crlfDelay: Infinity });
   for await (const line of lines) {
@@ -107,12 +108,16 @@ export async function runWitnessMcp(path: string | undefined, witness: WitnessOp
     const reply = (r: Record<string, unknown>): void => {
       if (asked.delete(id)) send({ id, ...r });
     };
-    const job = answer(m.method, params, log, path, witness).then(
+    const records = m.method === "tools/call" && params["name"] === "record_action";
+    // Records asked for before go first, so that a check sent right behind one covers it.
+    const before = records || m.method !== "tools/call" ? Promise.resolve() : Promise.all(recording).then(() => {});
+    const job = before.then(() => answer(m.method as string, params, log, path, witness)).then(
       (result) => reply({ result }),
       (e: unknown) => reply({ error: e instanceof Refused ? { code: e.code, message: e.message, ...(e.data === undefined ? {} : { data: e.data }) } : { code: -32602, message: (e as Error).message } }),
     );
     running.add(job);
-    void job.finally(() => running.delete(job));
+    if (records) recording.add(job);
+    void job.finally(() => (running.delete(job), recording.delete(job)));
   }
   await Promise.all(running);
   if (log !== null && !(log instanceof Error)) await log.close();

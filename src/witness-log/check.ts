@@ -191,7 +191,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
     open > 0
       ? `UNCHANGED through entry ${last} of ${entries + (got.openTail ? 1 : 0)}${first > 1 ? `, from entry ${first} on` : ""}. ${s(open, "entry", "entries")} NOT COVERED: ${offline ? "no receipt given covers" : "nobody outside vouches for"} ${open === 1 ? "it" : "them"}.${older}`
       : `UNCHANGED: ${range(first, last)}${first > 1 ? `.${older}` : ` ${first === last ? "is" : "are"} what the witness saw.`}`,
-    `${first === last ? "It was" : "All of them were"} on record by ${whole}. ${s(all.length, "receipt")}.`,
+    `${Range(first, last)} ${first === last ? "was" : "were"} on record by ${whole}. ${s(all.length, "receipt")}.`,
   ];
   if (beyond) lines.push(`The record goes on to entry ${top}. Ask the owner for the rest.`);
   const early = countOf(all[0]!) > 0 ? firstSeenNote(all[0]!) : undefined;

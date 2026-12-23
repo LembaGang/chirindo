@@ -799,7 +799,7 @@ async function compareWithBitcoin(a: AnchorCheck | undefined, receivedAt: string
     const late = Date.now() - Date.parse(newest) > OVERDUE_MS;
     return late
       ? { exit: EXIT.overdue, text: `Bitcoin: OVERDUE. The receipt is from ${newest}, more than 48 hours ago, and there is no block for it here. The receipt itself is not in doubt.` }
-      : { exit: EXIT.ok, text: "Bitcoin: nothing to compare yet. A block confirms a receipt some hours later, within 48 hours; until then it rests on the witness's signature. That is normal." };
+      : { exit: EXIT.ok, text: "There is nothing to compare yet with Bitcoin. A block confirms a receipt some hours later, within 48 hours; until then it rests on the witness's signature. That is normal." };
   }
   const wrong: number[] = [];
   let trouble = "";

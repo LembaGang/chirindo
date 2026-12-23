@@ -409,19 +409,14 @@ export async function witnessCheckpoint(
 }
 
 // How many new checkpoints a day the plan of this account key allows, as the witness
-// states it: the plan at /v5/account, its quota in the served spec. Null when it doesn't.
+// states it at /v5/account. Null when it doesn't.
 export async function fetchWitnessQuota(baseUrl: string, accountKey: string, stop?: AbortSignal): Promise<number | null> {
-  const get = async (path: string, headers: Record<string, string> = {}): Promise<Record<string, unknown>> => {
-    const res = await witnessRequest(baseUrl + path, { headers }, WITNESS_GET_TIMEOUT_MS, stop);
-    return res.status === 200 ? (JSON.parse(res.text) as Record<string, unknown>) : {};
-  };
   try {
-    const { plan } = await get("/v5/account", { "x-oracle-key": accountKey });
-    if (typeof plan !== "string") return null;
-    const { accounts } = (await get("/v1/witness/spec")) as { accounts?: { quotas?: Record<string, unknown> } };
-    const says = accounts?.quotas !== undefined && Object.hasOwn(accounts.quotas, plan) ? accounts.quotas[plan] : undefined;
-    const n = Number(/^Up to ([\d,]{1,12}) new checkpoints per UTC day/.exec(String(says))?.[1]?.replaceAll(",", ""));
-    return Number.isSafeInteger(n) && n > 0 ? n : null;
+    const res = await witnessRequest(baseUrl + "/v5/account", { headers: { "x-oracle-key": accountKey } }, WITNESS_GET_TIMEOUT_MS, stop);
+    if (res.status !== 200) return null;
+    const { witness } = JSON.parse(res.text) as { witness?: { receipts_per_day?: unknown } };
+    const n = witness?.receipts_per_day;
+    return typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : null;
   } catch {
     return null;
   }

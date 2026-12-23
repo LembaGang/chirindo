@@ -104,8 +104,11 @@ describe("the tools", () => {
       expect(t["inputSchema"].additionalProperties).toBe(false);
       for (const a of Object.values(t["inputSchema"].properties) as Reply[]) expect(a["description"].length).toBeGreaterThan(20);
     }
-    // Only record_action writes, it only adds, and each call adds again.
-    expect(tools.filter((t) => t["annotations"].readOnlyHint !== true).map((t) => [t["name"], t["annotations"].destructiveHint, t["annotations"].idempotentHint])).toEqual([["record_action", false, false]]);
+    // record_action only adds, and each call adds again. make_evidence brings the proof file up to date.
+    expect(tools.filter((t) => t["annotations"].readOnlyHint !== true).map((t) => [t["name"], t["annotations"].destructiveHint, t["annotations"].idempotentHint])).toEqual([
+      ["record_action", false, false],
+      ["make_evidence", false, true],
+    ]);
     await s.end();
   });
   it("without a log it starts and lists its tools, and every call says what to set", async () => {
@@ -119,6 +122,13 @@ describe("the tools", () => {
       expect(r.content[0].text).toContain("witness mcp /full/path/to/agent.log");
     }
     expect(await s.end()).toBe(0);
+  });
+  it("a check sent right behind a record waits for it", async () => {
+    const s = start(join(root, "order.log"));
+    const [, , c] = await Promise.all([1, 2, 0].map((n) => (n > 0 ? s.ask("tools/call", { name: "record_action", arguments: { action: `step ${n}` } }) : s.ask("tools/call", { name: "check_log", arguments: {} }))));
+    expect(c!.result.content[0].text).toMatch(/^UNCHANGED: entries 1 to 2 /);
+    expect(c!.result.isError).toBeUndefined();
+    await s.end();
   });
   it("get_receipt without a number says what it needs", async () => {
     const s = start(join(root, "n.log"));

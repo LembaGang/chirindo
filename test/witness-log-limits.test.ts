@@ -306,10 +306,10 @@ describe("an account key", () => {
   });
   it("sets the pace of its own plan, as the witness states it", async () => {
     process.env["CHIRINDO_WITNESS_ACCOUNT_KEY"] = key;
-    const quotas = { evidence_starter: "Up to 1,000 new checkpoints per UTC day.", evidence: "Up to 3,000 new checkpoints per UTC day." };
+    const account = (plan: string, perDay?: number) => ({ status: 200, body: { plan, status: "active", ...(perDay === undefined ? {} : { witness: { receipts_per_day: perDay, receipts_used_today: 0, resets_in_seconds: 60 } }) } });
     // A fifth of the quota at once. Without an answer: the smallest plan's.
-    for (const [plan, burst] of [["evidence", 600], ["evidence_starter", 200], ["other", 200], [undefined, 200]] as const) {
-      w.instead = (q) => (q.path === "/v5/account" && plan !== undefined ? { status: 200, body: { plan, status: "active" } } : q.path === "/v1/witness/spec" ? { status: 200, body: { accounts: { quotas } } } : undefined);
+    for (const [plan, perDay, burst] of [["evidence", 3_000, 600], ["evidence_starter", 1_000, 200], ["other", undefined, 200], [undefined, undefined, 200]] as const) {
+      w.instead = (q) => (q.path === "/v5/account" && plan !== undefined ? account(plan, perDay) : undefined);
       rmSync(stateDirFor(log), { recursive: true, force: true });
       rmSync(log + ".witness", { force: true });
       writeFileSync(log, lines(1));
@@ -323,7 +323,7 @@ describe("an account key", () => {
     }
     expect(paceFor(3_000)).toEqual({ burst: 600, refillSeconds: 37 }); // 2,935 in a day
     expect(paceFor(1_000)).toEqual({ burst: 200, refillSeconds: 110 });
-    w.instead = (q) => (q.path === "/v5/account" ? { status: 200, body: { plan: "evidence" } } : q.path === "/v1/witness/spec" ? { status: 200, body: { accounts: { quotas } } } : undefined);
+    w.instead = (q) => (q.path === "/v5/account" ? account("evidence", 3_000) : undefined);
     rmSync(stateDirFor(log), { recursive: true });
     rmSync(log + ".witness");
     const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
