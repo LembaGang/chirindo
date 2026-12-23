@@ -185,8 +185,8 @@ const treeOf = (entries: string[]) => {
   return t;
 };
 const upTo = (n: number, change: Record<number, string> = {}) => Array.from({ length: n }, (_, i) => change[i + 1] ?? `entry ${i + 1}`);
-async function send(url: string, k: Key, session: string, t: LogTree, from?: number, over: { consistency?: unknown; sig?: string; ts?: string } = {}): Promise<{ status: number; body: any }> {
-  const c = { v: "evidence.action/1", type: "checkpoint", session_id: session, count: t.size, last_entry_hash: tagged(t.root()), ts: over.ts ?? "2026-12-22T10:00:00.000Z", kid: k.kid };
+async function send(url: string, k: Key, session: string, t: LogTree, from?: number, over: { consistency?: unknown; sig?: string; ts?: string; count?: number } = {}): Promise<{ status: number; body: any }> {
+  const c = { v: "evidence.action/1", type: "checkpoint", session_id: session, count: over.count ?? t.size, last_entry_hash: tagged(t.root()), ts: over.ts ?? "2026-12-22T10:00:00.000Z", kid: k.kid };
   const consistency = "consistency" in over ? { consistency: over.consistency } : from === undefined ? {} : { consistency: { from_count: from, path: t.consistency(from).map(tagged) } };
   const text = JSON.stringify({ checkpoint: { ...c, sig: over.sig ?? signEd25519(k.privateKey, jcsBytes(c)) }, public_key_jwk: { kty: "OKP", crv: "Ed25519", x: k.x }, ...consistency });
   const res = await fetch(`${url}/v1/witness/checkpoints`, { method: "POST", headers: { "content-type": "application/json" }, body: text });
@@ -284,6 +284,23 @@ describe("the witness signs one history", () => {
     expect([a, fork, less].map((r) => [r.status, r.body.fork, Object.keys(r.body).length, "extends_count" in r.body])).toEqual([[201, "false", 12, false], [201, "true", 12, false], [201, "false", 12, false]]);
   });
 
+  it("takes one form of log ID, up to 2^39 entries, and dates each receipt after the one before", async () => {
+    const k = newKey();
+    const at = (h: number): Date => new Date(Date.UTC(2027, 0, 1, h));
+    let clock = at(5);
+    const w = await startReferenceWitness({ name: WIT, now: () => clock });
+    closers.push(w.close);
+    for (const id of ["wl1-00000000-0000-4000-8000-000000000000", "wl2-" + "A".repeat(43), "wl1-" + "A".repeat(42)]) expect(await send(w.url, k, id, treeOf(upTo(1)))).toMatchObject({ status: 400, body: { error: "unknown_log_version" } });
+    const log1 = "wl1-" + "A".repeat(43);
+    expect((await send(w.url, k, log1, treeOf(upTo(1)), undefined, { count: 2 ** 39 + 1 })).status).toBe(400);
+    expect((await send(w.url, k, log1, treeOf(upTo(1)))).status).toBe(201);
+    clock = at(3); // the machine's clock was set back
+    const { status, body } = await send(w.url, k, log1, treeOf(upTo(2)), 1);
+    expect(status).toBe(201);
+    expect(Date.parse(body.received_at)).toBeGreaterThan(at(5).getTime());
+    // The keys, and every change of them, where the service has them too.
+    expect(await (await fetch(`${w.url}/v1/witness/keys`)).json()).toMatchObject({ handovers: [], keys: [{ public_key: w.publicKeyHex, valid_until: null }] });
+  });
   it("stores one of two different extensions that arrive at once", async () => {
     // A store that gives way between every look and the next step, as a database does.
     class Slow extends MemoryWitnessStore {

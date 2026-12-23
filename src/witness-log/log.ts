@@ -1110,7 +1110,7 @@ export function explain(r: CoverResult | undefined, url?: string): string {
   const wait = r?.waitMs;
   const spent = (what: string): string => {
     const start = wait === undefined ? "at 00:00 UTC" : when(wait);
-    return `${what}, and starts again ${start}. The entries are safe in the log and will be covered then.${r?.upgrade === undefined ? "" : ` For a receipt now, use a plan key: ${r.upgrade}`}`;
+    return `${what}, and starts again ${start}. The entries are safe in the log and will be covered then.${r?.upgrade === undefined ? "" : ` For a receipt now, use a plan key (${r.upgrade}).`}`;
   };
   switch (error) {
     case undefined:
@@ -1141,8 +1141,8 @@ export function explain(r: CoverResult | undefined, url?: string): string {
   }
 }
 
-// Ends with one full stop, or with an address as it is.
-export const sentence = (s: string): string => (/[.!?]$|https:\/\/\S+$/.test(s) ? s : `${s}.`);
+// Ends with one full stop.
+export const sentence = (s: string): string => (/[.!?]$/.test(s) ? s : `${s}.`);
 
 // A fifth of a day's quota at once and the rest over the day, just inside it.
 export function paceFor(quota: number): { burst: number; refillSeconds: number } {

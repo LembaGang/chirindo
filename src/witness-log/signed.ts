@@ -57,11 +57,22 @@ export function signatureOver(o: object, key: KeyObject, without: readonly strin
   return edSign(null, unsigned(o, without), key).toString("hex");
 }
 
+// Signatures that were found good, by what was signed, by whom and how. Each receipt is
+// looked at in several steps, and a long log has tens of thousands of them.
+const good = new Set<string>();
+const MANY = 100_000;
+
 export function signatureHolds(o: Record<string, unknown>, hex: string, member = "signature", without: readonly string[] = [member]): boolean {
   const s = o[member];
   if (typeof s !== "string" || !/^[0-9a-f]{128}$/.test(s) || !HEX32.test(hex)) return false;
   try {
-    return edVerify(null, unsigned(o, without), witnessPubFromRaw(Buffer.from(hex, "hex")), Buffer.from(s, "hex"));
+    const bytes = unsigned(o, without);
+    const known = `${sha256(bytes).toString("hex")} ${hex} ${s}`;
+    if (good.has(known)) return true;
+    if (!edVerify(null, bytes, witnessPubFromRaw(Buffer.from(hex, "hex")), Buffer.from(s, "hex"))) return false;
+    if (good.size >= MANY) good.clear();
+    good.add(known);
+    return true;
   } catch {
     return false;
   }

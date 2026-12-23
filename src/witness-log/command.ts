@@ -303,6 +303,9 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
   return on("follow") ? await follow(pos[0]!, many("rotated"), witness, naming, io) : await once(pos[0]!, many("rotated"), witness, naming, io);
 }
 
+const entriesText = (n: number): string => (n === 1 ? "1 entry" : `${n} entries`);
+const all = (n: number): string => (n === 1 ? "the only entry" : `all ${n} entries`);
+
 // The flags someone needs who checks with another witness than the pinned one.
 function flagsFor(w: KnownWitness): string {
   return w.isHeadlessOracle && HEADLESS_ORACLE.keys.some((k) => k.hex === w.key) ? "" : ` --witness ${w.url} --witness-key ${w.key ?? "<its key>"} --witness-name ${w.name}${w.next === null ? "" : ` --witness-next-key ${w.next}`}`;
@@ -347,7 +350,7 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
     }
     const last = log.receipts.reduce((a, b) => (countOf(b) >= countOf(a) ? b : a));
     io.out(
-      (before === log.covered ? `ALREADY WITNESSED: all ${log.covered} entries, seen ${last["received_at"]}.\n` : `WITNESSED: ${log.covered} entries, seen ${last["received_at"]}.\n`) +
+      (before === log.covered ? `ALREADY WITNESSED: ${all(log.covered)}, seen ${last["received_at"]}.\n` : `WITNESSED: ${entriesText(log.covered)}, seen ${last["received_at"]}.\n`) +
         idText(log, path, first) +
         (log.unfinished ? "The last line has no newline yet, so it isn't covered.\n" : "") +
         `Entries added after this need a new receipt: run this again, or leave it running with --follow.\n`,
@@ -370,7 +373,7 @@ function beside(path: string, why: Error, io: WitnessCliIo): number {
   const last = lastReceipts(dir, entries).reduce<WitnessReceipt | undefined>((a, r) => (a === undefined || countOf(r) >= countOf(a) ? r : a), undefined);
   const covered = last === undefined ? 0 : countOf(last);
   if (covered < entries) throw new WitnessLogError(EXIT.waiting, `WAITING: ${entries - covered} of ${entries} entries on record have no receipt yet. Another process gets this log's receipts, so there is nothing to do here.`);
-  io.out(`ALREADY WITNESSED: all ${entries} entries on record, seen ${last!["received_at"]}. Another process gets this log's receipts as entries come.\n`);
+  io.out(`ALREADY WITNESSED: ${all(entries)} on record, seen ${last!["received_at"]}. Another process gets this log's receipts as entries come.\n`);
   return EXIT.ok;
 }
 

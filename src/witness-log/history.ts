@@ -59,6 +59,7 @@ export function oneHistory(receipts: readonly WitnessReceipt[]): History {
     else linked.push({ r, hash, count: Number(r["count"]), ext });
   }
   linked.sort((a, b) => a.count - b.count || (a.hash < b.hash ? -1 : 1));
+  const hashes = new Set(linked.map((x) => x.hash));
   linked.forEach((b, i) => {
     const a = linked[i - 1];
     const both = (why: string): void => void out.contradictions.push({ receipts: [a!.r, b.r], why });
@@ -69,7 +70,7 @@ export function oneHistory(receipts: readonly WitnessReceipt[]): History {
       return both(`the witness signed for ${b.count} entries as if its last receipt had been for ${b.ext.count}, though it had signed for ${a.count}`);
     }
     if (a !== undefined && b.ext.count === a.count) {
-      if (!linked.some((x) => x.hash === b.ext.sha256)) both(`the receipt for ${b.count} entries extends another receipt for ${a.count} entries than this one`);
+      if (!hashes.has(b.ext.sha256)) both(`the receipt for ${b.count} entries extends another receipt for ${a.count} entries than this one`);
       else if (Date.parse(b.r["received_at"]!) < Date.parse(a.r["received_at"]!)) both(`the receipt for ${b.count} entries is dated before the one for ${a.count} that it extends`);
       return;
     }

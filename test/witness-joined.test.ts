@@ -290,6 +290,40 @@ describe("what `check` says", () => {
   });
 });
 
+describe("the time that Bitcoin takes", () => {
+  // A witness whose batches wait for a block, with receipts from `hours` ago.
+  async function waiting(hours: number): Promise<{ code: number; out: string }> {
+    await rw.close();
+    const at = new Date(Date.now() - hours * 3_600_000);
+    const w = await startReferenceWitness({ name: WIT, now: () => at });
+    closers.push(w.close);
+    const front = createServer(async (q, a) => {
+      if (q.url!.startsWith("/v1/witness/anchor?")) return void a.writeHead(202, { "content-type": "application/json" }).end('{"status":"not_yet"}');
+      const body: Buffer[] = [];
+      for await (const c of q) body.push(c as Buffer);
+      const r = await fetch(w.url + q.url!, { method: q.method!, headers: { "content-type": "application/json" }, ...(q.method === "POST" ? { body: Buffer.concat(body) } : {}) });
+      a.writeHead(r.status, { "content-type": "application/json" }).end(await r.text());
+    });
+    await new Promise<void>((r) => front.listen(0, "127.0.0.1", r));
+    closers.push(() => front.close());
+    const o = { url: `http://127.0.0.1:${(front.address() as AddressInfo).port}`, key: w.publicKeyHex, name: WIT };
+    add(1, 1);
+    expect((await run([log], {}, o)).code).toBe(0);
+    return run(["check", log], { bitcoin: true }, o);
+  }
+  it("is normal up to 48 hours: said in the text, exit 0", async () => {
+    const r = await waiting(47);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("That is normal.");
+  });
+  it("is overdue after that: exit 8, and the receipt still counts", async () => {
+    const r = await waiting(49);
+    expect(r.code).toBe(8);
+    expect(r.out).toMatch(/^UNCHANGED: entry 1/);
+    expect(r.out).toContain("Bitcoin: OVERDUE.");
+  });
+});
+
 describe("a log's identity", () => {
   it("is there before the log's first entry, and never replaced unasked", async () => {
     const first = await id();
@@ -362,7 +396,7 @@ describe("a witness that signs nothing for now", () => {
       expect(t).toContain("the free limit for everybody together is used up");
       expect(t).toMatch(/in 5 h/);
       expect(t).toContain("safe in the log");
-      expect(t).toContain("use a plan key: https://witness.test/pricing");
+      expect(t).toContain("use a plan key (https://witness.test/pricing).");
       expect(t).not.toContain("in a moment");
     }
   }, 60_000);
