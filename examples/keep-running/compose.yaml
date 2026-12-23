@@ -1,0 +1,13 @@
+# The agent writes /logs/agent.log; the witness container gets its receipts. Both see the
+# same volume, which has to outlive them: the log's key is in it.
+services:
+  agent:
+    image: your-agent
+    user: "1000:1000"
+    volumes: ["logs:/logs"]
+  witness:
+    build: .
+    restart: unless-stopped
+    volumes: ["logs:/logs"]
+volumes:
+  logs:
