@@ -39,6 +39,7 @@ import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { checkWitnessBaseUrl, parseWitnessKeyArg } from "../witness.js";
 import { HEADLESS_ORACLE, type PinnedWitness } from "./pins.js";
+import { quoted, quotedTo } from "./say.js";
 import { keyLines, readErased, readKeyLines, type Erased } from "./erased.js";
 import { SALT_LEVELS, SESSION_ID, SaltSource, checkHeader, checkLogName, keysFromSecret, logIdOf, makeHeader, readingKeyHash, sessionIdOf, wholeTree, type LogHeader } from "./seal.js";
 import { HEX32, TAGGED, keyHex, thumbprint } from "./signed.js";
@@ -93,7 +94,7 @@ export function chooseWitness(o: WitnessOptions = {}, env: NodeJS.ProcessEnv = p
     const parsed = parseWitnessKeyArg(key);
     return { name: name ?? HEADLESS_ORACLE.name, url: checkWitnessBaseUrl(url), keys: [{ id: parsed.jwkKid ?? "", hex: parsed.raw.toString("hex") }], next: next ?? null };
   } catch (e) {
-    throw new WitnessLogError(EXIT.usage, (e as Error).message);
+    throw new WitnessLogError(EXIT.usage, `The witness you named can't be used: ${quotedTo(400, (e as Error).message)}.`);
   }
 }
 
@@ -134,9 +135,9 @@ function readJson(path: string): Record<string, unknown> {
   try {
     v = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
-    throw new WitnessLogError(EXIT.unreadable, `${path} can't be read (${(e as Error).message}). Restore it from a backup; a new one would start a new record.`);
+    throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} can't be read (${quoted((e as Error).message)}). Restore it from a backup; a new one would start a new record.`);
   }
-  if (typeof v !== "object" || v === null || Array.isArray(v)) throw new WitnessLogError(EXIT.unreadable, `${path} is damaged. Restore it from a backup.`);
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged. Restore it from a backup.`);
   return v as Record<string, unknown>;
 }
 
@@ -161,7 +162,7 @@ export function loadIdentity(dir: string): Identity {
       ...(typeof o["before"] === "string" ? { before: o["before"] } : {}),
     };
   } catch {
-    throw new WitnessLogError(EXIT.unreadable, `${path} is damaged. Restore it from a backup; a new one would start a new record.`);
+    throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged. Restore it from a backup; a new one would start a new record.`);
   }
 }
 
@@ -208,7 +209,7 @@ export function loadOrCreateIdentity(o: Start): { identity: Identity; created: b
   if (id === undefined) return make(o, { privateKey: generateKeyPairSync("ed25519").privateKey, readingKey: randomBytes(32) });
   expected(id.logId, o.expect);
   if (choice === undefined) return { identity: id, created: false };
-  if (o.hasReceipts && !samePlace(choice, id.witness)) throw new WitnessLogError(EXIT.usage, `This log already has receipts from the witness ${id.witness.name} at ${id.witness.url}. A log keeps its witness.`);
+  if (o.hasReceipts && !samePlace(choice, id.witness)) throw new WitnessLogError(EXIT.usage, `This log already has receipts from the witness ${quoted(id.witness.name)} at ${quoted(id.witness.url)}. A log keeps its witness.`);
   if (o.hasReceipts || JSON.stringify(choice) === JSON.stringify(id.witness)) return { identity: id, created: false };
   id = { ...id, witness: choice };
   writeIdentity(dir, id);
@@ -381,7 +382,7 @@ export function readPlace(dir: string, id?: Identity): Place {
   if (!existsSync(path)) return { start: 0, file: null, next: [], starts: [], askedAll: 0, comparedAll: 0 };
   const { mac, ...o } = readJson(path);
   const n = o["segment_start"];
-  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new WitnessLogError(EXIT.unreadable, `${path} is damaged.`);
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged.`);
   const place = { start: n, file: typeof o["file"] === "string" ? o["file"] : null };
   if (id === undefined || mac !== macOf(id, o)) return { ...place, next: [], starts: [], askedAll: 0, comparedAll: 0 };
   return { ...place, next: o["next"] as string[], starts: o["starts"] as number[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number };

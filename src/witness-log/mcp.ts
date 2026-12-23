@@ -12,6 +12,7 @@ import { checkFiles } from "./check.js";
 import { checkFacts, runWitnessCli } from "./command.js";
 import { openWitnessedLog, sentence, type WitnessedLog } from "./log.js";
 import { proofFileFor } from "./prooffile.js";
+import { refusal } from "./say.js";
 import { EXIT, WitnessLogError, type WitnessOptions } from "./state.js";
 
 const MAX_ACTION = 65_536;
@@ -180,7 +181,8 @@ async function callTool(params: Record<string, unknown>, log: WitnessedLog | Err
     const { text, data, bad } = await call(name as string, args, log, path, witness);
     return { content: [{ type: "text", text }], structuredContent: data, ...(bad ? { isError: true } : {}) };
   } catch (e) {
-    return { content: [{ type: "text", text: (e as Error).message }], isError: true };
+    const { message } = e as Error;
+    return { content: [{ type: "text", text: name === "check_log" ? refusal(message) : message }], isError: true };
   }
 }
 

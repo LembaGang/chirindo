@@ -20,7 +20,7 @@ import { HEADLESS_ORACLE } from "./pins.js";
 import { evidenceBeside, proofFileFor, proofFileLogId, readEvidence, type Evidence } from "./prooffile.js";
 import { usableProofs } from "./proofs.js";
 import { checkAnchor, countOf, fetchAnchor, firstSeenNote, receiptFault, type AnchorAnswer } from "./receipt.js";
-import { conclude, escaped, quoted, type Finding } from "./say.js";
+import { conclude, escaped, quoted, quotedTo, type Finding } from "./say.js";
 import { SaltSource, checkHeader, logIdOf, readingKeyHash, sealInto, sessionIdOf, wholeTree, type Leaves, type LogHeader } from "./seal.js";
 import { objectHash, type Strings } from "./signed.js";
 import { EXIT, KEY_ENV, NAME_ENV, URL_ENV, WitnessLogError, chooseWitness, hasState, loadIdentity, parseLogId, readErasing, readPlace, stateDirFor, type Identity, type LogId, type WitnessChoice, type WitnessOptions } from "./state.js";
@@ -179,7 +179,7 @@ async function listOf(witness: KnownWitness, id: LogId, o: Pick<CheckInput, "off
       if (rows.length > 2 * newest + 1_000) return { none: not(EXIT.unreadable, `the witness's list can't be used: it is longer than a log of ${newest} entries can have. Ask the witness why.`) };
     }
   } catch (e) {
-    if (e instanceof NoList) return { none: not(EXIT.unreachable, `the witness could not be asked (${escaped(e.message)}).`) };
+    if (e instanceof NoList) return { none: not(EXIT.unreachable, `the witness could not be asked (${quotedTo(400, e.message)}).`) };
     throw e;
   }
   await witness.ask();

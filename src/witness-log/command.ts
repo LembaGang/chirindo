@@ -20,7 +20,7 @@ import { HEADLESS_ORACLE } from "./pins.js";
 import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLogId, readEvidence } from "./prooffile.js";
 import { ProofKeeper, usableProofs } from "./proofs.js";
 import { checkActionReceipt, checkStatement, countOf, fetchAnchor, receiptFault, type ActionReceipt } from "./receipt.js";
-import { conclude, quoted, word, type Finding } from "./say.js";
+import { conclude, quoted, refusal, word, type Finding } from "./say.js";
 import { sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
 import { EXIT, SECRET_ENV, WitnessLogError, chooseWitness, hasState, loadIdentity, loadOrCreateIdentity, readPlace, readStopped, stateDirFor, takeLock, tryLock, worst, type Lock, type WitnessOptions } from "./state.js";
@@ -230,8 +230,9 @@ export async function runWitnessCli(args: WitnessCliArgs, given: WitnessCliIo = 
     process.stdout.on("error", (e: NodeJS.ErrnoException) => process.exit(e.code === "EPIPE" ? EXIT.ok : EXIT.unreadable));
   }
   // A program that asked for JSON gets it also when there is nothing to report but this.
-  const failed = (exit: number, text: string): number => {
-    if (args.flags.get("json") === true) io.out(jsonText({ verdict: /^NOT [A-Z]+/.exec(text)?.[0] ?? "NOT CHECKED", exit, text }));
+  const failed = (exit: number, why: string): number => {
+    const text = ["check", "verify", "keepers", "batches"].includes(args.positional[0] ?? "") ? refusal(why) : why;
+    if (args.flags.get("json") === true) io.out(jsonText({ verdict: /^NOT [A-Z]+/.exec(text)?.[0], exit, text }));
     io.err(text + "\n");
     return exit;
   };

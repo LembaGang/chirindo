@@ -233,7 +233,7 @@ describe("a log remembers the witness's batches", () => {
     await prove(k, 10);
     await k.step();
     expect(said).toHaveLength(1);
-    expect(said[0]).toContain("TWO HISTORIES: batch 4 doesn't name the batch 3 that the witness signed");
+    expect(said[0]).toContain("TWO HISTORIES: \"batch 4 doesn't name the batch 3 that the witness signed\"");
     expect(saved().two_histories!.statements).toEqual([mine, list[3]]);
     expect(readEvidence(proofFileFor(log), false).statements).toEqual([mine, list[3]]);
     const c = await run(["check", log]);
@@ -280,7 +280,7 @@ describe("a log remembers the witness's batches", () => {
     expect(Date.now() - t).toBeLessThan(2_000);
     const c = await run(["check", log]);
     expect(c.code).toBe(0);
-    expect(c.out).toContain("could not be led back to the ones seen before yet: the witness asks to wait");
+    expect(c.out).toContain("could not be led back to the ones seen before yet: \"the witness asks to wait\"");
     refuse = () => false;
     await k.step(t + 31 * 60_000);
     expect(saved()).toMatchObject({ last: { batch: "9" } });

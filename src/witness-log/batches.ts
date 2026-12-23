@@ -201,7 +201,7 @@ export async function checkBatches(w: KnownWitness, o: { known?: readonly Signed
     if (left !== undefined) throw new Error(`batch ${left} was signed, and the witness's list ends at batch ${chain.at}`);
   } catch (e) {
     const two = e instanceof TwoHistories ? { twoHistories: [e.one, e.other] as [Signed, Signed] } : {};
-    const text = e instanceof TwoHistories ? `TWO HISTORIES: ${e.message}. Both are signed under its key, so it kept to no single record. Keep the two statements: they show it to anyone.` : `BROKEN: ${(e as Error).message}. Ask the witness why.`;
+    const text = e instanceof TwoHistories ? `BROKEN: TWO HISTORIES: ${e.message}. Both are signed under its key, so it kept to no single record. Keep the two statements: they show it to anyone.` : `BROKEN: ${(e as Error).message}. Ask the witness why.`;
     return { ...sum(), exit: EXIT.changed, verdict: "BROKEN", text: `${text}${chain.at > 0 ? ` Batches 1 to ${chain.at} are in order.` : ""}`, ...two };
   }
   if (chain.last === undefined) return { ...sum(), exit: EXIT.waiting, verdict: "NO BATCHES", text: "NO BATCHES: the witness lists none yet." };
@@ -241,9 +241,9 @@ function readKept(dir: string): Kept | null {
 export function batchWarning(dir: string): { text: string; twoHistories: boolean } | null {
   const k = readKept(dir);
   if (k?.two_histories !== undefined) {
-    return { twoHistories: true, text: `WARNING, TWO HISTORIES: ${k.two_histories.why}. This is about the witness and not about the log. Both signed statements are in ${basename(proofFileOf(dir))}, beside the log: keep that file, it shows this to anyone.` };
+    return { twoHistories: true, text: `WARNING, TWO HISTORIES: ${quoted(k.two_histories.why)}. This is about the witness and not about the log. Both signed statements are in ${basename(proofFileOf(dir))}, beside the log: keep that file, it shows this to anyone.` };
   }
-  if (k?.open !== undefined) return { twoHistories: false, text: `The witness's batches could not be led back to the ones seen before yet: ${k.open}. See: chirindo witness batches` };
+  if (k?.open !== undefined) return { twoHistories: false, text: `The witness's batches could not be led back to the ones seen before yet: ${quoted(k.open)}. See: chirindo witness batches` };
   return null;
 }
 
