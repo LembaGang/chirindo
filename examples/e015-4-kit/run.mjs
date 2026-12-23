@@ -182,7 +182,8 @@ writeCopy("truncated", clone().slice(0, original.length - 2));
 
 // The key holder rebuilds the whole chain with the same identity, session,
 // label, tools, decisions, results and timestamps, changing only the
-// arguments of the record at index 3, and re-signs every record.
+// arguments of the record at index 3, and re-signs every record. The policy digest
+// is kept too: a rewrite that lost it would differ from the first record on.
 for (let i = 0; i < original.length; i++) {
   const denied = CALLS[i].tool === "delete";
   appendReceipt({
@@ -194,6 +195,7 @@ for (let i = 0; i < original.length; i++) {
     toolArgs: i === 3 ? { text: "rewritten by the key holder" } : CALLS[i].args,
     ...(denied ? {} : { toolResult: results[i] }),
     decision: denied ? { kind: "deny", reason: DENY_REASON } : { kind: "allow" },
+    policyDigest: original[i].gate.policy_digest,
     ts: original[i].ts,
   });
 }
@@ -207,13 +209,15 @@ const CASES = [
   { name: "truncated", shows: "last 2 records cut off" },
   { name: "resigned", shows: "key holder rewrote record 3's arguments and re-signed the whole chain" },
 ];
+// The verdict is the first line. `verify` may add lines about other things below it.
+const verdict = (text) => (o) => o.split("\n")[0] === text;
 const EXPECTED = {
   intact: [(o) => o.startsWith("VALID —"), (o) => o.startsWith("VALID —") && o.includes("\nWITNESSED through count 7,")],
-  edited: [(o) => o === "TAMPERED — entry 3: request_commitment mismatch", (o) => o === "TAMPERED — entry 3: request_commitment mismatch"],
-  deleted: [(o) => o === "TAMPERED — entry 3: sequence gap", (o) => o === "TAMPERED — entry 3: sequence gap"],
-  reordered: [(o) => o === "TAMPERED — entry 3: sequence gap", (o) => o === "TAMPERED — entry 3: sequence gap"],
-  truncated: [(o) => o.startsWith("VALID —"), (o) => o === "TAMPERED — witnessed count 6 is beyond the chain (5 records)"],
-  resigned: [(o) => o.startsWith("VALID —"), (o) => o === "TAMPERED — witnessed count 4: last_entry_hash mismatch"],
+  edited: [verdict("TAMPERED — entry 3: request_commitment mismatch"), verdict("TAMPERED — entry 3: request_commitment mismatch")],
+  deleted: [verdict("TAMPERED — entry 3: sequence gap"), verdict("TAMPERED — entry 3: sequence gap")],
+  reordered: [verdict("TAMPERED — entry 3: sequence gap"), verdict("TAMPERED — entry 3: sequence gap")],
+  truncated: [(o) => o.startsWith("VALID —"), verdict("TAMPERED — witnessed count 6 is beyond the chain (5 records)")],
+  resigned: [(o) => o.startsWith("VALID —"), verdict("TAMPERED — witnessed count 4: last_entry_hash mismatch")],
 };
 
 const rows = [];
