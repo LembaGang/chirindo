@@ -315,7 +315,7 @@ function beside(path: string, why: Error, io: WitnessCliIo): number {
 const TAKE_OVER_MS = 1_000;
 
 async function follow(path: string, older: readonly string[], witness: WitnessOptions, io: WitnessCliIo): Promise<number> {
-  if (!existsSync(path)) {
+  if (!existsSync(path) && !hasState(stateDirFor(path))) {
     closeSync(openSync(path, "a", 0o600));
     io.err(`${path} wasn't there, so it was made. Is that the right name?\n`);
   }
@@ -323,20 +323,24 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
   const stopped = io.stopped().then(() => void (stop = true));
   // One process at a time gets a log's receipts. A second one waits its turn, so that a
   // log can have a spare, and a restart may overlap.
+  let missing = false;
   for (let looks = 0; ; looks++) {
-    const lock = tryLock(stateDirFor(path));
+    // Between two files of a rotation the program that writes the log makes the next one:
+    // made here, it could belong to the wrong user.
+    const there = existsSync(path);
+    if (!there && !missing) io.err(`${path} isn't there at the moment. Waiting for it.\n`);
+    missing = !there;
+    const lock = there ? tryLock(stateDirFor(path)) : null;
     if (lock !== null) {
       try {
         return await watch(path, older, witness, lock, () => stop, io);
       } catch (e) {
-        // Between two files of a rotation: the program that writes the log makes the next.
-        const between = hasState(stateDirFor(path)) && !existsSync(path);
-        if (!(e instanceof TakenOver) && !between) throw e;
+        if (!(e instanceof TakenOver) && existsSync(path)) throw e;
         looks = 0;
       }
       older = []; // taken in by now
     }
-    if (looks === 2) io.out("Another process gets this log's receipts. This one waits, and takes over when that one ends. Stop with Ctrl+C.\n");
+    if (there && looks === 2) io.out("Another process gets this log's receipts. This one waits, and takes over when that one ends. Stop with Ctrl+C.\n");
     await Promise.race([stopped, new Promise((r) => setTimeout(r, TAKE_OVER_MS))]);
     if (stop) return EXIT.ok;
   }

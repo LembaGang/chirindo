@@ -229,6 +229,22 @@ describe("rotation", () => {
       log = join(dir, "agent.log");
     }
   });
+  it("--follow doesn't make the next file itself when it starts between two: it waits for it", async () => {
+    writeFileSync(log, "a\n");
+    await run([log]);
+    renameSync(log, log + ".1");
+    let stop = (): void => {};
+    let said = "";
+    const done = runWitnessCli({ positional: [log], flags: new Map<string, string | true>([["follow", true], ["witness", w.url], ["witness-key", w.opts.key]]) }, { out: (t) => void (said += t), err: (t) => void (said += t), stdin: () => Buffer.alloc(0), stopped: () => new Promise((r) => (stop = r)) });
+    await pause(300);
+    expect(said).toContain("isn't there at the moment. Waiting for it.");
+    expect(existsSync(log)).toBe(false);
+    writeFileSync(log, "b\n");
+    for (let i = 0; i < 200 && !said.includes("receipt signed"); i++) await pause(25);
+    expect(said).toContain("entry 2: receipt signed");
+    stop();
+    expect(await done).toBe(0);
+  }, 15_000);
   it("stops when a rotation went by unseen, and says which files", async () => {
     writeFileSync(log, "a\n");
     const l = await open();
@@ -269,6 +285,7 @@ describe("rotation", () => {
     writeFileSync(log + ".2.gz", gzipSync("service started\nsunday\n"));
     writeFileSync(log, "service started\ntuesday\n");
     expect((await run([log])).err).toContain("agent.log.2.gz, agent.log.1.gz");
+    expect(w.rows.at(-1)!["count"]).toBe("1");
     // One of them, and a log that begins the same: still not certain.
     rmSync(log + ".2.gz");
     expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining("agent.log.1.gz") });

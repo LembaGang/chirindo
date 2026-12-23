@@ -227,6 +227,9 @@ describe("a long log", () => {
     damage("leaves", 6);
     rmSync(state("tree"));
     await good(); // both: from the log itself
+    damage("leaves", 6);
+    writeFileSync(log, `\n${readFileSync(log, "utf8")}`); // a blank line is no change, whatever the hashes say
+    await good();
     writeFileSync(state("state.json"), "{}\n");
     expect((await run([log])).code).toBe(4);
     rmSync(state("state.json"));

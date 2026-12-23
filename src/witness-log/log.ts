@@ -268,13 +268,18 @@ export class LogWriter {
     this.openFile(make);
     if (sealed === undefined) this.tree.resume(0, "");
     yield* this.tree.remake();
-    const news = this.receipts.slice(this.kept.verified);
-    if (this.tree.size < this.place.start || !news.every((r) => this.holds(r))) return yield* this.repair(older);
+    if (!(yield* this.holdsAll(this.receipts.slice(this.kept.verified)))) return yield* this.repair(older);
     for (const r of this.receipts) {
       this.fits(r, false);
       this.have.add(r["signature"]);
     }
-    if (sealed !== undefined && (yield* this.goOnAfter(sealed))) return this.save();
+    if (sealed !== undefined) {
+      if (yield* this.goOnAfter(sealed)) return this.save();
+      // Something is different: `leaves`, which now has to say what, is checked first.
+      this.tree.resume(0, "");
+      yield* this.tree.remake();
+      if (!(yield* this.holdsAll(this.receipts))) return yield* this.repair(older);
+    }
 
     const now = yield* this.whole();
     if (this.place.file === null) {
@@ -290,8 +295,18 @@ export class LogWriter {
     } else yield* this.afterGap(now, older);
     this.place.file = this.id;
     this.place.next = [];
-    if (sealed === undefined) this.place.comparedAll = Date.now();
+    this.place.comparedAll = Date.now();
     this.save();
+  }
+
+  // Whether the tree has the entries before the current file, and what these receipts say.
+  private *holdsAll(receipts: readonly WitnessReceipt[]): Work<boolean> {
+    if (this.tree.size < this.place.start) return false;
+    for (const r of receipts) {
+      if (!heldBy(this.tree, r)) return false;
+      yield;
+    }
+    return true;
   }
 
   // The hashes kept here are damaged or lost. The log's own files replace them, if they
@@ -448,15 +463,21 @@ export class LogWriter {
       if (ok < left) {
         throw new WitnessLogError(EXIT.changed, `CHANGED: ${f} should go on from entry ${this.place.start + 1}, and it differs from entry ${this.place.start + ok + 1} on. Nothing was sent.`);
       }
+      if (f !== files[0]) this.endFile();
       left = 0;
       yield* this.add(hashes.slice(ok));
     }
     yield* this.newFile(now, files.map((f) => `${basename(f)} read to the end`).join(", "), "");
   }
 
-  private *newFile(now: HashList, how: string, ending: string): Work<void> {
+  // What comes now is another file's.
+  private endFile(): void {
     if (this.tree.size > this.place.start) this.place.starts.push(this.place.start);
     this.place.start = this.tree.size;
+  }
+
+  private *newFile(now: HashList, how: string, ending: string): Work<void> {
+    this.endFile();
     this.place.file = this.id;
     const next = this.tree.size + 1;
     this.save(true); // before its entries: they must not be taken for the last file's
