@@ -13,6 +13,7 @@ import { checkBatches } from "../src/witness-log/batches.js";
 import { checkFiles } from "../src/witness-log/check.js";
 import { erasedLine, noticeLine } from "../src/witness-log/erased.js";
 import { makeHandover } from "../src/witness-log/handover.js";
+import { runWitnessCli } from "../src/witness-log/command.js";
 import { KnownWitness } from "../src/witness-log/known.js";
 import { fileLine, readFileLine } from "../src/witness-log/partial.js";
 import { buildActionReceipt } from "../src/witness-log/receipt.js";
@@ -246,7 +247,7 @@ describe("an end that is missing", () => {
     w.rows = rs;
     const path = put(fresh(), "agent.log", lines(l, 1, 3), proofRows(l, rs.slice(0, 1)));
     const r = await check(path, { id: l.id });
-    expect(r).toMatchObject({ code: 11, first: `SHORTER: entries 1 to 3 are unchanged, and the witness signed for 5, the last on ${rs[1]!["received_at"]}. This copy may be older than that, or its end was cut off. Ask for the rest.` });
+    expect(r).toMatchObject({ code: 11, first: `SHORTER: entries 1 to 3 are unchanged, and the witness signed for 5, the last on ${rs[1]!["received_at"]}. This copy may be older than that, or its end was cut off, or somebody else put more on record with this log's key. Ask the owner for the rest.` });
     expect(await json(path, { id: l.id })).toMatchObject({ exit: 11, verdict: "SHORTER", witnessed: 5, coveredThrough: 3 });
     const t = await check(path, { id: l.id, through: "3" });
     expect(t).toMatchObject({ code: 0, first: "UNCHANGED: entries 1 to 3 are what the witness saw." });
@@ -382,6 +383,109 @@ describe("one worst finding", () => {
     expect(j["widest"]).toEqual({ from: 4, through: 8, at: rs[2]!["received_at"], after: rs[1]!["received_at"] });
     expect(j["exit"]).toBe(0);
     expect(j["text"]).toContain(`Entries 4 to 8 were first seen together on ${rs[2]!["received_at"]}, 49 hours after the receipt before (${rs[1]!["received_at"]}). A change to them in between wouldn't show.`);
+  });
+});
+
+describe("the answer names what matters, and accuses nobody without a reason", () => {
+  it("the group that waited longest is named beside the largest, also when that is the first", async () => {
+    for (const [counts, minutes, widest, longest] of [
+      [[5, 9], [50_000, 10], [1, 5], [6, 9]],
+      [[1, 7, 10, 12], [50_000, 49_999, 100, 99], [2, 7], [8, 10]],
+    ] as [number[], number[], number[], number[]][]) {
+      const l = new SealedLog().add(...Array.from({ length: 12 }, (_, i) => `e${i}`));
+      const rs = counts.reduce<WitnessReceipt[]>((a, n, i) => [...a, receipt(l, n, a.at(-1) ?? null, signer, ago(minutes[i]!))], []);
+      w.rows = rs;
+      const j = await json(put(fresh(), "agent.log", lines(l, 1, counts.at(-1)), proofRows(l, rs)), { id: l.id });
+      expect(j).toMatchObject({ exit: 0, widest: { from: widest[0], through: widest[1] }, longest: { from: longest[0], through: longest[1] } });
+      expect(j["text"]).toMatch(new RegExp(`Entries ${longest.join(" to ")} were first seen together on .*, 34 days after the receipt before`));
+      expect(String(j["text"]).match(/wouldn't show\./g)).toHaveLength(2);
+    }
+  });
+
+  it("the reading key as 64 characters is enough beside the proof file of a log with a recovery key; without one it isn't called wrong", async () => {
+    const l = new SealedLog(keyHash(keyHex(newKey()))).add("a", "b");
+    const rs = honest(l, [2]);
+    w.rows = rs;
+    const flags = { id: l.id, "reading-key": l.readingKey.toString("hex") };
+    expect(await check(put(fresh(), "agent.log", textOf(l), [l.header, ...rs]), flags)).toMatchObject({ code: 0, first: "UNCHANGED: entries 1 to 2 are what the witness saw." });
+    expect(await check(put(fresh(), "agent.log", textOf(l)), flags)).toMatchObject({ code: 6, err: expect.stringMatching(/isn't|is not the reading key of .*, or the log has a recovery key too.*--reading-key --whole/) });
+    expect(await check(put(fresh(), "agent.log", textOf(l), [l.header, ...rs]), { ...flags, "reading-key": rnd(2) + "0".repeat(63) })).toMatchObject({ code: 6, err: expect.stringContaining("is not the reading key of") });
+  });
+
+  it("somebody with the log's key got ahead of its owner: the reader is told that this may be so, and what to ask", async () => {
+    const l = new SealedLog().add("a", "b", "c");
+    const [one] = honest(l, [3]);
+    const thief = new SealedLog();
+    Object.assign(thief, { key: l.key, header: l.header, id: l.id, salts: l.salts });
+    thief.add("a", "b", "c", "evil", "evil");
+    const rs = [one!, receipt(thief, 5, one!, signer, ago(1))];
+    w.rows = rs;
+    for (const [more, code] of [[["d", "e", "f"], 6], [[], 11]] as [string[], number][]) {
+      const r = await check(put(fresh(), "agent.log", "a\nb\nc\n" + more.map((x) => `${x}\n`).join(""), proofRows(l, rs.slice(0, 1))), { id: l.id });
+      expect(r).toMatchObject({ code, first: expect.stringMatching(/or somebody else put more on record with this log's key\. Ask the owner/) });
+      expect(r.first).toMatch(/entries 1 to 3 are unchanged/i);
+      expect(r.first).not.toContain("whole proof file");
+      expect(r.out).toContain("chirindo witness successor --overtaken: ask for that one");
+    }
+  });
+
+  it("files in the wrong order: says so and names the right one, and a changed file stays CHANGED", async () => {
+    for (const same of [false, true]) {
+      const l = new SealedLog();
+      const parts = [0, 1, 2, 3].map((k) => [...(same ? ["start"] : []), ...Array.from({ length: 2 + (k % 2) }, (_, i) => `e${k}${i}`)]);
+      parts.forEach((p) => l.add(...p));
+      const ends = parts.map((_, k) => parts.slice(0, k + 1).flat().length);
+      const rs = honest(l, ends.slice(0, 3)); // the newest file has no receipt yet
+      w.rows = rs;
+      const starts = ends.slice(0, 3).map((n) => fileLine(l.tree, n + 1, "agent.log"));
+      const dir = fresh();
+      const text = (k: number): string => parts[k]!.map((e) => `${e}\n`).join("");
+      const path = put(dir, "agent.log", text(3), [...proofRows(l, rs), ...starts]);
+      const [a, b, c] = [2, 1, 0].map((k) => put(dir, `agent.log.${3 - k}`, text(k))) as [string, string, string]; // .1 is the newest
+      const right = [c, b, a, path];
+      expect((await check(right, { id: l.id })).code).toBe(5);
+      for (const wrong of [[path, a, b, c], [a, b, c, path], [b, c, a, path], [a, b, path], [b, a, path, c]]) {
+        const r = await check(wrong, { id: l.id });
+        expect(r, wrong.join()).toMatchObject({ code: 2, err: expect.stringMatching(/^NOT CHECKED: the files look to be in the wrong order: /) });
+        expect(r.err.trim().endsWith(`oldest first, so: ${right.filter((p) => wrong.includes(p)).join(" ")}`), r.err).toBe(true);
+      }
+      writeFileSync(b, text(1).replace("e10", "X"));
+      expect((await check(right, { id: l.id })).code).toBe(10);
+      for (const order of [[a, b, c, path], [c, a, b, path], [b, path]]) expect([10, 11], order.join()).toContain((await check(order, { id: l.id })).code);
+    }
+  });
+
+  it("a receipt dated after this computer's clock is no answer to how old it is", async () => {
+    const l = new SealedLog().add("a");
+    w.rows = [receipt(l, 1, null, signer, ago(-600))];
+    for (const ran of [await cli(["check"], { id: l.id, "max-age": "24h" }, w, signer), await check(put(fresh(), "agent.log", "a\n", proofRows(l, w.rows as WitnessReceipt[])), { id: l.id, "max-age": "24h" })]) {
+      expect(ran).toMatchObject({ code: 4, first: expect.stringMatching(/^NOT CHECKED: the newest receipt is from .*, and this computer's clock says .*One of the two clocks is wrong/) });
+    }
+    w.rows = [receipt(l, 1, null, signer, ago(-1))]; // clocks that differ a little
+    expect(await cli(["check"], { id: l.id, "max-age": "24h" }, w, signer)).toMatchObject({ code: 0, first: expect.stringMatching(/^NOT QUIET: /) });
+  });
+
+  it("the first line names the log that it is about, however far back", async () => {
+    const [a, b, c] = [new SealedLog(), new SealedLog(), new SealedLog()] as const;
+    const rows: WitnessReceipt[] = [];
+    a.add("one", successorLine(a.header, 2, b.id, a.key));
+    rows.push(...honest(a, [2]));
+    b.add(predecessorLine("closed", rows[0]!));
+    b.add(successorLine(b.header, 2, c.id, b.key));
+    rows.push(...honest(b, [2]));
+    c.add(predecessorLine("closed", rows[1]!), "three");
+    rows.push(...honest(c, [2]));
+    w.rows = rows;
+    const dir = fresh();
+    const of = (l: SealedLog, name: string, i: number, text = textOf(l)): string => put(dir, name, text, proofRows(l, [rows[i]!]));
+    const older = [of(a, "first.log", 0, textOf(a).replace("one", "ONE")), of(b, "second.log", 1)];
+    let out = "";
+    const code = await runWitnessCli(
+      { positional: ["check", of(c, "third.log", 2)], flags: new Map<string, string | true>([["witness", w.url], ["witness-key", keyHex(signer.key)], ["witness-name", WITNESS], ["id", c.id], ["before", older[1]!]]), multi: new Map([["before", older]]) },
+      { out: (t) => void (out += t), err: () => {}, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) },
+    );
+    expect(code).toBe(10);
+    expect(out.split("\n")[0]).toMatch(/^CHANGED, in a log further back, "first\.log": Something in entries 1 to 2 was changed/);
   });
 });
 

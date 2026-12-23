@@ -11,7 +11,7 @@ import { NoList, receiptPages, type WitnessReceipt } from "../witness.js";
 import { batchWarning, batchesAfter, twoAmong } from "./batches.js";
 import { OVERDUE_MS, compareWithBitcoin } from "./bitcoin.js";
 import { hashOfLine, type Erased } from "./erased.js";
-import { Entries, readLog, type FileEntries } from "./files.js";
+import { Entries, byName, readLog, type FileEntries } from "./files.js";
 import { judgeReceipts, type InBatch, type Judged } from "./handover.js";
 import { oneHistory, type History } from "./history.js";
 import { KnownWitness, keyUnknown } from "./known.js";
@@ -21,7 +21,7 @@ import { evidenceBeside, proofFileFor, proofFileLogId, readEvidence, type Eviden
 import { usableProofs } from "./proofs.js";
 import { checkAnchor, countOf, fetchAnchor, firstSeenNote, receiptFault, type AnchorAnswer } from "./receipt.js";
 import { conclude, escaped, inCommand, quoted, quotedTo, type Finding } from "./say.js";
-import { SaltSource, checkHeader, logIdOf, readingKeyHash, sealInto, sessionIdOf, wholeTree, type Leaves, type LogHeader } from "./seal.js";
+import { SaltSource, checkHeader, logIdOf, readingKeyHash, sealInto, sealedLeaf, sessionIdOf, wholeTree, type Leaves, type LogHeader } from "./seal.js";
 import { objectHash, type Strings } from "./signed.js";
 import { EXIT, KEY_ENV, NAME_ENV, URL_ENV, WitnessLogError, chooseWitness, hasState, loadIdentity, parseLogId, readErasing, readPlace, realPath, stateDirFor, type Identity, type LogId, type WitnessChoice, type WitnessOptions } from "./state.js";
 import { atOnce, keptContents } from "./store.js";
@@ -69,6 +69,13 @@ export interface CheckInput {
 // ERASED: the owner took the content of some entries out, and nothing else was changed.
 export type Verdict = "UNCHANGED" | "ERASED" | "CHANGED" | "SHORTER" | "NOT CHECKED" | "QUIET" | "NOT QUIET";
 
+interface Group {
+  from: number;
+  through: number;
+  at: string;
+  after?: string;
+}
+
 interface Facts {
   // The number of the first entry given, and of the last.
   first: number;
@@ -84,8 +91,10 @@ interface Facts {
   // When the witness first signed for all the covered entries.
   allSeen?: string;
   // The most entries that one receipt was the first for, when it is more than one, and when
-  // the receipt before it came.
-  widest?: { from: number; through: number; at: string; after?: string };
+  // the receipt before it came. And those that came the longest after the receipt before,
+  // when they are others.
+  widest?: Group;
+  longest?: Group;
   // CHANGED: between which entries, and after which time.
   changed?: { from: number; through: number; after: string };
   // Receipts that another one names and that nobody showed.
@@ -157,6 +166,7 @@ export function spans(n: readonly number[]): string {
 const Spans = (n: readonly number[]): string => spans(n).replace("e", "E");
 
 const HOUR_MS = 3_600_000;
+const CLOCKS_MS = 5 * 60_000; // how far two clocks that are right may be apart
 function ago(ms: number): string {
   if (ms < 2 * HOUR_MS) return s(Math.max(0, Math.floor(ms / 60_000)), "minute");
   return ms < 72 * HOUR_MS ? s(Math.floor(ms / HOUR_MS), "hour") : s(Math.floor(ms / (24 * HOUR_MS)), "day");
@@ -195,6 +205,7 @@ function age(facts: Facts, maxAgeMs: number): Found {
   const { lastSeen } = facts;
   if (lastSeen === undefined) return { exit: EXIT.quiet, verdict: "QUIET", first: "QUIET: the witness holds no receipt for this log ID at all. Either nothing was ever logged, or no program watches the log, or the ID is wrong." };
   const ms = Date.now() - Date.parse(lastSeen);
+  if (ms < -CLOCKS_MS) return not(EXIT.unreadable, `the newest receipt is from ${lastSeen}, and this computer's clock says ${new Date().toISOString()}. One of the two clocks is wrong, so nobody can tell from this how old the receipt is. Set this computer's clock and check again.`);
   return ms > maxAgeMs
     ? { exit: EXIT.quiet, verdict: "QUIET", first: `QUIET: no new entry was put on record for ${ago(ms)}: the newest receipt is from ${lastSeen}. Either nothing was logged, or the program that gets the receipts stopped.` }
     : { exit: EXIT.ok, verdict: "NOT QUIET", first: `NOT QUIET: the newest receipt is from ${lastSeen}, ${ago(ms)} ago.` };
@@ -232,9 +243,9 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   Object.assign(facts, { receipts: all.length, firstSeen: times[0]!, lastSeen: times.at(-1)!, witnessed: top, used: all });
   if (o.maxAgeMs !== undefined) {
     const a = age(facts, o.maxAgeMs);
-    facts.quiet = a.exit === EXIT.quiet;
-    if (facts.quiet) found.push(a);
-    else notes.push(a.first);
+    if (a.exit !== EXIT.unreadable) facts.quiet = a.exit === EXIT.quiet;
+    if (a.exit === EXIT.ok) notes.push(a.first);
+    else found.push(a);
   }
   const history = oneHistory(all);
   if (history.missing.length > 0) facts.missing = history.missing.map((m) => ({ count: m.count, sha256: m.sha256 }));
@@ -293,7 +304,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   const entries = Math.min(got.entries, upTo);
   const openTail = got.openTail && upTo > got.entries;
   Object.assign(facts, { first, entries, coveredThrough: through, notCovered: Math.max(0, entries - through) + (openTail ? 1 : 0), ...(got.fit === undefined ? {} : { lastFit: got.fit }) });
-  const fitting = got.fit === undefined ? "" : ` ${Range(first, through)} ${first === through ? "fits" : "fit"} the receipt of ${got.fit["received_at"]}.`;
+  const fitting = got.fit === undefined || through < first ? "" : ` ${Range(first, through)} ${first === through ? "fits" : "fit"} the receipt of ${got.fit["received_at"]}.`;
   // Entries before the first one given that count as missing.
   const from = Math.min(o.from ?? 1, first);
   const missing = first > from;
@@ -340,9 +351,9 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
       exit: EXIT.shorter,
       verdict: "SHORTER",
       first: compared
-        ? `SHORTER: ${unchanged}, and the witness signed for ${top}, the last on ${facts.lastSeen}. This copy may be older than that, or its end was cut off. Ask for the rest.${rest}${older}`
-        : `SHORTER: the witness signed for ${s(top, "entry", "entries")}, the last on ${facts.lastSeen}; ${s(entries, "is", "are")} here. This copy may be older than that, only some of the log's files were given, or entries were removed. Ask for the rest.`,
-      more: [...(same === undefined || same > entries ? [] : [`The first difference is at entry ${same}.`]), ...(got.misfit === undefined ? where : [])],
+        ? `SHORTER: ${unchanged}, and the witness signed for ${top}, the last on ${facts.lastSeen}. This copy may be older than that, or its end was cut off, or somebody else put more on record with this log's key. Ask the owner for the rest.${rest}${older}`
+        : `SHORTER: the witness signed for ${s(top, "entry", "entries")}, the last on ${facts.lastSeen}; ${s(entries, "is", "are")} here. This copy may be older than that, only some of the log's files were given, entries were removed, or somebody else put more on record with this log's key. Ask the owner for the rest.`,
+      more: [...(same === undefined || same > entries ? [] : [`The first difference is at entry ${same}.`]), AHEAD, ...(got.misfit === undefined ? where : [])],
     });
   }
   if (got.misfit !== undefined) return early();
@@ -359,7 +370,7 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   }
   if (unread) {
     const n = entries - through;
-    found.push(not(EXIT.readingKey, `${s(n, "entry", "entries")} here NOT COMPARED: the witness has signed for ${range(1, top)}, and the reading keys given end at entry ${got.noKey! - 1}. Take ${n === 1 ? "it" : "them"} as unproven until the log's owner hands over the whole proof file.${through >= first ? ` ${Range(first, through)} ${first === through ? "is" : "are"} unchanged.` : ""}`));
+    found.push(not(EXIT.readingKey, `${s(n, "entry", "entries")} here NOT COMPARED: the witness has signed for ${range(1, top)}, and the reading keys given end at entry ${got.noKey! - 1}. Take ${n === 1 ? "it" : "them"} as unproven.${through >= first ? ` ${Range(first, through)} ${first === through ? "is" : "are"} unchanged.` : ""} The proof file may be cut off or older than the log, or somebody else put more on record with this log's key. Ask the owner for the proof file as it is now.`, AHEAD));
   }
   // A part that whoever checks asked for and that nobody has.
   const end = got.entries + (got.openTail ? 1 : 0);
@@ -383,14 +394,17 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   const wholeBy = used.find((r) => countOf(r) === through)!;
   const whole = wholeBy["received_at"]!;
   facts.allSeen = whole;
-  const wide = widestOf(used, first, through);
-  if (wide !== undefined) facts.widest = wide;
+  const { widest, longest } = groupsOf(used, first, through);
+  if (widest !== undefined) facts.widest = widest;
+  if (longest !== undefined && longest !== widest) facts.longest = longest;
   notes.push(`${Range(first, through)} ${first === through ? "was" : "were"} on record by ${whole}. ${s(all.length, "receipt")}.`);
   if (upTo < Math.max(top, got.entries)) notes.push(`As --through ${upTo} asked, nothing after entry ${upTo} was looked at. The witness signed for ${top}.`);
   if (first > 1 && !missing) notes.push(`${Range(1, first - 1)} ${first === 2 ? "is" : "are"} not in the files you gave. As --from ${o.from} asked, that doesn't count.`);
   const start = first === 1 ? firstSeenNote(all[0]!) : undefined;
   if (start !== undefined) notes.push(start);
-  if (wide?.after !== undefined) notes.push(`${Range(wide.from, wide.through)} were first seen together on ${wide.at}, ${ago(Date.parse(wide.at) - Date.parse(wide.after))} after the receipt before (${wide.after}). A change to them in between wouldn't show.`);
+  for (const g of new Set([widest, longest])) {
+    if (g?.after !== undefined) notes.push(`${Range(g.from, g.through)} were first seen together on ${g.at}, ${ago(waited(g))} after the receipt before (${g.after}). A change to them in between wouldn't show.`);
+  }
   if (gone.length > 0) notes.push(...announced(gone), ERASED_MEANS);
   notes.push(historyLine(history, all), ...last);
 
@@ -436,18 +450,23 @@ async function compareLog(o: CheckInput, list: Listed): Promise<Seen> {
   return seen;
 }
 
-// Of the groups of entries that one receipt was the first for, the largest.
-function widestOf(used: readonly WitnessReceipt[], first: number, through: number): Facts["widest"] {
-  let widest: Facts["widest"];
+const waited = (g: Group): number => (g.after === undefined ? -1 : Date.parse(g.at) - Date.parse(g.after));
+
+// Of the groups of entries that one receipt was the first for, the largest, and the one that
+// came the longest after the receipt before it.
+function groupsOf(used: readonly WitnessReceipt[], first: number, through: number): { widest?: Group; longest?: Group } {
+  const out: { widest?: Group; longest?: Group } = {};
   let before: WitnessReceipt | undefined;
   for (const r of used) {
     const from = Math.max(before === undefined ? 1 : countOf(before) + 1, first);
     const n = countOf(r);
     if (n > through) break;
-    if (n > from && (widest === undefined || n - from > widest.through - widest.from)) widest = { from, through: n, at: r["received_at"]!, ...(before === undefined ? {} : { after: before["received_at"]! }) };
+    const g: Group = { from, through: n, at: r["received_at"]!, ...(before === undefined ? {} : { after: before["received_at"]! }) };
+    if (n > from && (out.widest === undefined || n - from > out.widest.through - out.widest.from)) out.widest = g;
+    if (n > from && g.after !== undefined && (out.longest === undefined || waited(g) > waited(out.longest))) out.longest = g;
     before = r;
   }
-  return widest;
+  return out;
 }
 
 // The Bitcoin proof for the receipt that covers all the compared entries, from the witness,
@@ -532,6 +551,9 @@ async function sortOut(o: Pick<CheckInput, "id" | "witness" | "kept" | "proofs" 
   for (const { receipt, why } of judged.setAside) aside.push({ receipt, why, from: "that no longer counts", fault: false });
   return { judged, aside, unlisted: o.offline === true ? 0 : fresh };
 }
+
+const AHEAD =
+  "If the owner has no more than this, ask whether somebody else could have had the log's key: whoever gets ahead of the owner with it leaves receipts here that the owner has no entries or keys for. The owner's way on is a new log, made with chirindo witness successor --overtaken: ask for that one, and check it with this one as --before.";
 
 const NOT_NOW = "The witness was NOT asked. This goes by the receipts given: each is signed by the witness, but a newer one that was left out would not show, nor whether the witness's signing key has been replaced since. When it can be reached, check without --offline.";
 
@@ -714,7 +736,7 @@ export async function checkSilence(q: { id: string; maxAgeMs: number; witness?: 
     if (r === undefined && aside[0] !== undefined) found.push(not(EXIT.unreadable, `the newest receipt can't be used: ${whyNot(aside[0])}`));
     else {
       found.push(age(facts, q.maxAgeMs));
-      facts.quiet = found.at(-1)!.exit === EXIT.quiet;
+      if (found.at(-1)!.exit !== EXIT.unreadable) facts.quiet = found.at(-1)!.exit === EXIT.quiet;
     }
   }
   if (!isPinned(witness)) notes.push(witnessLine(witness));
@@ -765,7 +787,7 @@ function readBeside(q: CheckRequest, last?: Beside): Beside {
   const keys = [...(ev?.keys ?? [])];
   const erased = new Map(ev?.erased);
   if (q.readingKey !== undefined) {
-    const k = readKey(q.readingKey, id, q.noLimits !== true);
+    const k = readKey(q.readingKey, id, q.noLimits !== true, header);
     header ??= k.header;
     keys.push(...k.keys);
     for (const [n, e] of k.erased) erased.set(n, e);
@@ -785,6 +807,11 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
   const log = q.paths.at(-1)!;
   const dir = stateDirFor(log);
   for (const p of q.paths) if (!existsSync(p)) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(p)}.`);
+  const newest = q.receipts !== undefined || hasEvidence(log) ? undefined : q.paths.find((p) => hasEvidence(p) && (q.id === undefined || proofFileLogId(proofFileFor(p)) === q.id));
+  if (newest !== undefined) {
+    const older = q.paths.filter((p) => p !== newest);
+    throw wrongOrder(`${quoted(newest)} has the log's proof file beside it, so it is the newest`, [...(byName(newest, older) ?? (newest === q.paths[0] ? older.reverse() : older)), newest]);
+  }
   let beside = readBeside(q);
   const { id } = beside;
   const logId = `${id.kid}/${id.sessionId}`;
@@ -801,15 +828,33 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     for (const [i, p] of q.paths.entries()) files.push(await readLog(p, i < q.paths.length - 1, q.noLimits !== true));
     beside = readBeside(q, beside);
     const { ev, own, salts, erased } = beside;
-    const entries = new Entries();
-    for (const f of files) entries.append(f.hashes);
     witness.learn(ev?.handovers ?? []);
-    seen = await compareLog({
-      ...q, id, witness, entries, unfinished: files.at(-1)!.unfinished, salts, erased, proofFile: basename(q.receipts ?? proofFileFor(log)),
+    const compared = (given: readonly FileEntries[], noAnchor = false): Promise<Seen> => {
+      const entries = new Entries();
+      for (const f of given) entries.append(f.hashes);
+      return compareLog({
+        ...q, noAnchor, id, witness, entries, unfinished: given.at(-1)!.unfinished, salts, erased, proofFile: basename(q.receipts ?? proofFileFor(log)),
       // One that came after the witness was asked can't be in its list.
       ...(ev === null ? {} : { kept: ev.receipts.filter((r) => q.offline === true || before.has(r["signature"]) || listed.has(r["signature"])), proofs: ev.proofs, files: ev.files, statements: ev.statements }),
       ...(own === undefined ? {} : { known: keptContents(dir), begins: q.paths.length === 1 ? readPlace(dir).start + 1 : undefined }),
-    }, list);
+      }, list);
+    };
+    seen = await compared(files);
+    // Files in another order than the log's read as if somebody had changed it.
+    const reads = (s: Seen): number => Math.max(...s.found.map((f) => ([EXIT.readingKey, EXIT.shorter, EXIT.changed] as number[]).indexOf(f.exit) + 1));
+    const covers = ({ facts: f }: Seen): number => f.coveredThrough - f.first + 1;
+    if (q.paths.length > 1 && reads(seen) > 0) {
+      for (const order of otherOrders(q.paths, files, salts, ev?.files ?? [])) {
+        const other = await compared(order.map((p) => files[q.paths.indexOf(p)]!), true);
+        // Only when receipts vouch for all of it, up to what is new in the newest file: else a
+        // file that was changed could pass for one that comes later.
+        const lengths = order.map((p) => files[q.paths.indexOf(p)]!.hashes.length);
+        const inNewest = covers(other) - lengths.slice(0, -1).reduce((a, b) => a + b, 0);
+        if ((reads(other) < reads(seen) || (reads(other) === reads(seen) && covers(other) > covers(seen))) && covers(other) > 0 && (inNewest > 0 || (inNewest === 0 && order.at(-1) === log))) throw wrongOrder("in another order the entries fit the witness's receipts", order);
+      }
+      const changed = seen.found.findIndex((f) => f.exit === EXIT.changed);
+      if (changed >= 0 && byName(log, q.paths.slice(0, -1)) === null) seen.found[changed] = { ...seen.found[changed]!, more: ["The same shows when the files were named in another order than oldest first.", ...(seen.found[changed]!.more ?? [])] };
+    }
     if (again || q.offline === true || !seen.found.some((f) => (f.exit === EXIT.shorter && seen.facts.witnessed! > seen.facts.entries) || (f.exit === EXIT.readingKey && salts !== null))) break;
     await new Promise((r) => setTimeout(r, SETTLE_MS));
   }
@@ -830,6 +875,23 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
   if (asked) for (const b of older.filter((x) => x.logId === logId || !visited.has(x.logId))) found.push(await notBefore(q, b, logId, facts));
   if (!isPinned(witness)) notes.push(witnessLine(witness));
   return { ...finish(seen), id, witness, closing };
+}
+
+const hasEvidence = (log: string): boolean => existsSync(proofFileFor(log)) || hasState(stateDirFor(log));
+const wrongOrder = (why: string, order: readonly string[]): WitnessLogError =>
+  new WitnessLogError(EXIT.usage, `NOT CHECKED: the files look to be in the wrong order: ${why}. Name them oldest first, so: ${order.map(inCommand).join(" ")}`);
+
+// The orders that people mix up: newest first, or not as the files' names say. And the one
+// that the proof file notes, where files begin with different lines.
+function otherOrders(paths: readonly string[], files: readonly FileEntries[], salts: SaltSource | null, starts: readonly FileStart[]): string[][] {
+  const begins = (p: string): number => {
+    const hash = files[paths.indexOf(p)]!.hashes.at(0);
+    return starts.find((f) => hash !== undefined && salts?.salt(f.first) != null && sealedLeaf(salts.salt(f.first)!, hash).equals(f.firstLeaf))?.first ?? (hash === undefined ? Infinity : 1);
+  };
+  const last = paths.at(-1)!;
+  const older = byName(last, paths.slice(0, -1)) ?? paths.slice(0, -1);
+  const all = [[...paths].reverse(), [...older, last], [...older].reverse().concat(last), [...paths].sort((a, b) => begins(a) - begins(b) || 0)];
+  return [...new Map(all.map((o) => [o.join("\0"), o])).values()].filter((o) => o.join("\0") !== paths.join("\0"));
 }
 
 // The log's own closing line (spec section 7), and entries after it.
@@ -884,8 +946,14 @@ async function goOnFrom(q: CheckRequest, id: LogId, witness: KnownWitness, files
   }
   Object.assign(facts.predecessor, { exit: old.exit, verdict: old.verdict });
   const [first = "", ...more] = old.text.split("\n");
-  found.push({ exit: old.exit, verdict: old.verdict, first: `${old.verdict}, in the log before this one, ${quoted(basename(paths!.at(-1)!))}: ${first.slice(old.verdict.length).replace(/^:? */, "")}`, more: more.map((l) => `  ${l}`) });
+  // When it is about a log further back, that one is named and not the ones in between.
+  const further = first.startsWith(`${old.verdict}, in ${BEFORE}`) ? first.slice(`${old.verdict}, in ${BEFORE}`.length) : first.startsWith(`${old.verdict}, in ${FURTHER}`) ? first.slice(`${old.verdict}, in ${FURTHER}`.length) : null;
+  const where = further !== null ? `${FURTHER}${further}` : `${BEFORE}${quoted(basename(paths!.at(-1)!))}: ${first.slice(old.verdict.length).replace(/^(:|, but)? */, "")}`;
+  found.push({ exit: old.exit, verdict: old.verdict, first: `${old.verdict}, in ${where}`, more: more.map((l) => `  ${l}`) });
 }
+
+const BEFORE = "the log before this one, ";
+const FURTHER = "a log further back, ";
 
 interface OlderLog {
   paths: string[];
@@ -906,7 +974,7 @@ function logsIn(files: readonly string[]): OlderLog[] {
     out.push({ paths, logId });
     paths = [];
   }
-  if (paths.length > 0) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no proof file beside ${quoted(paths.at(-1)!)}, which --before names, so nothing says which log it is. Put ${quoted(`${basename(paths.at(-1)!)}.witness`)} beside it.`);
+  if (paths.length > 0) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no proof file beside ${quoted(paths.at(-1)!)}, which --before names, so nothing says which log it is. Put ${quoted(`${basename(paths.at(-1)!)}.witness`)} beside it, or name it before the newer files of its log if it is an older one.`);
   return out;
 }
 
@@ -923,12 +991,16 @@ async function notBefore(q: CheckRequest, { paths, logId }: OlderLog, mine: stri
 const notConfirmed = (why: string): Found => ({ exit: EXIT.waiting, verdict: "UNCHANGED", first: `UNCHANGED, but where it comes from is NOT CONFIRMED. ${why}` });
 
 // The reading key itself, or a file with the header and keys for some entries.
-function readKey(given: string, id: LogId, limits: boolean): Pick<Evidence, "keys" | "erased"> & { header: LogHeader; through: number } {
+function readKey(given: string, id: LogId, limits: boolean, known: LogHeader | undefined): Pick<Evidence, "keys" | "erased"> & { header: LogHeader; through: number } {
   const logId = `${id.kid}/${id.sessionId}`;
   if (/^[0-9a-f]{64}$/.test(given)) {
     const key = Buffer.from(given, "hex");
-    const header = checkHeader({ type: "witness.log/1", kid: id.kid, reading_key_sha256: readingKeyHash(key), recovery_key_sha256: "" });
-    if (sessionIdOf(header) !== id.sessionId) throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: that is not the reading key of ${logId}. Ask the log's owner for it: the ID was made from it.`);
+    const header = checkHeader({ type: "witness.log/1", kid: id.kid, reading_key_sha256: readingKeyHash(key), recovery_key_sha256: known?.recovery_key_sha256 ?? "" });
+    if (sessionIdOf(header) !== id.sessionId) {
+      throw new WitnessLogError(EXIT.readingKey, known !== undefined
+        ? `NOT CHECKED: that is not the reading key of ${logId}. Ask the log's owner for it: the ID was made from it.`
+        : `NOT CHECKED: that is not the reading key of ${logId}, or the log has a recovery key too, which the ID was also made from. Put the log's proof file beside the log, or ask the owner for what this prints: chirindo witness id <log> --reading-key --whole`);
+    }
     return { header, keys: [wholeTree(key)], erased: new Map(), through: Infinity };
   }
   if (!existsSync(given)) throw new WitnessLogError(EXIT.usage, "--reading-key takes 64 lowercase hex characters, or the file that chirindo witness id <log> --reading-key printed.");

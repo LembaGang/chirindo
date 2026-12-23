@@ -17,7 +17,7 @@ import { HASH, HashList, contentHash } from "./tree.js";
 // A check stops at a file that would take it too long. Whoever checks can tell it not to.
 export class TooMuch extends WitnessLogError {
   constructor(readonly what: string) {
-    super(EXIT.unreadable, `NOT CHECKED: ${what}. A check stops there, so that a stranger's file can't keep it busy. If you expect this one: --no-limits.`);
+    super(EXIT.unreadable, `NOT CHECKED: ${what}. A check stops there, so that a stranger's file can't keep it busy. If you expect this one, check it on the command line with: --no-limits.`);
   }
 }
 
@@ -465,6 +465,13 @@ export function rotatedFiles(log: string): Rotated[] {
   };
   lookIn(dirname(resolve(log)), true);
   return out.sort((a, b) => (a.mtime < b.mtime ? -1 : a.mtime > b.mtime ? 1 : 0));
+}
+
+// A log's older files by their names, oldest first, or null when those don't say it.
+export function byName(log: string, paths: readonly string[]): string[] | null {
+  const named = paths.map((path) => ({ path, name: readName(log, basename(path)) }));
+  if (new Set(named.map((f) => f.name?.how)).size > 1 || named[0]?.name == null) return null;
+  return named.sort((a, b) => b.name!.number - a.name!.number || (a.name!.date < b.name!.date ? -1 : 1)).map((f) => f.path);
 }
 
 // Whether rotation would give the log's files this name.
