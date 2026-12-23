@@ -121,6 +121,12 @@ const ROTATED_HINT = "If this is a new file after a rotation, run once with --ro
 // Another process took over while this one stood still. It goes on; nothing is lost.
 export class TakenOver extends Error {}
 
+// Before anything is made or written: without the witness's key no receipt could be taken in.
+export function needKey(dir: string, witness: WitnessOptions | undefined): void {
+  const pins = chooseWitness(witness) ?? (hasState(dir) ? loadIdentity(dir).witness : HEADLESS_ORACLE);
+  if (pins.keys.length === 0) throw new WitnessLogError(EXIT.unreadable, noKey(pins));
+}
+
 export interface OpenWriter {
   path: string;
   // Files that came before `path` and that nothing watched, oldest first.
@@ -133,6 +139,8 @@ export interface OpenWriter {
   expect?: string | undefined;
   // The log that this one goes on from.
   before?: string | undefined;
+  // To write or find its closing entry: a log that has ended is opened for nothing else.
+  ending?: boolean | undefined;
   onNotice?: ((text: string) => void) | undefined;
   // Make the file when it isn't there.
   make?: boolean | undefined;
@@ -234,12 +242,13 @@ export class LogWriter {
 
   static async open(o: OpenWriter): Promise<LogWriter> {
     const dir = stateDirFor(o.path);
+    if (o.lock === undefined) needKey(dir, o.witness);
     const lock = o.lock ?? (await takeLock(dir, o.lockWaitMs ?? 1_000));
     let w: LogWriter | undefined;
     try {
       const choice = chooseWitness(o.witness);
       const closed = readClosed(dir);
-      if (closed !== null) throw new WitnessLogError(EXIT.usage, `CLOSED: this log ended${closed.entry > 0 ? ` with its entry ${closed.entry}` : ""} and goes on in ${closed.path} (${closed.successor}). Write to that one. Nothing more is sent for this log.`);
+      if (closed !== null && o.ending !== true) throw new WitnessLogError(EXIT.usage, `CLOSED: this log ended${closed.entry > 0 ? ` with its entry ${closed.entry}` : ""} and goes on in ${closed.path} (${closed.successor}). Write to that one. Nothing more is sent for this log.`);
       const proofs = proofFileFor(o.path);
       const proofFor = proofFileLogId(proofs);
       const hasReceipts = lastReceipts(dir, Infinity).length > 0;
@@ -1429,8 +1438,9 @@ const GUEST_LOOKS_MS = 2_000;
 // log: the first asks for the receipts, the others write and wait for theirs, and
 // one of them takes over when the first ends.
 export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promise<WitnessedLog> {
-  closeSync(openSync(path, "a", 0o600));
   const dir = stateDirFor(path);
+  needKey(dir, o.witness);
+  closeSync(openSync(path, "a", 0o600));
   const notice = o.onNotice ?? ((t: string) => void process.stderr.write(`chirindo: ${t}\n`));
   let host: { log: LogWriter; pump: Pump; proofs: ProofKeeper } | null = null;
   let closed = false;

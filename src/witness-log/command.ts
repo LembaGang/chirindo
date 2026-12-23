@@ -11,7 +11,7 @@ import { OVERDUE_MS, checkFiles, unusable, type FilesResult } from "./check.js";
 import { findEntry, entriesOf, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness } from "./known.js";
-import { LogWriter, POLL_MS, Pump, TakenOver, entryLine, explain, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
+import { LogWriter, POLL_MS, Pump, TakenOver, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
 import { HEADLESS_ORACLE } from "./pins.js";
 import { evidenceBeside, lastReceipts, proofFileFor, proofFileLogId, readEvidence } from "./prooffile.js";
@@ -326,6 +326,7 @@ const ONCE_MS = 200_000;
 const LIST_MS = 600_000;
 
 async function once(path: string, older: readonly string[], witness: WitnessOptions, naming: Naming, io: WitnessCliIo): Promise<number> {
+  needKey(stateDirFor(path), witness);
   const lock = await takeLock(stateDirFor(path), 1_000).catch((e: Error) => e);
   if (lock instanceof WitnessLogError) return beside(path, lock, io);
   if (lock instanceof Error) throw lock;
@@ -405,6 +406,7 @@ async function printId(path: string, key: "covered" | "whole" | undefined, name:
 const TAKE_OVER_MS = 1_000;
 
 async function follow(path: string, older: readonly string[], witness: WitnessOptions, naming: Naming, io: WitnessCliIo): Promise<number> {
+  needKey(stateDirFor(path), witness);
   if (!existsSync(path) && !hasState(stateDirFor(path))) {
     closeSync(openSync(path, "a", 0o600));
     io.err(`${path} wasn't there, so it was made. Is that the right name?\n`);

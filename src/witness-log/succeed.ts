@@ -7,7 +7,7 @@ import { basename, dirname, relative, resolve } from "node:path";
 import { collectReceiptsFromWitness, type WitnessReceipt } from "../witness.js";
 import { checkFiles } from "./check.js";
 import { entriesOf } from "./files.js";
-import { LogWriter, Pump, explain, sentence } from "./log.js";
+import { LogWriter, Pump, explain, needKey, sentence } from "./log.js";
 import { evidenceBeside } from "./prooffile.js";
 import { countOf } from "./receipt.js";
 import { EXIT, WitnessLogError, hasState, readClosed, stateDirFor, takeLock, writeClosed, type WitnessOptions } from "./state.js";
@@ -30,6 +30,7 @@ export async function succeed(o: Succeed): Promise<number> {
   const { old, next, how } = o;
   if (resolve(old) === resolve(next)) throw new WitnessLogError(EXIT.usage, "The new log needs a name of its own.");
   if (!existsSync(old)) throw new WitnessLogError(EXIT.usage, `There is no file ${old}.`);
+  needKey(stateDirFor(old), o.witness);
   const first = existsSync(next) ? atOnce(entriesOf(next, false)).first : undefined;
   const claim = first === undefined ? null : readPredecessor(first);
   if (first !== undefined && claim === null) throw new WitnessLogError(EXIT.usage, `${next} has entries already. The first entry of the new log has to name the old one: choose a new file.`);
@@ -79,7 +80,7 @@ async function close(o: Succeed, nextId: string): Promise<WitnessReceipt> {
   const lock = await takeLock(stateDirFor(o.old), 1_000).catch(() => null);
   if (lock === null) throw new WitnessLogError(EXIT.usage, `NOT DONE: another process is getting receipts for ${o.old}. Stop it first: an entry after the closing one would read CHANGED for ever.`);
   const { closing } = atOnce(entriesOf(o.old, false));
-  const log = await LogWriter.open({ path: o.old, witness: o.witness, lock, onNotice: o.notice });
+  const log = await LogWriter.open({ path: o.old, witness: o.witness, lock, ending: true, onNotice: o.notice });
   try {
     const { header, privateKey } = log.identity;
     const start = log.fileStart;

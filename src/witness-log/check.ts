@@ -116,17 +116,22 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   const top = countOf(all.at(-1)!);
   const history = oneHistory(all);
   const lost = history.missing.map((m) => ({ count: m.count, sha256: m.sha256 }));
-  const more = [
+  // What the witness or the owner has to answer for: it comes first, also on a log that is unchanged.
+  const faults = [
     ...lost.map((m) => `A RECEIPT IS MISSING: the one for ${range(1, m.count)}, which a later one names as ${m.sha256}. ${offline ? "The proof file leaves it out: ask the log's owner." : "Neither the witness nor the proof file has it: ask the witness why."}`),
     ...(sorted.unlisted > 0 ? [`The witness's own list leaves out ${s(sorted.unlisted, "receipt")} that the owner holds. Ask the witness why.`] : []),
-    ...asideText,
+    ...(aside.some((a) => a.fault) ? asideText : []),
+  ];
+  const notes = [
+    ...(aside.some((a) => a.fault) ? [] : asideText),
     ...changesOf(witness),
     offline
       ? "The witness was NOT asked. This goes by the receipts given: each is signed by the witness, but a newer one that was left out would not show, nor whether the witness's signing key has been replaced since. When it can be reached, check without --offline."
       : witness.asked ? "" : "Not asked whether the witness's signing key has been replaced since: it gave no answer to that.",
   ].filter((l) => l !== "");
+  const more = [...faults, ...notes];
   if (lost.length > 0) Object.assign(facts, { missing: lost });
-  const faulty = lost.length > 0 || sorted.unlisted > 0 || aside.some((a) => a.fault) ? EXIT.unreadable : EXIT.ok;
+  const faulty = faults.length > 0 ? EXIT.unreadable : EXIT.ok;
 
   if (o.salts === null) {
     const kept = o.proofFile ?? "<log>.witness";
@@ -182,6 +187,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   const open = beyond ? 0 : uncovered;
   const older = first > 1 ? ` ${Range(1, first - 1)} ${first === 2 ? "is" : "are"} not in the files you gave and ${first === 2 ? "was" : "were"} not compared.` : "";
   const lines = [
+    ...faults,
     open > 0
       ? `UNCHANGED through entry ${last} of ${entries + (got.openTail ? 1 : 0)}${first > 1 ? `, from entry ${first} on` : ""}. ${s(open, "entry", "entries")} NOT COVERED: ${offline ? "no receipt given covers" : "nobody outside vouches for"} ${open === 1 ? "it" : "them"}.${older}`
       : `UNCHANGED: ${range(first, last)}${first > 1 ? `.${older}` : ` ${first === last ? "is" : "are"} what the witness saw.`}`,
@@ -191,7 +197,7 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
   const early = countOf(all[0]!) > 0 ? firstSeenNote(all[0]!) : undefined;
   if (early !== undefined && first === 1) lines.push(early);
   lines.push(historyLine(history, all));
-  lines.push(...more);
+  lines.push(...notes);
   const result: CheckResult = { ...base, ...facts, ...place, exit: EXIT.ok, verdict: "UNCHANGED", text: "", allSeen: whole };
   let overdue = false;
   if (o.noAnchor !== true) {
@@ -324,7 +330,7 @@ function compare(o: CheckInput, salts: SaltSource, all: readonly WitnessReceipt[
   }
   if ((out.misfit === undefined && top <= entries) || (o.files ?? []).length === 0) return out;
   const part = comparePart(Array.from({ length: o.entries.length }, (_, i) => o.entries.at(i)), salts, o.files!, all);
-  if (part === null || part.first === 1 || part.through - part.first + 1 <= out.through) return out;
+  if (part === null || part.first === 1 || (out.through > 0 && part.through - part.first + 1 <= out.through)) return out;
   return { first: part.first, through: part.through, entries: part.entries, tree, fit: all.find((r) => countOf(r) === part.through), misfit: part.misfit, noKey: part.noKey, openTail };
 }
 
@@ -455,7 +461,7 @@ function closingOf(out: FilesResult, files: readonly FileEntries[], lines: strin
       out.text = `CHANGED: this log went on after it was closed: ${s(after, "entry", "entries")} after its closing entry ${entry}.\n${out.text.replace(/^UNCHANGED/, "Before that, compared with the receipts: unchanged")}`;
     } else lines.push(`This log also went on after it was closed at its entry ${entry}: ${s(after, "entry", "entries")} came after it.`);
   }
-  lines.push(`Closed with entry ${entry}: whoever holds this log's ${out.closing.recovery ? "recovery " : ""}key says that it goes on in ${successor}. Check that log too, with --before ${"<this log>"}.`);
+  lines.push(`Closed with entry ${entry}: whoever holds this log's ${out.closing.recovery ? "recovery " : ""}key says that it goes on in ${successor}. Check that log too, with this one as --before.`);
 }
 
 // What entry 1 says of a log before this one, and that log's own check.

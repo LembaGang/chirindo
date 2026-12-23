@@ -849,7 +849,7 @@ describe("a witness that can't be trusted or reached", () => {
     const altered = await front((_p, s, b) => ({ status: s, body: { ...b, receipts: b.receipts?.map((r: WitnessReceipt) => ({ ...r, count: "2" })) } }));
     const odd = await run(["check", log], { id }, { witness: altered });
     expect(odd.code).toBe(4);
-    expect(odd.out).toMatch(/^UNCHANGED[\s\S]*NOT USED: a receipt from the witness for entries 1 to 2: its signature does not verify/);
+    expect(odd.out).toMatch(/^The witness's own list leaves out 1 receipt[\s\S]*\nNOT USED: a receipt from the witness for entries 1 to 2: its signature does not verify.\nUNCHANGED/);
     const broken = await front(() => ({ status: 503, body: { error: "witness_unavailable" } }));
     expect((await run(["check", log], { id }, { witness: broken })).code).toBe(3);
     const empty = await front((_p, _s, b) => ({ status: 200, body: { ...b, receipts: [] } }));
