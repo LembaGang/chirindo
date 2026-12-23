@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WitnessReceipt } from "../witness.js";
+import { BatchMemory, type Signed } from "./batches.js";
 import { checkAnchor, countOf, fetchAnchor, type AnchorCheck } from "./receipt.js";
 import { appendRow, readProofState, writeProofState, type WitnessChoice } from "./state.js";
 
@@ -42,6 +43,7 @@ export function readKeptProofs(dir: string): Record<string, unknown>[] {
 export interface SavedProof {
   receipt: WitnessReceipt;
   check: AnchorCheck;
+  statement: Signed; // of the batch it is in
 }
 
 // The proofs that hold and name a block, newest state of the log last. `wrong` says
@@ -55,7 +57,7 @@ export function usableProofs(proofs: readonly unknown[], receipts: readonly Witn
     try {
       if (receipt === undefined) throw new Error("it is for a receipt that isn't here");
       const check = checkAnchor(p, receipt, w);
-      if (check.claims.length > 0) good.push({ receipt, check });
+      if (check.claims.length > 0) good.push({ receipt, check, statement: (p as { batch: Signed }).batch });
     } catch (e) {
       wrong ??= (e as Error).message;
     }
@@ -71,6 +73,8 @@ export class ProofKeeper {
   private busy: Promise<void> | null = null;
   private lookAt = 0;
   private done: number;
+  private readonly batches: BatchMemory;
+  private linkAt = 0;
 
   constructor(
     private readonly dir: string,
@@ -78,9 +82,13 @@ export class ProofKeeper {
     private readonly receipts: () => readonly WitnessReceipt[],
     // Whether this process still holds the log.
     private readonly mine: () => boolean = () => true,
+    // Told when the witness shows two histories of its own batches.
+    onTwoHistories?: (text: string) => void,
   ) {
     this.done = 0;
-    for (const g of usableProofs(readKeptProofs(dir), receipts(), witness).good) this.done = Math.max(this.done, countOf(g.receipt));
+    const { good } = usableProofs(readKeptProofs(dir), receipts(), witness);
+    for (const g of good) this.done = Math.max(this.done, countOf(g.receipt));
+    this.batches = new BatchMemory(dir, witness, good.map((g) => g.statement), onTwoHistories);
   }
 
   tick(now = Date.now()): void {
@@ -91,32 +99,42 @@ export class ProofKeeper {
       .finally(() => (this.busy = null));
   }
 
-  // Asks at most one question, and only when it is due.
+  // Asks at most one question, and only when it is due: for a proof first, else for the
+  // batches between the last one seen and the one before.
   async step(now = Date.now(), timeoutMs = 10_000): Promise<void> {
+    if (await this.ask(now, timeoutMs)) return;
+    if (!this.batches.behind || now < this.linkAt || !this.mine()) return;
+    if (!(await this.batches.step(timeoutMs, this.stop.signal, this.mine))) this.linkAt = now + AGAIN_MS;
+  }
+
+  // True when it asked for a proof.
+  private async ask(now: number, timeoutMs: number): Promise<boolean> {
     const due = readProofState(this.dir);
     const all = this.receipts();
     const wanted = due === null ? undefined : all.find((r) => r["signature"] === due.signature && countOf(r) > this.done);
     if (due === null || wanted === undefined) {
       const newest = all.reduce<WitnessReceipt | undefined>((a, r) => (r["fork"] === "false" && countOf(r) > (a === undefined ? this.done : countOf(a)) ? r : a), undefined);
       if (newest !== undefined) writeProofState(this.dir, { signature: newest["signature"]!, askAt: now + FIRST_MS });
-      return;
+      return false;
     }
-    if (now < due.askAt && due.askAt - now <= NONE_MS) return;
+    if (now < due.askAt && due.askAt - now <= NONE_MS) return false;
     const newest = all.reduce((a, r) => (r["fork"] === "false" && countOf(r) > countOf(a) ? r : a), wanted);
     if (newest !== wanted && now - Date.parse(wanted["received_at"]!) > GIVE_UP_MS) {
       writeProofState(this.dir, { signature: newest["signature"]!, askAt: now + FIRST_MS });
-      return;
+      return false;
     }
     // Before the question, so that a full disk or a process that ends soon can't repeat it.
     writeProofState(this.dir, { signature: due.signature, askAt: now + AGAIN_MS });
     const a = await fetchAnchor(this.witness, wanted, timeoutMs, this.stop.signal);
-    if (this.stop.signal.aborted || !this.mine()) return; // the log may belong to another process by now
+    if (this.stop.signal.aborted || !this.mine()) return true; // the log may belong to another process by now
+    if (a.kind === "proof") this.batches.saw(a.proof["batch"] as Signed);
     if (a.kind === "proof" && a.check.claims.length > 0) {
       appendRow(this.dir, PROOFS_FILE, a.proof);
       this.done = countOf(wanted);
       writeProofState(this.dir, null);
       this.lookAt = 0;
     } else writeProofState(this.dir, { signature: due.signature, askAt: now + (a.kind === "none" ? NONE_MS : AGAIN_MS) });
+    return true;
   }
 
   close(): void {

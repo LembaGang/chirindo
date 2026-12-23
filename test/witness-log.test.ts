@@ -964,7 +964,7 @@ describe("the whole log, when the witness is gone", () => {
     rmSync(join(dir, ".witness"), { recursive: true });
 
     const ok = await run(["check", log], { id, receipts: f, offline: true }, { witness: gone() });
-    expect(ok.code).toBe(0);
+    expect(ok.code).toBe(7); // no fault found, and the witness was not asked
     expect(ok.out).toContain("UNCHANGED: entries 1 to 5 are what the witness saw");
     expect(ok.out).toContain("The witness was NOT asked");
     expect(ok.out).toContain("For entries 1 to 3: Bitcoin: the receipt is in batch 3, whose proof ends in block 900001");
@@ -1104,7 +1104,7 @@ describe("the whole log, when the witness is gone", () => {
     await p.step(Date.now() + 2 * HOUR);
     const [proof] = readFileSync(join(stateDirFor(log), "proofs.ndjson"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { receipt: WitnessReceipt; batch: Record<string, string> });
     const bad = await check([r!, { ...proof!, batch: { ...proof!.batch, created_at: "2020-01-01T00:00:00.000Z" } }]);
-    expect(bad.code).toBe(0); // the receipt stands on its own signature
+    expect(bad.code).toBe(7); // the receipt stands on its own signature
     expect(bad.out).toContain("a kept proof can't be used (the signature on its batch statement does not verify)");
     expect(bad.out).not.toContain("block 900001");
     expect((await check([proof!])).out).toContain("block 900001"); // a proof brings its receipt along

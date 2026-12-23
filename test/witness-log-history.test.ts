@@ -539,7 +539,7 @@ describe("what the checker says of it", () => {
       return run(["check", log], opts, { id, receipts: f, offline: true });
     };
     const whole = await offline(all);
-    expect(whole.code).toBe(0);
+    expect(whole.code).toBe(7); // the witness was not asked
     expect(whole.out.match(/One history:/g)).toHaveLength(1);
     expect(whole.out).toContain("It can't show that the witness itself never signed a second version.");
     expect((await offline([all[0]!, all[2]!])).out).toContain("the receipt for entries 1 to 6 extends one for entries 1 to 4, and the one before it here is for entry 1, so that one isn't among these receipts. One is missing here, or the witness broke its own rule.");

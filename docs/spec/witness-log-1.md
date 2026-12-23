@@ -173,8 +173,21 @@ receipt, `leaf_index`, `receipts` and `path`, check that the `.ots` file commits
 the statement bytes, and only then report the block height. It must refuse a statement whose
 `created_at` is earlier than the receipt's `received_at`. **It reaches Bitcoin only when the merkle
 root the proof ends in is compared with that block's header.** Until then it says "claims block N".
+A verifier must then also refuse a block whose own time is more than two hours before the statement's
+`created_at`: a block can't hold what didn't exist yet, so one of the dates is false. Two hours, because the
+miner sets a block's time: Bitcoin takes one up to two hours ahead of the network's clock, and any that is
+later than the median of the eleven blocks before, which is usually about an hour behind.
 `pending` rests on the calendars' word. `failed` means that no calendar holds the batch yet; the
 witness submits it again, so read it as "try later".
+
+**One chain.** The statements are the witness's own record, and `previous_batch_sha256` makes it a chain. A
+checker of the whole list requires: numbers from 1 with no gaps, `""` in batch 1 and the SHA-256 of the
+statement before in every other, a signature that verifies on each, and no `created_at` earlier than the one
+before. Two statements that the witness signed and that contradict each other, because they have the same number
+and differ, or because one names another statement as the one before, show two histories to anyone who holds
+both. A client that keeps proofs should remember the last statement it saw and require every later one to lead
+back to it, asking only for those in between. This must never hold up a receipt. It shows a second history only
+to somebody who saw the first: two people compare the number and hash of the newest statement each was shown.
 
 Other answers: `404 { "error": "no_batch" }` for a batch number that doesn't exist, and
 `404 { "error": "no_proof" }` on `.ots` before any calendar holds the batch. Outside a statement,
@@ -193,7 +206,8 @@ receipt in it as in section 3 step 1, compares the log with each, and may report
 entries up to the count of the receipt that the proof is for. It must say that the witness was not asked
 and that a receipt left out of the file would not show (one from the middle does, when the next one's
 `extends_count` names it), and it must not do this unless told to: when
-the witness can't be reached, the answer is "not checked".
+the witness can't be reached, the answer is "not checked". A program that reports by exit code gives this result
+one of its own, not the one for a check with the witness (this package: 7).
 
 ## 5. What stays uncovered
 

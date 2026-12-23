@@ -399,7 +399,15 @@ that this isn't covered. Headless Oracle's follows it from the release that serv
 
 **Bitcoin.** A witness that supports it ties its own receipts to Bitcoin in batches through
 OpenTimestamps. `check` and `verify` then name the block and, with `--bitcoin`, compare it and its
-time. That shows the receipt existed by then, whoever holds the witness's key now or later.
+time. That shows the receipt existed by then, whoever holds the witness's key now or later. A block more than
+two hours older than the witness's own date is refused, since one of the two dates is then false.
+
+**The witness's own record.** Each batch is numbered and names the one before, so the witness can't quietly
+change what it published. `chirindo witness batches` reads all of them and checks that they form one chain:
+`ONE CHAIN` (exit 0) or `BROKEN` (10). While it saves proofs, the program also remembers the last batch it saw,
+and requires every later one to lead back to it. If the witness ever shows a second history, `check` says so and
+keeps both signed statements. Somebody who was only ever shown one history can't see that there is another, so
+compare the hash of the newest batch with somebody else's.
 
 **If the witness is ever gone.** While `--follow`, `mcp` or `openWitnessedLog` runs, the Bitcoin proofs are
 saved beside the log, about one every few hours; each covers every entry up to its number. Put the
@@ -411,7 +419,9 @@ chirindo witness check agent.log --id <log ID> --receipts agent.evidence --offli
 ```
 
 `--offline` never happens by itself, because it is weaker in one way: it goes by the receipts in the
-file, so a receipt that the owner left out would not show. While the witness can be reached, check with it.
+file, so a receipt that the owner left out would not show. That is why it exits 7, and not 0, when it finds no
+fault: a script that takes 7 for a yes has decided to rely on the owner's file. While the witness can be reached,
+check with it.
 Entries from the last hours have a receipt but no Bitcoin proof yet; `--bitcoin` then says up to which entry
 it confirms, and exits 5.
 

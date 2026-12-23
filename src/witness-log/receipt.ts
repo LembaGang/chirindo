@@ -90,27 +90,40 @@ function pathOf(v: unknown): Buffer[] | null {
   return out.every((x): x is Buffer => x !== null) ? out : null;
 }
 
+export interface Statement {
+  batch: number;
+  receipts: number;
+  root: Buffer;
+  createdAt: string;
+}
+
+// Checks one batch statement, witness.anchor/1, by itself. Throws on any fault.
+export function checkStatement(v: unknown, w: WitnessChoice): Statement {
+  const b = v as Record<string, unknown> | null;
+  if (typeof b !== "object" || b === null || !Object.values(b).every((x) => typeof x === "string")) throw new Error("its batch statement is malformed");
+  if (b["type"] !== ANCHOR_TYPE || b["tree"] !== "rfc6962-sha256" || b["witness"] !== w.name || b["public_key_id"] !== w.keyId) throw new Error("its batch statement is of another kind or from another witness");
+  if (!verifyWitnessSignature(b, witnessPubOf(w).pubObj)) throw new Error("the signature on its batch statement does not verify");
+  const root = untag(b["root"]);
+  if (!/^[1-9][0-9]{0,8}$/.test(String(b["receipts"])) || !/^[1-9][0-9]{0,14}$/.test(String(b["batch"])) || root === null) throw new Error("its batch statement is malformed");
+  return { batch: Number(b["batch"]), receipts: Number(b["receipts"]), root, createdAt: String(b["created_at"]) };
+}
+
 // Checks a witness.anchor-proof/1 for exactly this receipt. Throws on any fault.
 export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: WitnessChoice): AnchorCheck {
   const p = proof as Record<string, unknown> | null;
   if (typeof p !== "object" || p === null || p["type"] !== ANCHOR_PROOF_TYPE) throw new Error("it is not a proof for a witness receipt");
   const bytes = jcsBytes(receipt);
   if (typeof p["receipt"] !== "object" || p["receipt"] === null || !jcsBytes(p["receipt"]).equals(bytes)) throw new Error("it is for another receipt");
-  const b = p["batch"] as Record<string, unknown> | null;
-  if (typeof b !== "object" || b === null || !Object.values(b).every((v) => typeof v === "string")) throw new Error("its batch statement is malformed");
-  if (b["type"] !== ANCHOR_TYPE || b["tree"] !== "rfc6962-sha256" || b["witness"] !== w.name || b["public_key_id"] !== w.keyId) throw new Error("its batch statement is of another kind or from another witness");
-  if (!verifyWitnessSignature(b, witnessPubOf(w).pubObj)) throw new Error("the signature on its batch statement does not verify");
-  const size = /^[1-9][0-9]{0,8}$/.test(String(b["receipts"])) ? Number(b["receipts"]) : 0;
-  const batch = /^[1-9][0-9]{0,14}$/.test(String(b["batch"])) ? Number(b["batch"]) : 0;
+  const b = p["batch"] as Record<string, unknown>;
+  const { batch, receipts: size, root, createdAt } = checkStatement(b, w);
   const path = pathOf(p["path"]);
   const index = p["leaf_index"];
-  const root = untag(b["root"]);
-  if (size === 0 || batch === 0 || path === null || typeof index !== "number" || root === null) throw new Error("it is malformed");
+  if (path === null || typeof index !== "number") throw new Error("it is malformed");
   const got = rootFromPath(leafHash(bytes), index, size, path);
   if (got === null || !got.equals(root)) throw new Error("the receipt is not in the batch it names");
   const ots = p["ots"] as Record<string, unknown> | null;
   if (typeof ots !== "object" || ots === null) throw new Error("it has no timestamp part");
-  const base = { batch, createdAt: String(b["created_at"]) };
+  const base = { batch, createdAt };
   if (!(Date.parse(base.createdAt) >= Date.parse(receipt["received_at"]!))) throw new Error("its batch is dated before the receipt");
   if (ots["proof_base64"] === null || ots["proof_base64"] === undefined) return { ...base, status: "failed", claims: [] };
   if (typeof ots["proof_base64"] !== "string") throw new Error("its timestamp part is malformed");
