@@ -8,6 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // The named exports the README documents for each entry point. A consumer's
 // import of either specifier resolves through the package's exports map, so a
@@ -134,4 +135,14 @@ export function exportFindings(probe) {
     else for (const n of names) if (got.names[n] !== "function") bad.push(`${spec} ${n} (${got.names[n] ?? "absent"})`);
   }
   return bad;
+}
+
+// RED WHEN: the package would pin no key for Headless Oracle's witness, or pledge no
+// next one (docs/spec/witness-log-1.md section 6). A copy installed like that can check
+// no receipt, or never learns of a new key. Returns one line per finding.
+export async function pinFindings(root) {
+  const pins = join(root, "dist", "witness-log", "pins.js");
+  if (!existsSync(pins)) return ["dist/witness-log/pins.js (missing)"];
+  const { HEADLESS_ORACLE, pinFaults } = await import(pathToFileURL(pins).href);
+  return pinFaults(HEADLESS_ORACLE);
 }

@@ -1,0 +1,136 @@
+// Checking only a rotated log's newer files (docs/spec/witness-log-1.md section 9). At
+// each rotation the proof file notes the hashes of everything before the new file, so
+// that the tree can start from there. Such a line is a hint and is not signed: it counts
+// only when a receipt fits, and a receipt fits only the true hashes and true entries.
+
+import type { WitnessReceipt } from "../witness.js";
+import { MAX_COUNT, sealedLeaf, type SaltSource } from "./seal.js";
+import { TAGGED, decimal, isObject } from "./signed.js";
+import { LogTree, nodeHash, tagged, untag } from "./tree.js";
+
+export const FILE_TYPE = "witness.file/1";
+
+export interface FileLine {
+  type: typeof FILE_TYPE;
+  first: string;
+  before: string[];
+  first_leaf: string;
+  name: string;
+}
+
+function ones(n: number): number {
+  let c = 0;
+  for (; n > 0; n = Math.floor(n / 2)) c += n % 2;
+  return c;
+}
+
+// The roots of the complete subtrees over entries 1 to first-1, left to right. They are
+// what the audit path of entry `first` holds in a tree that ends there.
+export function hashesBefore(tree: LogTree, first: number): Buffer[] {
+  return tree.path(first - 1, first).reverse();
+}
+
+export function fileLine(tree: LogTree, first: number, name: string): FileLine {
+  return { type: FILE_TYPE, first: String(first), before: hashesBefore(tree, first).map(tagged), first_leaf: tagged(tree.leaf(first - 1)), name };
+}
+
+export interface FileStart {
+  first: number;
+  before: Buffer[];
+  firstLeaf: Buffer;
+}
+
+// Null for anything malformed: a hint that can't be read is no hint.
+export function readFileLine(v: unknown): FileStart | null {
+  if (!isObject(v) || v["type"] !== FILE_TYPE || !Array.isArray(v["before"])) return null;
+  const first = decimal(v["first"], MAX_COUNT);
+  const firstLeaf = untag(v["first_leaf"]);
+  if (!(first >= 1) || firstLeaf === null || v["before"].length !== ones(first - 1) || !v["before"].every((x) => typeof x === "string" && TAGGED.test(x))) return null;
+  return { first, before: v["before"].map((x) => untag(x)!), firstLeaf };
+}
+
+// A tree of which only the hashes on the way to the root are kept.
+export class PartialTree {
+  private readonly peaks: Buffer[];
+
+  constructor(public size: number, before: readonly Buffer[]) {
+    if (!Number.isSafeInteger(size) || size < 0 || before.length !== ones(size)) throw new Error("the hashes don't fit that many entries");
+    this.peaks = [...before];
+  }
+
+  add(leaf: Buffer): void {
+    let h = leaf;
+    for (let n = this.size; n % 2 === 1; n = Math.floor(n / 2)) h = nodeHash(this.peaks.pop()!, h);
+    this.peaks.push(h);
+    this.size++;
+  }
+
+  root(): Buffer {
+    if (this.peaks.length === 0) throw new Error("the tree is empty");
+    return this.peaks.reduceRight((right, left) => nodeHash(left, right));
+  }
+}
+
+export interface PartResult {
+  first: number;
+  // The last entry given that a receipt covers and that is unchanged; first-1 when none is.
+  through: number;
+  entries: number; // the number of the last entry given
+  // The first receipt that the entries don't fit: something after `through` was changed.
+  misfit?: WitnessReceipt;
+  // How many entries the witness saw, when that is more than `entries`.
+  sawMore?: number;
+  // The first entry that no reading key was given for: from there on nothing was compared.
+  noKey?: number;
+}
+
+// Compares entries that start somewhere inside a log, given as their SHA-256, with the
+// log's verified receipts. Null when no hint leads to a receipt that fits: then nothing
+// is known about where they belong, and the answer of a check from entry 1 stands.
+export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints: readonly FileStart[], receipts: readonly WitnessReceipt[]): PartResult | null {
+  if (hashes.length === 0) return null;
+  const sorted = [...receipts].sort((a, b) => Number(a["count"]) - Number(b["count"]));
+  for (const hint of hints) {
+    const salt = salts.salt(hint.first);
+    if (salt === null || !sealedLeaf(salt, hashes[0]!).equals(hint.firstLeaf)) continue;
+    const r = compareFrom(hashes, salts, hint, sorted);
+    if (r !== null) return r;
+  }
+  return null;
+}
+
+function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, before }: FileStart, sorted: readonly WitnessReceipt[]): PartResult | null {
+  const tree = new PartialTree(first - 1, before);
+  const entries = first - 1 + hashes.length;
+  const out: PartResult = { first, through: first - 1, entries };
+  let proven = false;
+  let at = sorted.findIndex((r) => Number(r["count"]) >= Math.max(first - 1, 1));
+  if (at < 0) return null;
+  const fits = (): boolean => {
+    for (; at < sorted.length && Number(sorted[at]!["count"]) === tree.size; at++) {
+      if (sorted[at]!["last_entry_hash"] !== tagged(tree.root())) {
+        out.misfit = sorted[at]!;
+        return false;
+      }
+      proven = true;
+      out.through = tree.size;
+    }
+    return true;
+  };
+  let ok = fits();
+  if (ok) {
+    let i = 0;
+    for (const salt of salts.walk(first, entries)) {
+      if (salt === null) {
+        out.noKey = tree.size + 1;
+        break;
+      }
+      tree.add(sealedLeaf(salt, hashes[i++]!));
+      if (!(ok = fits())) break;
+    }
+  }
+  if (!proven) return null;
+  const top = Number(sorted.at(-1)!["count"]);
+  if (top > entries) out.sawMore = top;
+  return out;
+}

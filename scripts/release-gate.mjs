@@ -50,7 +50,7 @@ import { createHash, createPublicKey } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CR_FILES, REQUIRED_EXPORTS, crFindings, exportFindings, forbiddenPaths, packedFiles, probeExports, sourceFindings } from "./release-gate-checks.mjs";
+import { CR_FILES, REQUIRED_EXPORTS, crFindings, exportFindings, forbiddenPaths, packedFiles, pinFindings, probeExports, sourceFindings } from "./release-gate-checks.mjs";
 
 // Derived from the script's own location once this lands in scripts/.
 // CHIRINDO_REPO overrides it so the gate can be run out-of-tree (review, CI).
@@ -366,6 +366,15 @@ async function runPackGate() {
     const forbidden = forbiddenPaths(installed);
     record("PACKED-PATHS", forbidden.length === 0,
       forbidden.length ? forbidden.join("; ") : `${packedFiles(installed).length} files, none forbidden`);
+
+    // --- PINS ----------------------------------------------------------------
+    // RED WHEN: the witness's own key or the pledge for the next one isn't in
+    // the package. Only for a package about to be published: npm test doesn't
+    // run it, and --from-registry looks at what is already out.
+    if (source.mode !== "registry") {
+      const pins = await pinFindings(installed);
+      record("PINS", pins.length === 0, pins.length ? pins.join("; ") : "the witness's key and the pledge for the next one are in");
+    }
 
     // --- CR ------------------------------------------------------------------
     // RED WHEN: a carriage return reaches README.md, LICENSE, NOTICE,

@@ -102,6 +102,10 @@ jobs:
           echo "sha256=$sum" >> "$GITHUB_OUTPUT"
           echo "$file  sha256 $sum  from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
+      # After the SHA-256 is taken, since it loads the package's one dependency.
+      - name: Refuse without the witness's own key and the pledge for the next one
+        run: node scripts/check-witness-pins.mjs
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package
