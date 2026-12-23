@@ -147,7 +147,7 @@ export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: KnownWit
   const got = rootFromPath(leafHash(bytes), index, size, path);
   if (got === null || !got.equals(root)) throw new Error("the receipt is not in the batch it names");
   const ots = p["ots"] as Record<string, unknown> | null;
-  if (typeof ots !== "object" || ots === null) throw new Error("it has no timestamp part");
+  if (typeof ots !== "object" || ots === null || Array.isArray(ots)) throw new Error("it has no timestamp part");
   const base = { batch, createdAt };
   if (!isTime(createdAt)) throw new Error("its batch has a malformed time");
   if (!(Date.parse(createdAt) >= Date.parse(receipt["received_at"]!))) throw new Error("its batch is dated before the receipt");

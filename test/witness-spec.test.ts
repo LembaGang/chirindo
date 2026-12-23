@@ -294,6 +294,7 @@ print(json.dumps(out))
       "no word of what it extends": [0, { ...base, witness_receipt: resign(silent, signer.key) }],
       "a Bitcoin part": [0, { ...base, anchor: anchor() }],
       "a Bitcoin part without a file yet": [0, { ...base, anchor: { ...anchor(), ots: { status: "failed", proof_base64: null } } }],
+      "a list where the timestamp part should be": [1, { ...base, anchor: { ...anchor(), ots: [] } }],
       "a Bitcoin part that is none": [1, { ...base, anchor: { type: "x" } }],
       "a Bitcoin part that is null": [1, { ...base, anchor: null }],
       "a batch that isn't signed": [1, { ...base, anchor: anchor({ ...batch(), receipts: "2" }) }],

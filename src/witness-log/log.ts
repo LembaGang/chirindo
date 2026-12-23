@@ -585,7 +585,7 @@ export class LogWriter {
       const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${from} on${out === "" ? "" : `, and ${out} nothing of them`}`;
       return `If ${those}: ${out === "" || command(r) === undefined ? "" : `move ${out} to another folder, not one beside the log, and run: `}${command(r) ?? "that can't be told apart from what is on record. Bring the older files back beside the log, from entry 1 on, and run this again."}`;
     });
-    throw new WitnessLogError(EXIT.usage, `${head} Run once what is true:\n${lines.join("\n")}`);
+    throw new WitnessLogError(EXIT.usage, `${head} Run once what is true. A wrong answer can't be taken back, so ask somebody who knows if you don't:\n${lines.join("\n")}`);
   }
 
   // Takes in the rest of these files, the first of which was being read, and then the
