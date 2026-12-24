@@ -305,7 +305,10 @@ function datesHold(t: Truth, lines: readonly string[], r: { out: string; json: R
   const first = r.json["first"] as number;
   const facts = [...(r.json["erased"] ?? []), ...(r.json["announcedNotErased"] ?? [])] as { entry: number; notice?: { entry: number; by?: string; after?: string } }[];
   for (const { entry, notice } of facts) {
-    if (notice?.by === undefined) continue;
+    if (notice?.by === undefined) {
+      expect(notice?.after).toBeUndefined();
+      continue;
+    }
     const named = t.made.notices.get(lines[notice.entry - first] ?? "") ?? [];
     expect(named.some((a) => a.entry === entry), `entry ${notice.entry} announces ${entry}`).toBe(true);
     const by = t.rs.find((x) => Number(x["count"]) >= notice.entry)!;
