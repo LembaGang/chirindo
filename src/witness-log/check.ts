@@ -396,7 +396,8 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
   const entries = Math.min(end, upTo);
   // Where the comparison had to stop, though there are more entries, and why.
   const later = got.later !== undefined && got.later <= upTo ? got.later : undefined;
-  const unreadable = upTo > end ? cut : undefined;
+  // A file that isn't whole and isn't the log's beginning: only a note says which part it is.
+  const unreadable = upTo > end || first > 1 ? cut : undefined;
   const stops = later !== undefined || unreadable !== undefined;
   const until = later === undefined ? entries : later - 1;
   const damaged = cut !== undefined && got.misfit !== undefined && countOf(got.misfit) > first - 1 + (o.sure ?? Infinity);
@@ -1308,9 +1309,6 @@ async function aroundBroken(files: readonly NamedFile[], judged: (some: readonly
     if (place == null) {
       if (run.all.hashes.length > 0) seen.notes.push(`Nothing shows where the entries of ${names} belong, so they were not compared.`);
     } else {
-      // Both can't hold the same entries. Then what stopped the first counts, whatever part was asked for.
-      const before = main.seen.place?.at;
-      if (before !== undefined && place.at.first <= before.entries && !seen.found.some((f) => f.exit === EXIT.unreadable)) seen.found.push(stopped(files.find((f) => f.fault !== undefined)!.fault));
       runs.push(run, ...others);
       const changed = found.filter((f) => f.exit === EXIT.changed);
       if (facts.uncertain === true || place.told !== undefined) seen.found.push(...found.filter((f) => f.exit === EXIT.shorter || f.exit === EXIT.usage || f.first.startsWith(OUT_OF_PLACE)).map((f) => ({ ...f, first: f.first.replace(/^(SHORTER|NOT CHECKED):/, `$1, in ${names}:`) })));

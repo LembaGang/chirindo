@@ -305,6 +305,10 @@ it("a file that was cut short and the one after it can't both hold the same entr
   const [a, b, c] = r.paths as [string, string, string];
   writeFileSync(b, "");
   expect(await check(r, [cut(a, lines(["start", "a", "b"]), 4), b, c], { from: "5", through: "6" })).toMatchObject({ code: 4 });
+  // Nor is it a newer one when only its first line says so.
+  const s = rotated([["start", "a", "b", "c", "d"], ["start"]], [6]);
+  writeFileSync(s.paths[1]!, "");
+  expect(await check(s, [cut(s.paths[0]!, "start\na\n", 4), s.paths[1]!], { from: "6", through: "6" })).toMatchObject({ code: 4 });
 });
 
 it("an announcement in a file that was named too early is found all the same", async () => {

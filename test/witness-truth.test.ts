@@ -286,7 +286,7 @@ const held = (r: Checked): string[] => r.order.flatMap((p) => readFileSync(p, "u
 
 // Every date that is given for an erasure is that of a receipt that covers the announcement,
 // and that these entries fit.
-function datesHold(t: Truth, lines: readonly string[], r: { out: string; json: Record<string, any> }): void {
+function datesHold(t: Truth, lines: readonly string[], r: { out: string; json: Record<string, any> }, broken = false): void {
   const j = judge(t, lines);
   // When entries repeat, the ones given can also be read as later ones of the log.
   const first = r.json["first"] as number;
@@ -296,11 +296,13 @@ function datesHold(t: Truth, lines: readonly string[], r: { out: string; json: R
       expect(notice?.after).toBeUndefined();
       continue;
     }
-    const named = t.made.notices.get(lines[notice.entry - first] ?? "") ?? [];
+    // Files with a gap between them, or after one that is broken, are at the numbers that the log itself gives them.
+    const gaps = broken || r.json["uncertain"] === true;
+    const named = t.made.notices.get((gaps ? t.lines[notice.entry - 1] : lines[notice.entry - first]) ?? "") ?? [];
     expect(named.some((a) => a.entry === entry), `entry ${notice.entry} announces ${entry}`).toBe(true);
     const by = t.rs.find((x) => Number(x["count"]) >= notice.entry)!;
     expect(notice.by).toBe(by["received_at"]);
-    if (first === 1) expect(j.fits(by)).toBe(true);
+    if (first === 1 && !gaps) expect(j.fits(by)).toBe(true);
     expect(notice.after).toBe(t.rs.filter((x) => Number(x["count"]) < notice.entry).at(-1)?.["received_at"]);
   }
   const dated = new Set(facts.map((f) => f.notice?.by));
@@ -380,7 +382,7 @@ describe("entries that contradict a receipt that the witness lists", () => {
         const b = judge(t, lines.slice(0, known), Math.min(known, through ?? Infinity));
         if (b.contradicts) expect([10, 11], why).toContain(r.code);
         else if (through === undefined) expect([0, 7], why).not.toContain(r.code);
-        datesHold(t, lines, r);
+        datesHold(t, lines, r, true);
         return;
       }
       if (before.length > 0) seen.before++;
@@ -410,7 +412,7 @@ describe("entries that contradict a receipt that the witness lists", () => {
         if (r.json["coveredThrough"] > 0) expect(r.out, why).toMatch(/NOT ERASED AS ANNOUNCED|Name them oldest first/);
         else expect([5, 8, 9], why).not.toContain(r.code);
       }
-      if (r.json["first"] === 1 && !mute.endsWith("checkpoints") && j.later !== Infinity && (through ?? Infinity) >= j.later) {
+      if (r.json["first"] === 1 && r.json["uncertain"] !== true && !mute.endsWith("checkpoints") && j.later !== Infinity && (through ?? Infinity) >= j.later) {
         seen.later++;
         expect(r.out, why).toMatch(/is a line of a kind that this version doesn't know|holds no receipts|none of the receipts|stops before that|CHANGED or forked/);
         expect([0, 7], why).not.toContain(r.code);
