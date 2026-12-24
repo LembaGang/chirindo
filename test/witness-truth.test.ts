@@ -427,8 +427,11 @@ describe("entries that contradict a receipt that the witness lists", () => {
         if (flags["offline"] === undefined && through === undefined && before.length === 0 && r.order === paths) expect(both, why).toMatchObject({ code: r.code, first: expect.stringMatching(/^(CHANGED|SHORTER)/) });
       } else if (j.silent.length > 0 && lines.length >= Number(t.rs.at(-1)!["count"]) && (j.later > Number(t.rs.at(-1)!["count"]))) {
         seen.silent++;
-        // A false key makes entries read as changed, and that comes to the same.
-        if (j.covered > 0) expect(r.code, why).toBe(10);
+        // A false key makes entries read as changed, and that comes to the same. A note of where files
+        // begin can then name another start (spec section 9), and the change is said with it.
+        const falseKey = rows.some((x) => JSON.stringify(x).includes(sha256("false").toString("hex")));
+        if (j.covered > 0 && falseKey && r.code === 11) expect(r.first, why).toMatch(/where these entries begin isn't certain\. .* If it is entry 1, something in .* was changed/);
+        else if (j.covered > 0) expect(r.code, why).toBe(10);
       } else if (j.erased.length > 0 && j.covered > 0) {
         seen.erased++;
         // Without the witness's list an erasure is named, and what else is known decides.
