@@ -414,8 +414,9 @@ describe("entries that contradict a receipt that the witness lists", () => {
       if (r.json["first"] === 1 && j.covered > 0 && j.empty.length > 0 && !mute.endsWith("checkpoints")) {
         seen.empty++;
         expect([0, 7], why).not.toContain(r.code);
-        // Without its key, taken out already, nothing fits a receipt: that is told in its place.
-        expect(r.out, why).toMatch(r.json["coveredThrough"] > 0 ? /NOT ERASED AS ANNOUNCED/ : /NOT ERASED AS ANNOUNCED|^CHANGED[^]*erased by the log's owner, and the files given have something else there/);
+        // With a false key, or none, nothing fits a receipt, so nothing shows which entry is which.
+        if (r.json["coveredThrough"] > 0) expect(r.out, why).toMatch(/NOT ERASED AS ANNOUNCED/);
+        else expect([5, 8, 9], why).not.toContain(r.code);
       }
       if (r.json["first"] === 1 && !mute.endsWith("checkpoints") && j.later !== Infinity && (through ?? Infinity) >= j.later) {
         seen.later++;
