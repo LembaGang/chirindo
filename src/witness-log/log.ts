@@ -36,7 +36,6 @@ import {
   WitnessLogError,
   chooseWitness,
   dropSalts,
-  hashOf,
   hasState,
   loadIdentity,
   loadOrCreateIdentity,

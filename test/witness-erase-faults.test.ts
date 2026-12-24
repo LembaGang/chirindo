@@ -2,7 +2,7 @@
 // in the old one's place. Nothing here depends on what stands in an erased entry's place.
 
 import { spawn } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -99,4 +99,26 @@ it("while the newest file is still empty, an entry of an older one is found, and
   appendFileSync(log, "five\n");
   expect((await run([log])).code).toBe(0);
   expect((await run(["check", `${log}.2`, `${log}.1`, log])).code).toBe(12);
+});
+
+it.skipIf(process.platform === "win32")("a file that this user may not write stops it before anything is done, and says whose it is", async () => {
+  await twoFiles();
+  const older = `${log}.1`;
+  chmodSync(older, 0o444);
+  const isRoot = process.getuid!() === 0;
+  if (isRoot) for (const f of [root, dir, ...readdirSync(dir, { recursive: true }).map((x) => join(dir, String(x)))]) if (f !== older) chownSync(f, 65534, 65534);
+  const all = (): string[] => [log, older, `${log}.witness`].map((f) => readFileSync(f, "latin1"));
+  const before = all();
+  if (isRoot) process.seteuid!(65534);
+  try {
+    const r = await erase(2);
+    expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: ".*agent\.log\.1" can't be written here \(EACCES\)\. It belongs to ".+": run this as that user, or make it writable\. Nothing was changed\./) });
+    if (isRoot) expect(r.text).toContain('It belongs to "root"');
+  } finally {
+    if (isRoot) process.seteuid!(0);
+  }
+  expect(all()).toEqual(before);
+  chmodSync(older, 0o644);
+  expect((await erase(2)).code).toBe(0);
+  if (isRoot) expect([statSync(older).uid, statSync(log).uid]).toEqual([0, 65534]);
 });

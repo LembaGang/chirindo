@@ -24,7 +24,7 @@ import { conclude, errorText, inCommand, quoted, refusal, refused, type Finding 
 import { logIdOf, sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
 import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mustAgree, mustBeALog, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
-import { atOnce, keptContents, keptEntries } from "./store.js";
+import { atOnce, keptEntries } from "./store.js";
 import { succeed } from "./succeed.js";
 import { tagged } from "./tree.js";
 

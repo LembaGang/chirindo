@@ -141,7 +141,11 @@ export class Entries extends HashList {
         return { at, notice, later: notice === null ? fromLaterVersion(line, logId) : null };
       });
       const rows = new Map<number, (Erased & { at: number })[]>();
-      for (const { at, notice } of lines) for (const e of notice ?? []) rows.set(e.entry, [...(rows.get(e.entry) ?? []), { ...e, at }]);
+      for (const { at, notice } of lines) for (const e of notice ?? []) {
+        const same = rows.get(e.entry);
+        if (same === undefined) rows.set(e.entry, [{ ...e, at }]);
+        else same.push({ ...e, at });
+      }
       this.read = { logId, lines, rows };
     }
     return this.read;

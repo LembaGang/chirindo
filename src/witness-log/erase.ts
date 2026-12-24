@@ -7,7 +7,7 @@
 import { accessSync, closeSync, constants, existsSync, openSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { spans } from "./check.js";
-import { filler, firstFrom, readNotice, type Erased } from "./erased.js";
+import { filler, firstFrom, readNotice } from "./erased.js";
 import { fileId, hasOlderName, lookInto, readable, rotatedFiles, type Looked } from "./files.js";
 import { LogWriter, ONCE_MS, Pump, ROTATE_GRACE_MS, explain, sentence, type Fit } from "./log.js";
 import { finishWriting, overwrite } from "./overwrite.js";
