@@ -955,8 +955,8 @@ export async function checkFiles(q: CheckRequest): Promise<FilesResult> {
 }
 // Entries put into a tree: about half a minute. A log of three million fits.
 const MAX_WORK = 3_100_000;
-// A signature takes as long to check as ten entries.
-const signaturesIn = (ev: Evidence): number => 10 * (ev.keyLines + ev.receipts.length);
+// A signature takes as long to check as fifteen entries.
+const signaturesIn = (ev: Evidence): number => 15 * (ev.keyLines + ev.receipts.length);
 
 const TOO_MUCH = "comparing all this with the receipts takes more work than a check does";
 // Whether a check of this many entries stops there.
@@ -1098,7 +1098,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
       const unsure = (): boolean => {
         if (!q.work!.over) return false;
         run.seen.facts.incomplete = true;
-        run.seen.found = run.seen.found.map((f) => (f.exit === EXIT.changed ? { ...tooMuchWork(), more: [`As far as it was compared: ${f.first}`] } : f));
+        run.seen.found = run.seen.found.map((f) => (f.exit === EXIT.changed || f.exit === EXIT.shorter ? { ...tooMuchWork(), more: [`As far as it was compared: ${f.first}`] } : f));
         return true;
       };
       if (unsure()) return [run];

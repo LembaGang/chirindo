@@ -506,7 +506,7 @@ control characters and marks that reorder text shown as escapes, and cut at 200 
 
 **Limits.** So that a small file can't stop a check: a proof file over 256 MB, over 1,000,000 lines, with a line over 1 MB or with more than 1,000 lines or receipts that can't be used; an entry over
 64 MB; more than 3,000,000 entries in all the files of one check, those of earlier logs too; more than 100,000 lines, or 128 MB, of this format's own kinds in the log; packed files that unpack to more than 1 GB together, or one that unpacks to more entries than
-1,000,000 and one for each packed byte; a receipt for one entry over 8 MB; more work than about 3,000,000 leaves take, where each signed line of the proof file counts as ten; and a list from the
+1,000,000 and one for each packed byte; a receipt for one entry over 8 MB; more work than about 3,000,000 leaves take, where each signed line of the proof file counts as fifteen; and a list from the
 witness that is longer than its newest count allows. An entry over 1 MB is never a line of this format's own, whatever it says. Only ordinary files are read: a pipe or a device can keep a reader for ever. What comes before the limit is compared; the rest is "not checked", exit 4, with the reason. The limits on files protect whoever checks a
 stranger's; only the checker's own user can lift them, and the owner's tool says when a log is over one.
 
