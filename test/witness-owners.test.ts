@@ -90,6 +90,13 @@ describe.runIf(ROOT)("root runs a command on the log of another user", () => {
       expect(statSync(next).mode & 0o777).toBe(0o640);
       expect((await as(AGENT, "record", next, "on it goes")).code).toBe(0);
     }
+    // A link to nowhere says nothing of whose file is meant.
+    const old = join(dir, "old0.log.2");
+    put(old, "one\n");
+    expect((await as(AGENT, old)).code).toBe(0);
+    symlinkSync(join(dir, "nowhere.log"), join(dir, "linked.log"));
+    expect(await as(undefined, "successor", old, join(dir, "linked.log"))).toMatchObject({ code: 2, text: expect.stringContaining("is a link to a file that isn't there. Make that file first, empty and for the user who will write it.") });
+    expect([readFileSync(old, "utf8"), existsSync(join(dir, "nowhere.log"))]).toEqual(["one\n", false]);
   }, 60_000);
 
   it("a --follow of root's beside it leaves the agent its files too, also when it is killed", async () => {
@@ -141,7 +148,7 @@ describe.runIf(ROOT)("a user who can't write a log's files", () => {
     lchownSync(join(own, "agent.log"), OTHER, OTHER);
     expect((await as(OTHER, join(own, "agent.log"))).code).toBe(0); // a set-up of its own, by a link
     const before = readFileSync(join(own, "agent.log.witness"), "utf8");
-    for (const args of [["record", join(own, "agent.log"), "x"], ["successor", join(own, "agent.log"), join(own, "b.log")]]) expect(await as(OTHER, ...args)).toMatchObject({ code: 2, text: expect.stringMatching(/agent\.log" belongs to the user .*who may not write it\. Nothing was changed or sent/) });
+    for (const args of [["record", join(own, "agent.log"), "x"], ["successor", join(own, "agent.log"), join(own, "b.log")], ["erase", join(own, "agent.log"), "1", "--yes"]]) expect(await as(OTHER, ...args)).toMatchObject({ code: 2, text: expect.stringMatching(/agent\.log" belongs to the user .*who may not write it\. Nothing was changed or sent/) });
     expect([readFileSync(log, "utf8"), readFileSync(join(own, "agent.log.witness"), "utf8"), existsSync(join(own, "b.log"))]).toEqual(["one\n", before, false]);
     // Root takes an entry out there, and both users keep what is theirs.
     expect((await as(undefined, "erase", join(own, "agent.log"), "1", "--yes")).code).toBe(0);

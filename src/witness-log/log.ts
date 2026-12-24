@@ -698,7 +698,7 @@ export class LogWriter {
   private differs(now: Entries): never {
     const first = this.place.start;
     const same = this.same(now);
-    if (this.identity.erased.has(first + same + 1) && same < now.length) throw new WitnessLogError(EXIT.changed, `CHANGED: entry ${first + same + 1} was erased here, and this file has something else in its place. Is it an older copy of the log? Put the newer one back. Nothing more is sent.`);
+    if (this.identity.erased.has(first + same + 1) && same < now.length) throw new WitnessLogError(EXIT.changed, `CHANGED: entry ${first + same + 1} was erased here, and this file has something else in its place. Is it an older copy of the log? Put the newer one back. Nothing more is sent. ${ROTATED_HINT}`);
     const seg = this.segment;
     const last = Entries.of(this.splitter.end()).kept(first + same + 1, this.logId);
     if (same === now.length && seg.length === same + 1 && last.length === 1 && last.at(0).equals(seg.at(same))) throw new WitnessLogError(EXIT.usage, `NOT DONE: the last line of ${quoted(this.path)}, entry ${first + same + 1}, has lost its line break. Nothing else is missing. Give it one and run this again: echo >> ${inCommand(this.path)}`);

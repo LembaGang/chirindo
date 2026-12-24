@@ -24,7 +24,7 @@ import { checkActionReceipt, checkStatement, countOf, fetchAnchor, receiptFault,
 import { conclude, errorText, inCommand, quoted, refusal, refused, type Finding } from "./say.js";
 import { logIdOf, sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
-import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mayLookInto, mustAgree, mustBeALog, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
+import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mayLookInto, mayWrite, mustAgree, mustBeALog, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
 import { atOnce, keptContents, keptEntries } from "./store.js";
 import { succeed } from "./succeed.js";
 import { tagged } from "./tree.js";
@@ -356,6 +356,7 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
       const reason = str("reason");
       if (reason !== undefined && !(REASONS as readonly string[]).includes(reason)) usage(`--reason is one of ${REASONS.join(", ")}`);
       ownWitness(pos[0]!);
+      if (on("yes") && existsSync(pos[0]!)) mayWrite(pos[0]!); // before anything is noted or announced
       return await erase({ path: pos[0]!, entries: pos.slice(1).map(Number), reason, older: many("rotated"), yes: on("yes"), say: (t) => io.out(t + "\n"), notice: (t) => io.err(t + "\n") });
     }
     case "evidence":
@@ -740,7 +741,8 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   const large = [proofFileLimit(itself ? proofFileFor(path) : out)];
   for (const f of files) large.push(await readLog(f, false, true).then(() => null, (e: unknown) => (e instanceof TooMuch ? e : null)));
   io.err(
-    `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? ": run this again tomorrow" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
+    (a.kind === "none" && !has ? `No Bitcoin proof for the newest receipt now: ${a.why}.\n` : "") +
+      `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? ": run this again tomorrow" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
       `Hand over together: ${[...files, itself ? `${path}.witness` : out].map(inCommand).join(", ")}, and the log ID.${!known ? " Older files of the log are missing in this list: name them first." : gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them too, oldest first.` : ""}\n` +
       `Whoever has them checks with: chirindo witness check ${files.map(inCommand).join(" ")} ${idFlag(logId)}${itself ? "" : ` --receipts ${inCommand(out)}`} --bitcoin${flagsFor(witness)}\nWithout the witness: add --offline (exit 7: no fault found; exit 8: none either, but no Bitcoin proof yet after 48 hours).\n` +
       large.map((l) => (l === null ? "" : `${l.what}. A check stops there unless whoever checks adds --no-limits: tell them so.\n`)).join(""),

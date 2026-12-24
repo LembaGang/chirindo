@@ -438,3 +438,15 @@ describe("a refusal says what became of the entry", () => {
     expect(readFileSync(log, "utf8")).toBe(before);
   });
 });
+
+it("evidence says why it has no Bitcoin proof when the witness gives none", async () => {
+  const log = fresh();
+  writeFileSync(log, "one\n");
+  await run([log]);
+  w.instead = (q) => (q.path.startsWith("/v1/witness/anchor") ? { status: 503, body: { error: "later" } } : undefined);
+  try {
+    expect(await run(["evidence", log])).toMatchObject({ code: 0, text: expect.stringMatching(/^No Bitcoin proof for the newest receipt now: .*503/) });
+  } finally {
+    w.instead = undefined;
+  }
+});

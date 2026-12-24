@@ -2,7 +2,7 @@
 // (docs/spec/witness-log-1.md section 7). Every step can be repeated: what a stopped run
 // has done already is found and kept.
 
-import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, statSync, truncateSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { collectReceiptsFromWitness, type WitnessReceipt } from "../witness.js";
 import { checkFiles, flagsFor } from "./check.js";
@@ -127,7 +127,10 @@ export async function succeed(o: Succeed): Promise<number> {
 function likeTheOld(old: string, next: string): void {
   if (process.geteuid?.() !== 0) return;
   const log = statSync(old);
-  if (!existsSync(next)) makeFile(next, log, log.mode & 0o777);
+  if (!existsSync(next)) {
+    if (lstatSync(next, { throwIfNoEntry: false }) !== undefined) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(next)} is a link to a file that isn't there. Make that file first, empty and for the user who will write it.`);
+    makeFile(next, log, log.mode & 0o777);
+  }
   const [from, to] = [stateDirFor(old), stateDirFor(next)];
   for (const [a, b] of [[dirname(from), dirname(to)], [from, to]] as const) {
     if (existsSync(b)) continue;
