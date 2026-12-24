@@ -1,6 +1,7 @@
 // An erasure while other programs do what they always do: add lines, rotate the log, fill the
 // disk. No entry but the chosen ones may go, whatever moment they pick, stopped or not.
 
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -63,7 +64,7 @@ async function run(positional: string[], flags: Record<string, string | true | s
   let said = "";
   const say = (t: string): void => void (said += t);
   const w: [string, string][] = positional[0] === "erase" ? [] : [["witness", rw.url], ["witness-key", rw.publicKeyHex], ["witness-name", WIT]];
-  const code = await runWitnessCli({ positional, flags: new Map([...w, ...Object.entries(flags)] as [string, string | true][]) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
+  const code = await runWitnessCli({ positional, flags: new Map([...w, ...Object.entries(flags)] as [string, string | true][]) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise((stop) => setTimeout(stop, 500)) });
   Object.assign(disk, { before: null, after: null });
   return { code, text: said };
 }
@@ -186,4 +187,116 @@ it("an older file that is named and found is one file; a second one with the sam
   expect(await run(["erase", log, "3"], { yes: true, rotated: relative(process.cwd(), `${log}.1`) })).toMatchObject({ code: 0 });
   for (const f of [`${log}.1`, `${log}.2`, `${log}.3.gz`]) expect(linesOf(f), f).toEqual([1, 2, 4].map(entry));
   expect(statSync(`${log}.1`).mtimeMs).toBeCloseTo(mtimeMs, 0);
+});
+
+// Stopped at the one moment at which a file has no name.
+const inTheGap = async (file: string, ...gone: number[]): Promise<void> => {
+  let dead = false;
+  disk.before = (what, args) => {
+    dead ||= naming(file)(what, args);
+    if (dead) throw new Error("power cut");
+  };
+  expect((await erase(...gone)).code).toBe(4);
+  rmSync(join(stateDirFor(log), "lock"), { force: true });
+};
+
+it.each([
+  ["witness", () => run([log])],
+  ["record", () => run(["record", log, '{"more":1}'])],
+  ["--follow", () => run([log], { follow: true })],
+  ["the same erasure", () => erase(6)],
+])("stopped while the log's file had no name: %s puts it back, and nothing is lost", async (_, next) => {
+  await inTheGap("a.log", 6);
+  expect(existsSync(log)).toBe(false);
+  await next();
+  expect(all().filter((l) => !l.includes("more"))).toEqual(expect.arrayContaining(without(6)));
+  expect(readdirSync(dir).filter((f) => /erasing/.test(f))).toEqual([]);
+  await finished([6], all().filter((l) => l.includes("more")));
+});
+
+it("stopped there, and a program has written to a new file since: its lines come after the old ones", async () => {
+  await inTheGap("a.log", 6);
+  appendFileSync(log, '{"later":1}\n{"later":1}\n');
+  await finished([6], ['{"later":1}', '{"later":1}']);
+});
+
+it("stopped there, and the log was rotated since: what is printed puts the two together", async () => {
+  await inTheGap("a.log", 6);
+  writeFileSync(log, '{"later":1}\n');
+  renameSync(`${log}.1`, `${log}.2`);
+  renameSync(log, `${log}.1`);
+  writeFileSync(log, '{"later":2}\n');
+  const r = await erase(6);
+  expect(r).toMatchObject({ code: 2, text: expect.stringContaining("the log was rotated since") });
+  execFileSync("sh", ["-c", /run this again: (.*)$/m.exec(r.text)![1]!]);
+  expect(all().sort()).toEqual([...without(), '{"later":1}', '{"later":2}'].sort());
+  await finished([6], ['{"later":1}', '{"later":2}']);
+});
+
+it.each([[1, "a.log.1"], [6, "a.log"]])("on a disk without second names for a file, entry %i", async (n, file) => {
+  const none = (what: string): void => {
+    if (what === "linkSync") throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM" });
+  };
+  let once = true;
+  disk.before = (what, args) => {
+    none(what);
+    if (once && moving(file)(what, args) && file === "a.log") (once = false), appendFileSync(log, '{"late":1}\n');
+  };
+  expect((await erase(n)).code).toBe(0);
+  await finished([n], file === "a.log" ? ['{"late":1}'] : []);
+});
+
+it("an older file that was written over in place between the look and the write keeps its text", async () => {
+  const other = readFileSync(`${log}.1`, "utf8").replace("Jane Doe 3", "John Roe 3");
+  let once = true;
+  disk.before = (what, [to]) => {
+    // The notice is about to be added to the log.
+    if (once && what === "writeSync" && typeof to === "number" && existsSync(join(stateDirFor(log), "erasing.json"))) (once = false), writeFileSync(`${log}.1`, other);
+  };
+  expect(await erase(3)).toMatchObject({ code: 4, text: expect.stringContaining("BEGUN, NOT FINISHED") });
+  expect(readFileSync(`${log}.1`, "utf8")).toBe(other);
+});
+
+it("stopped as the keys are about to be written: the note that it isn't finished stays, the next run says so, and the same command ends it", async () => {
+  disk.before = (what, [, to]) => {
+    if (what === "renameSync" && String(to).endsWith("key.json")) throw new Error("power cut");
+  };
+  expect((await erase(3)).code).toBe(4);
+  rmSync(join(stateDirFor(log), "lock"), { force: true });
+  const key = (): Record<string, unknown> => JSON.parse(readFileSync(join(stateDirFor(log), "key.json"), "utf8")) as Record<string, unknown>;
+  expect(key()["reading_key"]).toBeDefined();
+  expect(existsSync(join(stateDirFor(log), "erasing.json"))).toBe(true);
+  expect((await run([log])).text).toContain(`An erasure of entry 3 was begun and isn't finished. Finish it with: chirindo witness erase ${log} 3 --yes`);
+  await finished([3], []);
+  expect(key()["reading_key"]).toBeUndefined();
+});
+
+it.skipIf(process.platform !== "linux")("a program that opened the log just before it was replaced, and writes a little later, loses no line", async () => {
+  let once = true;
+  let child: ChildProcess | undefined;
+  disk.before = (what, args) => {
+    if (!once || !moving("a.log")(what, args)) return;
+    once = false;
+    child = spawn("sh", ["-c", `exec 3>>"${log}"; touch "${log}.open"; sleep 0.7; echo late >&3`]);
+    while (!existsSync(`${log}.open`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    rmSync(`${log}.open`);
+  };
+  expect((await erase(6)).code).toBe(0);
+  if (child!.exitCode === null) await new Promise((r) => child!.on("exit", r));
+  await finished([6], ["late"]);
+});
+
+// The file that holds the recovery key can't be written.
+it("a full disk as the recovery key is written: there is no key of the log yet, and the next run makes both", async () => {
+  const next = join(dir, "b.log");
+  const at = `${dir}.recovery.json`;
+  writeFileSync(next, "one\n");
+  disk.before = (what, [to]) => {
+    if (what === "writeFileSync" && to === at) throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  };
+  expect((await run([next], { "recovery-key": at })).text).toContain("ENOSPC");
+  expect(existsSync(join(stateDirFor(next), "key.json"))).toBe(false);
+  expect((await run([next], { "recovery-key": at })).code).toBe(0);
+  expect(existsSync(at)).toBe(true);
+  rmSync(at);
 });
