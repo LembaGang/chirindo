@@ -3,7 +3,7 @@
 // receipts are kept. The process that holds the log's lock adds to it (ProofFile), everyone
 // else reads it.
 
-import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, truncateSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, statSync, truncateSync } from "node:fs";
 import { createHash, type Hash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { findDuplicateMember } from "../vendor/recorder/index.js";
@@ -15,7 +15,7 @@ import { countOf } from "./receipt.js";
 import { inCommand, quoted } from "./say.js";
 import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, type LogHeader, type SaltNode } from "./seal.js";
 import { isObject, type Strings } from "./signed.js";
-import { EXIT, WitnessLogError, hashOf, writeOver, type Identity, type Prefix } from "./state.js";
+import { EXIT, WitnessLogError, hashOf, makeFile, writeOver, type Identity, type Prefix } from "./state.js";
 
 const ANCHOR = "witness.anchor/1";
 const ANCHOR_PROOF = "witness.anchor-proof/1";
@@ -241,7 +241,8 @@ export class ProofFile {
     sealed?: Prefix & { count: number },
   ) {
     this.path = proofFileOf(dir);
-    let b = existsSync(this.path) ? readFileSync(this.path) : Buffer.alloc(0);
+    if (!existsSync(this.path)) makeFile(this.path, statSync(dir));
+    let b = readFileSync(this.path);
     // What a process stopped in the middle of a write left: the witness still holds it.
     const whole = b.lastIndexOf(10) + 1;
     if (whole < b.length) {

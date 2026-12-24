@@ -1,7 +1,7 @@
 // How a check's answer is put together: what comes from outside is printed by `quoted`
 // alone, and `conclude` alone chooses the first line, the verdict and the exit code.
 
-import { EXIT, WitnessLogError, worst } from "./state.js";
+import { EXIT, NotOurs, WitnessLogError, worst } from "./state.js";
 
 // Control and format characters, what breaks a line or turns its direction, half a pair.
 const ODD = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
@@ -32,7 +32,7 @@ export const refusal = (text: string): string => (/^NOT [A-Z]/.test(text) ? text
 
 // The words for an error, also for one of the file system.
 export function errorText(e: unknown): string {
-  if (e instanceof WitnessLogError) return e.message;
+  if (e instanceof WitnessLogError || e instanceof NotOurs) return e.message;
   const { code, path, message } = e as NodeJS.ErrnoException;
   if (typeof code !== "string" || path === undefined) return `chirindo witness: ${message}`;
   return `Can't use ${quoted(path)}: ${code}.${code === "EACCES" ? " This user may not read it or write there. To follow a log that another user writes, link it into a folder of your own (ln -s <log> .) and name the link: the key and the proof file then stand there." : ""}`;

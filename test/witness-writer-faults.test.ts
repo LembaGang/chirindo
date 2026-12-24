@@ -345,3 +345,108 @@ describe("what a receipt is asked for, and what is taken", () => {
     }
   });
 });
+
+describe("an older file that is there and wasn't named", () => {
+  const aside = (log: string): void => {
+    const n = readdirSync(join(log, "..")).filter((f) => /^agent\.log\.\d$/.test(f)).length;
+    for (let i = n; i > 0; i--) renameSync(`${log}.${i}`, `${log}.${i + 1}`);
+    renameSync(log, `${log}.1`);
+  };
+  it("the older of two is asked for, as a newer one is", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    const id = await idOf(log);
+    aside(log);
+    writeFileSync(log, "");
+    await run([log]); // now nothing says how the next file begins
+    await new Promise((r) => setTimeout(r, 20));
+    for (const text of ["three\n", "four\n"]) {
+      writeFileSync(log, text);
+      aside(log);
+    }
+    writeFileSync(log, "five\n");
+    expect(await run([log], {}, [`${log}.1`])).toMatchObject({ code: 2, text: expect.stringContaining('NOT DONE: "agent.log.2" came in between and wasn\'t named.') });
+    expect((await run([log], {}, [`${log}.2`, `${log}.1`])).code).toBe(0);
+    let text = "";
+    const say = (t: string): void => void (text += t);
+    expect([await runWitnessCli({ positional: ["check", `${log}.3`, `${log}.2`, `${log}.1`, log], flags: new Map([["id", id], ["witness", w.url], ["witness-key", w.opts.key]]) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) }), text]).toEqual([0, expect.stringContaining("entries 1 to 5 are what the witness saw")]);
+  });
+  it("one that is older than the record isn't asked for", async () => {
+    const log = fresh();
+    writeFileSync(`${log}.1`, "before all this\n");
+    writeFileSync(log, "one\n");
+    await run([log]);
+    await new Promise((r) => setTimeout(r, 20));
+    aside(log);
+    writeFileSync(log, "two\n");
+    expect((await run([log], {}, [`${log}.1`])).code).toBe(0);
+  });
+  it("at a log's first use: a hole is refused, and what is left out is said", async () => {
+    const log = fresh();
+    for (const [n, text] of [["3", "one\n"], ["2", "two\n"], ["1", "three\n"]]) writeFileSync(`${log}.${n}`, text!);
+    writeFileSync(log, "four\n");
+    expect(await run([log], {}, [`${log}.3`, `${log}.1`])).toMatchObject({ code: 2, text: expect.stringContaining('"agent.log.2" came in between, going by its name, and wasn\'t named.') });
+    const r = await run([log], {}, [`${log}.2`, `${log}.1`]);
+    expect(r).toMatchObject({ code: 0, text: expect.stringContaining('"agent.log.3" isn\'t part of this record: it begins with "agent.log.2".') });
+  });
+});
+
+describe("rotated, and no new file made", () => {
+  for (const [what, args] of [["a plain run", (l: string) => [l]], ["erase", (l: string) => ["erase", l, "2"]], ["successor", (l: string) => ["successor", l, `${l}-b`]]] as const) {
+    it(`${what} makes one like the last, and goes on`, async () => {
+      const log = fresh();
+      writeFileSync(log, "one\ntwo\n", { mode: 0o640 });
+      chmodSync(log, 0o640);
+      await run([log]);
+      const id = await idOf(log);
+      renameSync(log, `${log}.1`);
+      const r = await run([...args(log)], what === "erase" ? { yes: true } : {});
+      expect(r).toMatchObject({ code: 0, text: expect.stringContaining(`"${log}" wasn't there: the log was rotated, and no new file had been made. An empty one was made`) });
+      expect(statSync(log).mode & 0o777).toBe(0o640);
+      appendFileSync(log, what === "successor" ? "" : "three\n");
+      if (what !== "successor") expect((await run([log])).code).toBe(0);
+      expect((await run(["check", `${log}.1`, log], { id })).code).toBe(what === "erase" ? 12 : 0);
+    });
+  }
+  it("where that isn't certain, or nothing is known of the log, nothing is made and the text says what to do", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    renameSync(log, `${log}.moved`);
+    writeFileSync(`${log}.1`, "another\n");
+    for (const args of [[log], ["erase", log, "1"], ["successor", log, `${log}-b`], ["evidence", log]]) {
+      expect(await run(args, args[0] === "erase" ? { yes: true } : {})).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: there is no file "[^"]*agent\.log"\. Nothing was sent\. "agent\.log\.1" is there\. If that is the log, rotated a moment ago, start the program that writes it, or make an empty file/) });
+      expect(existsSync(log)).toBe(false);
+    }
+    expect(await run([fresh()])).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: there is no file "[^"]*agent\.log"\. Nothing was sent\.\n$/) });
+  });
+});
+
+describe("a refusal says what became of the entry", () => {
+  it("record: not written; a program that has the log open: written, and without a receipt", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    const open = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
+    writeFileSync(log, "one\nTWO\n");
+    await expect(open.record("three")).rejects.toThrow(/^CHANGED: [^]*\nThe entry is in the log, and has no receipt\. Don't record it again\.$/);
+    await open.close();
+    const before = readFileSync(log, "utf8");
+    expect(before).toContain("three");
+    expect(await run(["record", log, "four"])).toMatchObject({ code: 10, text: expect.stringMatching(/^CHANGED: [^]*\nNOT RECORDED: the entry was not written to the log\.\n$/) });
+    expect(readFileSync(log, "utf8")).toBe(before);
+  });
+});
+
+it("evidence says why it has no Bitcoin proof when the witness gives none", async () => {
+  const log = fresh();
+  writeFileSync(log, "one\n");
+  await run([log]);
+  w.instead = (q) => (q.path.startsWith("/v1/witness/anchor") ? { status: 503, body: { error: "later" } } : undefined);
+  try {
+    expect(await run(["evidence", log])).toMatchObject({ code: 0, text: expect.stringMatching(/^No Bitcoin proof for the newest receipt now: .*503/) });
+  } finally {
+    w.instead = undefined;
+  }
+});

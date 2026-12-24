@@ -19,6 +19,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { TooLong, ask } from "./ask.js";
 import {
   base64UrlDecode,
   base64UrlNoPad,
@@ -37,6 +38,10 @@ export const DEFAULT_WITNESS_NAME = "headlessoracle.com";
 export const DEFAULT_WITNESS_KEY_ID = "key_2026_v1";
 export const WITNESS_POST_TIMEOUT_MS = 10_000;
 const WITNESS_GET_TIMEOUT_MS = 10_000;
+// The longest answer that is read: one receipt, a list of keys or an account; and one page of
+// receipts, or all of them from a witness that has no pages.
+const MAX_ANSWER = 1 << 20;
+const MAX_LIST = 1 << 24;
 // A witness that keeps returning next_after forever must not hang a verifier.
 const MAX_GET_PAGES = 10_000;
 
@@ -199,10 +204,8 @@ function errMessage(e: unknown): string {
   return err?.cause?.message ?? err?.message ?? String(e);
 }
 
-// One witness request, which leaves nothing open once it settles: it asks for
-// connection: close, reads the whole body, and clears its own timer (in place
-// of AbortSignal.timeout's, which outlives the request). `stop`, when given,
-// ends it early (the proxy's shutdown deadline). A process that has made one
+// One witness request, which leaves nothing open once it settles (src/ask.ts). `stop`, when
+// given, ends it early (the proxy's shutdown deadline). A process that has made one
 // therefore ends on its own, which src/cli.ts relies on: it never calls
 // process.exit() once a witness request has been made.
 async function witnessRequest(
@@ -210,27 +213,10 @@ async function witnessRequest(
   init: { method?: string; headers?: Record<string, string>; body?: string },
   timeoutMs: number,
   stop?: AbortSignal,
+  maxBytes = MAX_ANSWER,
 ): Promise<{ status: number; text: string; retryAfter: string | null }> {
-  const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
-    timeoutMs,
-  );
-  const onStop = () => controller.abort(stop?.reason);
-  if (stop?.aborted) onStop();
-  else stop?.addEventListener("abort", onStop, { once: true });
-  try {
-    const res = await fetch(url, {
-      ...init,
-      headers: { ...(init.headers ?? {}), connection: "close" },
-      redirect: "error",
-      signal: controller.signal,
-    });
-    return { status: res.status, text: await res.text(), retryAfter: res.headers.get("retry-after") };
-  } finally {
-    clearTimeout(timer);
-    stop?.removeEventListener("abort", onStop);
-  }
+  const { status, text, headers } = await ask(url, { ...init, timeoutMs, maxBytes, stop });
+  return { status, text, retryAfter: headers.get("retry-after") };
 }
 
 // How long a 429 or 503 asks to wait: Retry-After in seconds or as a date, or the body's
@@ -353,7 +339,7 @@ export async function witnessCheckpoint(
     text = res.text;
     waitMs = askedWait(res);
   } catch (e) {
-    return { receipt: null, error: errMessage(e) === "timeout" ? "witness_timeout" : "witness_unreachable" };
+    return { receipt: null, error: e instanceof TooLong ? "bad_witness_response" : errMessage(e) === "timeout" ? "witness_timeout" : "witness_unreachable" };
   }
   let parsed: unknown;
   try {
@@ -467,7 +453,7 @@ export async function* receiptPages(baseUrl: string, kid: string, sessionId: str
     for (let waits = 0; ; waits++) {
       let res;
       try {
-        res = await witnessRequest(url, {}, WITNESS_GET_TIMEOUT_MS, o.stop);
+        res = await witnessRequest(url, {}, WITNESS_GET_TIMEOUT_MS, o.stop, MAX_LIST);
         if (res.status === 200) {
           body = JSON.parse(res.text);
           break;

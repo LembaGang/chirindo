@@ -205,6 +205,8 @@ its key was used elsewhere. Section 7 has the way out (`overtaken`).
 returns `{ "receipts": [...], "next_after"? }`, ordered by count. While `next_after` is there, more follow. An answer of 429 or
 503 means wait and ask again, never "no receipts".
 
+Whoever asks a witness, or a block explorer, must put one time limit on the whole of each answer, its last byte included, and one on its size.
+
 With `latest=1` in place of `after` the answer has the newest receipt only, or none. A witness that doesn't know `latest` answers with
 the list from its start: then the last receipt of its last page is the newest.
 
@@ -409,7 +411,8 @@ It is signed by the old log's key, or, when the header's `recovery_key_sha256` i
 that the thumbprint of `public_key` is the log's `kid`, or that its hash is `recovery_key_sha256`. Without a valid signature, or with
 another entry number or log ID, it is an ordinary entry and a checker says nothing about it: anybody whose text reaches a log can write
 such a line. If entries follow a valid closing line, a checker must report that the log went on after it was closed. The witness can't
-enforce the close.
+enforce the close. An owner's tool must write nothing behind such a line but the notices of section 8.1, and ask for no receipt for anything else that stands there. It should note that the log is
+being ended before it writes the line, so that no other program of the owner's writes at that moment.
 
 **The opening line** is the new log's entry 1:
 
@@ -517,8 +520,8 @@ stranger's; only the checker's own user can lift them, and the owner's tool says
 |---|---|
 | 0 | every entry given is covered by a receipt and unchanged, and the witness signed for no more |
 | 2 | usage: something given that can't be used as it is, or the files named in the wrong order |
-| 3 | the witness wasn't reached, or didn't say whether its signing key was replaced |
-| 4 | a file, a receipt or a key can't be used; a receipt is missing; the witness contradicts itself; what entry 1 says of an earlier log is false; an earlier log was named that this one doesn't go on from |
+| 3 | the witness (or a block explorer, when one was to be asked) wasn't reached, or didn't say whether its signing key was replaced |
+| 4 | a file, a receipt or a key can't be used; a receipt is missing; the witness contradicts itself; a Bitcoin block doesn't fit the receipt; what entry 1 says of an earlier log is false; an earlier log was named that this one doesn't go on from |
 | 5 | unchanged as far as compared, but some entries have no receipt yet, nothing confirms the earlier log that entry 1 names, or an entry that the log says was erased is still there |
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | offline: fine, but the witness wasn't asked |

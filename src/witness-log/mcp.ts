@@ -10,10 +10,10 @@ import { GATE_VERSION } from "../version.js";
 import { basename } from "node:path";
 import { checkFiles } from "./check.js";
 import { checkFacts, jsonText, runWitnessCli } from "./command.js";
-import { openWitnessedLog, sentence, type WitnessedLog } from "./log.js";
+import { NOT_RECORDED, openWitnessedLog, sentence, type WitnessedLog } from "./log.js";
 import { olderFiles } from "./older.js";
 import { proofFileFor } from "./prooffile.js";
-import { quoted, refusal } from "./say.js";
+import { errorText, quoted, refusal } from "./say.js";
 import { EXIT, type WitnessOptions } from "./state.js";
 
 const MAX_ACTION = 65_536;
@@ -183,7 +183,7 @@ async function callTool(params: Record<string, unknown>, log: WitnessedLog | Err
     const other = Object.keys(args).find((k) => !takes.includes(k));
     if (!isObj(given) || other !== undefined) throw new Error(`${other === undefined ? "The arguments are not an object" : `${tool.name} has no argument ${quoted(other)}`}, so nothing was done. It takes ${takes.length === 0 ? "none" : takes.join(", ")}.`);
     if (log === null || path === undefined) throw new Error(NO_LOG);
-    if (log instanceof Error) throw log;
+    if (log instanceof Error) throw new Error(`${errorText(log)}${name === "record_action" ? `\n${NOT_RECORDED}` : ""}`);
     const { text, data, bad } = await call(name as string, args, log, path, witness);
     return { content: [{ type: "text", text }], structuredContent: data, ...(bad ? { isError: true } : {}) };
   } catch (e) {

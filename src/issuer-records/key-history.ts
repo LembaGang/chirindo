@@ -46,6 +46,7 @@
 import { createHash, createPublicKey, type KeyObject } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { TooLong, ask, type Asked } from "../ask.js";
 import {
   IDENTITY_FILENAME,
   PRIVATE_KEY_FILENAME,
@@ -306,34 +307,19 @@ export async function snapshotKeySet(opts: {
 }): Promise<KeySetSnapshot> {
   const url = opts.jwksUrl;
   checkJwksUrl(url);
-  const f: FetchLike = opts.fetch ?? ((u, init) => fetch(u, init));
   const maxBytes = opts.maxBytes ?? SNAPSHOT_MAX_BYTES;
-  let res: Response;
-  let text: string;
+  let res: Asked;
   try {
-    res = await f(url, {
-      method: "GET",
-      headers: { accept: "application/json" },
-      redirect: "manual",
-      signal: AbortSignal.timeout(opts.timeoutMs ?? SNAPSHOT_TIMEOUT_MS),
-    });
+    res = await ask(url, { method: "GET", headers: { accept: "application/json" }, redirect: "manual", timeoutMs: opts.timeoutMs ?? SNAPSHOT_TIMEOUT_MS, maxBytes, fetch: opts.fetch });
   } catch (e) {
+    if (e instanceof TooLong) throw new KeyHistoryError("too-large", `GET ${url}: body over ${maxBytes} bytes`);
     throw new KeyHistoryError("fetch-failed", `GET ${url} failed: ${(e as Error).name === "TimeoutError" ? "timeout" : (e as Error).message}`);
   }
-  if (res.status !== 200) {
-    await res.body?.cancel().catch(() => {});
-    throw new KeyHistoryError("http-status", `GET ${url} returned ${res.status}, not 200`, res.status);
-  }
-  try {
-    text = await res.text();
-  } catch (e) {
-    throw new KeyHistoryError("fetch-failed", `GET ${url}: reading the body failed: ${(e as Error).message}`);
-  }
+  if (res.status !== 200) throw new KeyHistoryError("http-status", `GET ${url} returned ${res.status}, not 200`, res.status);
   const fetchedAt = (opts.now ?? (() => new Date()))().toISOString();
-  if (Buffer.byteLength(text, "utf8") > maxBytes) throw new KeyHistoryError("too-large", `GET ${url}: body over ${maxBytes} bytes`);
   let body: unknown;
   try {
-    body = strictJsonParse(text);
+    body = strictJsonParse(res.text);
   } catch (e) {
     throw new KeyHistoryError("bad-json", `GET ${url}: the body is not valid JSON (${(e as Error).message})`);
   }

@@ -12,8 +12,8 @@
 // behind is cut off, and what is missing in `tree` is made from `leaves`.
 
 import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, statSync, writeSync } from "node:fs";
-import { join } from "node:path";
-import { EXIT, WitnessLogError, replaceFile } from "./state.js";
+import { dirname, join } from "node:path";
+import { EXIT, WitnessLogError, belongTo, replaceFile } from "./state.js";
 import { NONE, sealedLeaf, type Leaves, type SaltSource } from "./seal.js";
 import { HASH, HashList, HashTree, nodeHash } from "./tree.js";
 
@@ -195,7 +195,10 @@ export class LogStore extends HashTree {
 }
 
 function open(path: string): number {
-  return openSync(path, existsSync(path) ? "r+" : "w+", 0o600);
+  if (existsSync(path)) return openSync(path, "r+");
+  const fd = openSync(path, "w+", 0o600);
+  belongTo(fd, statSync(dirname(path)));
+  return fd;
 }
 
 function write(fd: number, bytes: Buffer, at: number): void {

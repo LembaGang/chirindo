@@ -3,8 +3,7 @@
 // section 4). BatchChain checks a run of them, checkBatches the whole public list, and
 // BatchMemory holds the witness to the statements that came with a log's own proofs.
 
-import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getJson } from "./fetch.js";
 import type { KnownWitness } from "./known.js";
@@ -12,7 +11,7 @@ import { proofFileOf } from "./prooffile.js";
 import { checkStatement } from "./receipt.js";
 import { quoted } from "./say.js";
 import { isTime, objectHash, type Strings } from "./signed.js";
-import { EXIT } from "./state.js";
+import { EXIT, replaceFile } from "./state.js";
 
 export const BATCHES_FILE = "batches.json";
 const MAX_PAGE_BYTES = 1 << 20;
@@ -358,12 +357,10 @@ export class BatchMemory {
   private write(): void {
     const at = this.at;
     const doc = { ...this.kept!, ahead: [...this.known].filter(([n]) => n > at).map(([, s]) => s) };
-    const tmp = join(this.dir, `${BATCHES_FILE}.${randomUUID()}`);
     try {
-      writeFileSync(tmp, JSON.stringify(doc) + "\n", { mode: 0o600, flag: "wx" });
-      renameSync(tmp, join(this.dir, BATCHES_FILE));
+      replaceFile(this.dir, BATCHES_FILE, JSON.stringify(doc) + "\n");
     } catch {
-      rmSync(tmp, { force: true }); // a full disk costs this memory, never a receipt
+      /* a full disk costs this memory, never a receipt */
     }
   }
 }

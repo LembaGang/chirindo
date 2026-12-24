@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { jcsBytes } from "../vendor/recorder/index.js";
 import { WITNESS_RECEIPT_TYPE, type WitnessReceipt } from "../witness.js";
+import { ask } from "../ask.js";
 import { getJson } from "./fetch.js";
 import { batchKeyFault, judgeReceipts, type InBatch } from "./handover.js";
 import { extendsIn } from "./history.js";
@@ -261,9 +262,9 @@ export async function readBlocks(height: number, explorers: readonly string[] = 
   return Promise.all(
     explorers.map(async (base) => {
       const get = async (path: string): Promise<string> => {
-        const res = await fetch(base + path, { redirect: "error", headers: { connection: "close" }, signal: AbortSignal.timeout(15_000) });
-        if (res.status !== 200) throw new Error(`${base} answered ${res.status}`);
-        return (await res.text()).trim();
+        const { status, text } = await ask(base + path, { timeoutMs: 15_000, maxBytes: MAX_PROOF_BYTES });
+        if (status !== 200) throw new Error(`${base} answered ${status}`);
+        return text.trim();
       };
       const hash = await get(`/block-height/${height}`);
       if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error(`${base} gave no block at height ${height}`);

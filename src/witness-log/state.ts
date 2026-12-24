@@ -18,12 +18,18 @@
 
 import { createHash, createHmac, createPrivateKey, generateKeyPairSync, randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
   chownSync,
   closeSync,
+  constants,
   existsSync,
+  fchmodSync,
+  fchownSync,
+  fstatSync,
   fsyncSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -36,8 +42,9 @@ import {
   statSync,
   utimesSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
-import { hostname } from "node:os";
+import { hostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkWitnessBaseUrl, parseWitnessKeyArg } from "../witness.js";
 import { HEADLESS_ORACLE, type PinnedWitness } from "./pins.js";
@@ -63,6 +70,36 @@ export class WitnessLogError extends Error {
     this.name = "WitnessLogError";
   }
 }
+
+// This user may not do with a log's files what the command needs. Not a WitnessLogError, which can
+// also say that the log itself is in use.
+export class NotOurs extends Error {
+  constructor(path: string, what: string) {
+    const { uid } = statOrNull(path) ?? {};
+    super(
+      `NOT DONE: ${quoted(path)} ${uid === undefined ? "is in a folder that this user may not look into" : `belongs to the user ${userName(uid)}, and this runs as ${userName(process.geteuid?.() ?? 0)}, who ${what}`}. Nothing was changed or sent. ` +
+        `Run it as the user that the log's files belong to${uid === undefined ? "" : `, for example with: sudo -u ${uid === 0 ? "root" : (nameOf(uid) ?? `'#${uid}'`)} chirindo witness ...`}`,
+    );
+  }
+}
+
+export function statOrNull(path: string): Stats | null {
+  try {
+    return statSync(path);
+  } catch {
+    return null;
+  }
+}
+
+function nameOf(uid: number): string | undefined {
+  try {
+    if (uid === process.geteuid?.()) return userInfo().username;
+    return readFileSync("/etc/passwd", "utf8").split("\n").map((l) => l.split(":")).find((f) => f[2] === String(uid))?.[0];
+  } catch {
+    return undefined;
+  }
+}
+const userName = (uid: number): string => (nameOf(uid) === undefined ? `number ${uid}` : `${quoted(nameOf(uid))} (${uid})`);
 
 // One table: usage texts, README and spec say the same.
 export const EXIT = { ok: 0, usage: 2, unreachable: 3, unreadable: 4, waiting: 5, readingKey: 6, offline: 7, overdue: 8, quiet: 9, changed: 10, shorter: 11, erased: 12 } as const;
@@ -171,6 +208,7 @@ function readJson(path: string): Record<string, unknown> {
   try {
     v = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
+    if (denied(e)) throw new NotOurs(path, "may not read it");
     throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} can't be read (${e instanceof SyntaxError ? "it is not JSON" : (e as NodeJS.ErrnoException).code ?? (e as Error).message}). Restore it from a backup; a new one would start a new record.`);
   }
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged. Restore it from a backup.`);
@@ -179,6 +217,54 @@ function readJson(path: string): Record<string, unknown> {
 
 export function hasState(dir: string): boolean {
   return existsSync(file(dir, "key.json"));
+}
+
+// Refuses when another user keeps the log's private folder to itself: without this it would look
+// as if there were none.
+export function mayLookInto(dir: string): void {
+  try {
+    statSync(file(dir, "key.json"));
+  } catch (e) {
+    if (denied(e)) throw new NotOurs(statOrNull(dir) === null ? dirname(dir) : dir, "may not look into it");
+  }
+}
+
+const denied = (e: unknown): boolean => ["EACCES", "EPERM"].includes((e as NodeJS.ErrnoException).code ?? "");
+
+function mayUse(path: string, how: number): void {
+  try {
+    accessSync(path, how);
+  } catch (e) {
+    if (denied(e)) throw new NotOurs(path, (how & constants.W_OK) !== 0 ? "may not write it" : "may not read it");
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+}
+export const mayWrite = (path: string): void => mayUse(path, constants.W_OK);
+
+// Gives a file that was just made the owner of the one whose place it takes, or of the folder
+// it is in, whoever runs the command: root with sudo, for example. The log's own program has
+// to go on with it. Throws when that can't be done.
+export function belongTo(fd: number, like: Stats): void {
+  const st = fstatSync(fd);
+  if (process.geteuid === undefined || (st.uid === like.uid && st.gid === like.gid)) return;
+  try {
+    fchownSync(fd, like.uid, like.gid);
+  } catch (e) {
+    if (st.uid !== like.uid) throw e; // its group alone costs nobody a file
+  }
+}
+
+// Makes a file for whoever `like` belongs to. Never through a link that somebody put there.
+export function makeFile(path: string, like: Stats | null, mode = 0o600): void {
+  const fd = openSync(path, "wx", mode);
+  try {
+    if (like !== null) {
+      fchmodSync(fd, mode);
+      belongTo(fd, like);
+    }
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function loadIdentity(dir: string): Identity {
@@ -394,7 +480,10 @@ function make(o: Start, k: NewKeys): { identity: Identity; created: boolean } {
   writeIdentity(dir, id);
   // Keeps the key out of a commit made with `git add .`.
   const ignore = join(dirname(dir), ".gitignore");
-  if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
+  if (!existsSync(ignore)) {
+    makeFile(ignore, statSync(dirname(dir)), 0o644);
+    writeFileSync(ignore, "*\n");
+  }
   return { identity: id, created: true };
 }
 
@@ -436,11 +525,22 @@ export function readErasing(dir: string, logId: string): Erased[] {
 
 // Written beside and renamed, so a stopped process never leaves half a file. The
 // name is new each time and the file must not exist, so a planted link isn't followed.
+// It keeps the owner and the mode of the one before it.
 // `flush`: on the disk before it returns.
 export function replaceFile(dir: string, name: string, text: string | Buffer, flush = false): void {
   const tmp = file(dir, `${name}.${randomUUID()}`);
   try {
-    writeFileSync(tmp, text, { mode: 0o600, flag: "wx", flush });
+    const was = lstatSync(file(dir, name), { throwIfNoEntry: false });
+    const mine = was?.isFile() === true ? was : undefined;
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+      writeFileSync(fd, text);
+      if (mine !== undefined) fchmodSync(fd, mine.mode & 0o777);
+      belongTo(fd, mine ?? statSync(dir));
+      if (flush) fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmp, file(dir, name));
   } catch (e) {
     rmSync(tmp, { force: true });
@@ -569,13 +669,30 @@ function macOf(id: Identity, o: object): string {
 
 // The log that this one goes on in, once it was closed or overtaken.
 export interface Closed {
-  successor: string;
+  successor: string; // "" until it has one
   path: string;
   entry: number; // the closing line's own number; 0 when there is none
+  // While that is under way: the option that `successor` was given, or "".
+  unfinished?: string;
 }
 
-export function writeClosed(dir: string, c: Closed): void {
-  replaceFile(dir, "closed.json", JSON.stringify(c) + "\n");
+// Nothing may be written to a log that has ended, or put on record for it.
+export class ClosedLog extends WitnessLogError {
+  constructor(what: string, then: string) {
+    super(EXIT.usage, `CLOSED: ${what}. Nothing more is sent for this log. ${then}`);
+  }
+}
+
+export function refuseClosed(log: string): void {
+  const c = readClosed(stateDirFor(log));
+  if (c === null) return;
+  if (c.unfinished === undefined) throw new ClosedLog(`this log ended${c.entry > 0 ? ` with its entry ${c.entry}` : ""} and goes on in ${quoted(c.path)} (${quoted(c.successor)})`, "Write to that one.");
+  throw new ClosedLog(`this log is being ended, and that isn't finished`, `Finish it, with the options that you gave: chirindo witness successor ${c.unfinished === "" ? "" : `${c.unfinished} `}${inCommand(log)} ${inCommand(join(dirname(log), c.path))}`);
+}
+
+export function writeClosed(dir: string, c: Closed | null): void {
+  if (c === null) rmSync(file(dir, "closed.json"), { force: true });
+  else replaceFile(dir, "closed.json", JSON.stringify(c) + "\n", true);
 }
 
 export function readClosed(dir: string): Closed | null {
@@ -715,6 +832,25 @@ export interface Lock {
   release(): void;
 }
 
+// Before anything is changed: whether this user may use every file kept for the log, and can
+// leave each to the user it belongs to. `fd`: a file that it has just made there.
+function keepsOwners(dir: string, fd: number): void {
+  const proofs = `${join(dirname(dirname(dir)), basename(dir))}.witness`;
+  const { uid } = fstatSync(fd);
+  for (const f of [dir, ...readdirSync(dir).filter((n) => n !== "lock").map((n) => file(dir, n)), proofs]) {
+    const st = statSync(f, { throwIfNoEntry: false });
+    if (st === undefined) continue; // gone in between, or not made yet
+    // Every other file is put in the place of the one before it.
+    mayUse(f, constants.R_OK | (f === proofs || ["leaves", "tree"].includes(basename(f)) ? constants.W_OK : 0));
+    try {
+      if (st.uid !== uid) fchownSync(fd, st.uid, st.gid);
+    } catch {
+      throw new NotOurs(f, "would leave files there that the other can't use any more");
+    }
+  }
+  belongTo(fd, statSync(dir));
+}
+
 // The lock, or null while another process holds it.
 export function tryLock(dir: string): Lock | null {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -727,12 +863,14 @@ export function tryLock(dir: string): Lock | null {
       const fd = openSync(path, "wx", 0o600);
       made = true;
       try {
+        keepsOwners(dir, fd);
         writeFileSync(fd, mine);
       } finally {
         closeSync(fd);
       }
     } catch (e) {
       if (made) rmSync(path); // a full disk: an empty lock would pass for another process's
+      if (denied(e)) throw new NotOurs(statOrNull(dir) === null ? dirname(dir) : dir, "may not write there");
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       let held: string;
       let touchedAt: number;

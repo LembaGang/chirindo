@@ -76,7 +76,7 @@ describe("the skill", () => {
     const code = (first: string): string | undefined => new RegExp(`^\\| \`${first}\` \\| ([^|]+) \\|`, "m").exec(skill)?.[1];
     expect([code("UNCHANGED"), code("CHANGED"), code("SHORTER"), code("ERASED")]).toEqual([EXIT.ok, EXIT.changed, EXIT.shorter, EXIT.erased].map(String));
     expect(code("UNCHANGED through entry 3 of 5")).toBe(String(EXIT.waiting));
-    expect(code("NOT CHECKED")).toBe(`${EXIT.usage}, ${EXIT.unreachable}, ${EXIT.unreadable} or ${EXIT.readingKey}`);
+    expect(code("NOT CHECKED")).toBe(`${EXIT.usage}, ${EXIT.unreachable}, ${EXIT.unreadable}, ${EXIT.waiting} or ${EXIT.readingKey}`);
     expect(skill).toContain(`\`QUIET\`, exit ${EXIT.quiet}:`);
   });
 });
