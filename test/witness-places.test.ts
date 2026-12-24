@@ -283,3 +283,12 @@ it("files after a broken one that are named in the wrong order, or of which one 
     expect(x.out).not.toContain("CHANGED");
   }
 });
+
+it("a receipt that fits the beginning of a file at a place where another one belongs doesn't put it there", async () => {
+  const ok = (n: number): string[] => Array<string>(n).fill("ok");
+  const r = rotated([[...ok(5), "x"], ["ok", "y", "ok"], ["z"], ok(6)], [15]);
+  const [a, b, c, d] = r.paths as [string, string, string, string];
+  const x = await check(r, [b, a, d, c]);
+  expect(x, x.out).toMatchObject({ code: 2, first: expect.stringMatching(/^NOT CHECKED: the files look to be in the wrong order: /) });
+  expect(x.first).toContain(`oldest first, so: ${a} ${b} ${c} ${d}`);
+});
