@@ -2,18 +2,18 @@
 // (docs/spec/witness-log-1.md section 7). Every step can be repeated: what a stopped run
 // has done already is found and kept.
 
-import { existsSync, readFileSync, statSync, truncateSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { collectReceiptsFromWitness, type WitnessReceipt } from "../witness.js";
 import { checkFiles, flagsFor } from "./check.js";
 import { entriesOf, isRotatedName } from "./files.js";
-import { LogWriter, ONCE_MS, Pump, appendLine, explain, needKey, sentence } from "./log.js";
+import { LogWriter, ONCE_MS, Pump, appendLine, awayText, explain, makeAgain, needKey, sentence } from "./log.js";
 import type { KeyObject } from "node:crypto";
 import { HEADLESS_ORACLE } from "./pins.js";
 import { evidenceBeside } from "./prooffile.js";
 import { inCommand, quoted } from "./say.js";
 import { countOf } from "./receipt.js";
-import { EXIT, WitnessLogError, chooseWitness, hasState, loadIdentity, mustAgree, readClosed, readRecoveryKey, stateDirFor, takeLock, writeClosed, type WitnessOptions } from "./state.js";
+import { EXIT, WitnessLogError, belongTo, chooseWitness, hasState, loadIdentity, makeFile, mayWrite, mustAgree, readClosed, readPlace, readRecoveryKey, stateDirFor, statOrNull, takeLock, writeClosed, type Lock, type WitnessOptions } from "./state.js";
 import { atOnce } from "./store.js";
 import { olderFiles } from "./older.js";
 import type { LogHeader } from "./seal.js";
@@ -34,12 +34,19 @@ export interface Succeed {
 
 const PREDECESSOR_START = '{"entries":"';
 const QUIET_MS = 1_500;
+const OPTION: Record<Predecessor["reason"], string> = { closed: "", key_lost: "--lost-key", overtaken: "--overtaken" };
+const busy = (e: unknown): null => {
+  if (e instanceof WitnessLogError) return null;
+  throw e;
+};
 
 export async function succeed(o: Succeed): Promise<number> {
   const { old, next, how } = o;
   if (resolve(old) === resolve(next)) throw new WitnessLogError(EXIT.usage, "The new log needs a name of its own.");
-  if (!existsSync(old)) throw new WitnessLogError(EXIT.usage, `There is no file ${quoted(old)}.`);
-  needKey(stateDirFor(old), o.witness);
+  const dir = stateDirFor(old);
+  needKey(dir, o.witness);
+  if (!existsSync(old) && !hasState(dir)) throw new WitnessLogError(EXIT.usage, awayText(old));
+  if (existsSync(old)) mayWrite(old);
   if (isRotatedName(old, next)) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(next)} is a name that rotation gives an older file of ${quoted(old)}. Choose another one.`);
   const there = existsSync(next) ? atOnce(entriesOf(next, false)) : undefined;
   const claim = there?.first === undefined ? null : readPredecessor(there.first);
@@ -47,25 +54,45 @@ export async function succeed(o: Succeed): Promise<number> {
   // line that a stopped run was writing may stand there.
   const half = there?.first === undefined && there?.unfinished.toString("utf8").startsWith(PREDECESSOR_START) === true;
   if (there !== undefined && claim === null && !half && statSync(next).size > 0) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(next)} isn't empty${there.first === undefined ? "" : ": it has entries already"}. The first entry of the new log has to name the old one: choose a new file.`);
-  const header = hasState(stateDirFor(old)) ? loadIdentity(stateDirFor(old)).header : evidenceBeside(old)?.header;
+  const header = hasState(dir) ? loadIdentity(dir).header : evidenceBeside(old)?.header;
   const key = recoveryKeyOf(o, header);
-  await nobodyWrites(old);
-
+  const lock = hasState(dir) ? await takeLock(dir, 1_000).catch(busy) : undefined;
+  if (lock === null) throw new WitnessLogError(EXIT.usage, `NOT DONE: another process is getting receipts for ${quoted(old)}. Stop it first: an entry after the closing one would read CHANGED for ever.`);
+  // From here on every program that uses this package writes nothing more to it. The wait in
+  // nobodyWrites is long enough for one that was about to.
+  const closed = existsSync(dir) ? readClosed(dir) : null;
+  const path = relative(dirname(resolve(old)), resolve(next));
+  if (lock !== undefined && closed === null) writeClosed(dir, { successor: "", path, entry: 0, unfinished: OPTION[how] });
+  let begun = false;
   let last: WitnessReceipt;
   let left = 0;
+  let at = 0; // the closing line's number
+  let late = 0; // entries behind it
   let begins = 1;
   let nextId: string;
-  if (how === "closed") {
-    if (!hasState(stateDirFor(old))) throw new WitnessLogError(EXIT.usage, `${quoted(old)} has no private folder here, so its key can't sign the end of it. If the key is lost: chirindo witness successor --lost-key ${inCommand(old)} <new log>`);
-    nextId = await idFor(o);
-    last = await close(o, nextId, key);
-  } else {
-    if (how === "key_lost" && hasState(stateDirFor(old)) && header?.recovery_key_sha256 === "") throw new WitnessLogError(EXIT.usage, `NOT DONE: the key of ${quoted(old)} is still here (${quoted(stateDirFor(old))}), so the old log can name its successor itself: chirindo witness successor ${inCommand(old)} ${inCommand(next)}`);
-    const f = await lastFit(o);
-    ({ fit: last, left, first: begins } = f);
-    nextId = await idFor(o);
-    // After every receipt, since the log's own key is gone or in two hands: spec section 7.
-    if (key !== undefined && header !== undefined) signEnd(old, f.first, header, nextId, key);
+  try {
+    if (lock !== undefined) makeAgain(old, readPlace(dir), o.notice);
+    await nobodyWrites(old);
+    if (how === "closed") {
+      if (lock === undefined) throw new WitnessLogError(EXIT.usage, `${quoted(old)} has no private folder here, so its key can't sign the end of it. If the key is lost: chirindo witness successor --lost-key ${inCommand(old)} <new log>`);
+      nextId = await idFor(o);
+      begun = true;
+      const id = nextId;
+      ({ last, at, late } = await close(o, lock, id, key, (entry) => writeClosed(dir, { successor: id, path, entry, unfinished: "" })));
+    } else {
+      if (how === "key_lost" && lock !== undefined && header?.recovery_key_sha256 === "") throw new WitnessLogError(EXIT.usage, `NOT DONE: the key of ${quoted(old)} is still here (${quoted(dir)}), so the old log can name its successor itself: chirindo witness successor ${inCommand(old)} ${inCommand(next)}`);
+      const f = await lastFit(o);
+      ({ fit: last, left, first: begins } = f);
+      nextId = await idFor(o);
+      begun = true;
+      // After every receipt, since the log's own key is gone or in two hands: spec section 7.
+      if (key !== undefined && header !== undefined) signEnd(old, f.first, header, nextId, key);
+    }
+  } catch (e) {
+    if (lock !== undefined && !begun && closed?.unfinished === undefined) writeClosed(dir, closed);
+    throw e;
+  } finally {
+    lock?.release();
   }
 
   const older = olderFiles(old);
@@ -79,8 +106,8 @@ export async function succeed(o: Succeed): Promise<number> {
       truncateSync(next);
     }
     if (claim === null) log.append(Buffer.from(line));
-    if (existsSync(stateDirFor(old)) && readClosed(stateDirFor(old)) === null) writeClosed(stateDirFor(old), { successor: nextId, path: relative(dirname(resolve(old)), resolve(next)), entry: how === "closed" ? countOf(last) : 0 });
     await cover(log);
+    if (existsSync(dir) && (closed === null || closed.unfinished !== undefined)) writeClosed(dir, { successor: nextId, path, entry: at });
   } finally {
     log.close();
   }
@@ -90,14 +117,34 @@ export async function succeed(o: Succeed): Promise<number> {
       `New log ID: ${nextId}\nGive it to everyone who has the old one, today. Write to ${quoted(next)} from now on, and keep both logs and both proof files.\n` +
       `Check the two together with: chirindo witness check ${inCommand(next)} ${[...older, old].map((f) => `--before ${inCommand(f)}`).join(" ")}${flagsFor(log.witness)}` +
       (begins > 1 && older.length === 0 ? "\nName the old log's older files too, each with --before, oldest first and before that one." : "") +
-      alone,
+      alone +
+      (late === 0 ? "" : `\nNOT IN EITHER RECORD: ${late === 1 ? "1 entry" : `${late} entries`} at the end of ${quoted(old)}, written after its closing entry ${at}. ${late === 1 ? "It has" : "They have"} no receipt, and while ${late === 1 ? "it stands" : "they stand"} there a check reads CHANGED. Move ${late === 1 ? "that line" : "those lines"} to the end of ${quoted(next)}, and run this again.`),
   );
-  return EXIT.ok;
+  return late === 0 ? EXIT.ok : EXIT.waiting;
+}
+
+// What root makes for the new log belongs to the user of the old one, whose program goes on with it.
+function likeTheOld(old: string, next: string): void {
+  if (process.geteuid?.() !== 0) return;
+  const log = statSync(old);
+  if (!existsSync(next)) makeFile(next, log, log.mode & 0o777);
+  const [from, to] = [stateDirFor(old), stateDirFor(next)];
+  for (const [a, b] of [[dirname(from), dirname(to)], [from, to]] as const) {
+    if (existsSync(b)) continue;
+    mkdirSync(b, { mode: 0o700 });
+    const fd = openSync(b, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      belongTo(fd, statOrNull(a) ?? log);
+    } finally {
+      closeSync(fd);
+    }
+  }
 }
 
 // Makes the new log's keys, or finds those that a stopped run has made.
 async function idFor(o: Succeed): Promise<string> {
   const before = relative(dirname(resolve(o.next)), resolve(o.old));
+  likeTheOld(o.old, o.next);
   if (hasState(stateDirFor(o.next)) && o.recovery !== undefined) mustAgree(stateDirFor(o.next), { recovery: o.recovery });
   const log = await LogWriter.open({ path: o.next, make: true, witness: o.witness, before, recovery: hasState(stateDirFor(o.next)) ? undefined : o.recovery, onNotice: o.notice });
   log.close();
@@ -130,25 +177,35 @@ function signEnd(old: string, first: number, header: LogHeader, nextId: string, 
   appendLine(old, Buffer.from(successorLine(header, first + hashes.length, nextId, key)));
 }
 
-// Writes the closing line and gets its receipt.
-async function close(o: Succeed, nextId: string, recovery: KeyObject | undefined): Promise<WitnessReceipt> {
-  const lock = await takeLock(stateDirFor(o.old), 1_000).catch(() => null);
-  if (lock === null) throw new WitnessLogError(EXIT.usage, `NOT DONE: another process is getting receipts for ${quoted(o.old)}. Stop it first: an entry after the closing one would read CHANGED for ever.`);
+// Writes the closing line and gets its receipt. `noted` is told the line's number.
+async function close(o: Succeed, lock: Lock, nextId: string, recovery: KeyObject | undefined, noted: (entry: number) => void): Promise<{ last: WitnessReceipt; at: number; late: number }> {
   const { closing, hashes } = atOnce(entriesOf(o.old, false));
   const log = await LogWriter.open({ path: o.old, witness: o.witness, lock, ending: true, onNotice: o.notice });
   try {
     const { header, privateKey } = log.identity;
     const start = log.fileStart;
     const done = closing.map((c) => ({ n: start + c.at + 1, to: readSuccessor(c.entry, start + c.at + 1, header) })).find((c) => c.to !== null);
-    if (done === undefined) log.append(Buffer.from(successorLine(header, log.tree.size + 1, nextId, recovery ?? privateKey)));
-    else if (done.to !== nextId) throw new WitnessLogError(EXIT.usage, `${quoted(o.old)} names another successor already, in its entry ${done.n}: ${done.to}.`);
-    else if (done.n + hashes.notices(start + 1, log.logId).filter((x) => x.by > done.n).length < log.tree.size) throw new WitnessLogError(EXIT.changed, `CHANGED: ${quoted(o.old)} went on after it was closed at its entry ${done.n}.`);
+    if (done !== undefined && done.to !== nextId) throw new WitnessLogError(EXIT.usage, `${quoted(o.old)} names another successor already, in its entry ${done.n}: ${done.to}.`);
+    const at = done?.n ?? end(log, (n) => successorLine(header, n, nextId, recovery ?? privateKey));
+    if (at + hashes.notices(start + 1, log.logId).filter((x) => x.by > at).length < log.tree.size) throw new WitnessLogError(EXIT.changed, `CHANGED: ${quoted(o.old)} went on after it was closed at its entry ${at}, and that is on record. It can't be taken back: start a new log, and give its ID to whoever has this one's.`);
+    noted(at);
     await cover(log);
-    const ended = done === undefined ? undefined : log.receipts.find((r) => countOf(r) === done.n);
-    return ended ?? log.receipts.reduce((a, b) => (countOf(b) >= countOf(a) ? b : a));
+    // The receipt for just that line, or for the announcements of erasures behind it too.
+    const last = log.receipts.find((r) => countOf(r) === at) ?? log.receipts.reduce((a, b) => (countOf(b) >= countOf(a) ? b : a));
+    return { last, at, late: start + atOnce(entriesOf(o.old, false)).hashes.length - log.tree.size };
   } finally {
     log.close();
   }
+}
+
+// A line that another program wrote at this very moment takes the number that the closing one is
+// signed for. That one is then an entry like any other, and the next one closes the log.
+function end(log: LogWriter, line: (n: number) => string): number {
+  for (let i = 0; i < 10; i++) {
+    const n = log.tree.size + 1;
+    if (log.append(Buffer.from(line(n))) === n) return n;
+  }
+  throw new WitnessLogError(EXIT.usage, `NOT DONE: something is writing to ${quoted(log.path)} at this moment. Stop it first.`);
 }
 
 // The last receipt that the old log's file still fits, and how many entries come after it.

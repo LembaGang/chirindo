@@ -15,7 +15,7 @@ import { isAway } from "./exchange.js";
 import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
-import { LogWriter, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
+import { LogWriter, NOT_RECORDED, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
 import { olderFiles } from "./older.js";
 import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLimit, proofFileLogId, readEvidence } from "./prooffile.js";
@@ -24,7 +24,7 @@ import { checkActionReceipt, checkStatement, countOf, fetchAnchor, receiptFault,
 import { conclude, errorText, inCommand, quoted, refusal, refused, type Finding } from "./say.js";
 import { logIdOf, sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
-import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mustAgree, mustBeALog, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
+import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mayLookInto, mustAgree, mustBeALog, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
 import { atOnce, keptContents, keptEntries } from "./store.js";
 import { succeed } from "./succeed.js";
 import { tagged } from "./tree.js";
@@ -318,6 +318,7 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
   const noLimits = on("no-limits");
   // Commands that go by the witness in the log's folder: another one named for them is an error.
   const ownWitness = (log: string): void => {
+    mayLookInto(stateDirFor(log));
     if (Object.values(witness).some((v) => v !== undefined) && hasState(stateDirFor(log))) mustAgree(stateDirFor(log), { witness });
   };
 
@@ -478,6 +479,7 @@ function beside(path: string, why: Error, io: WitnessCliIo): number {
 async function printId(path: string, key: "covered" | "whole" | undefined, { name, recovery }: Naming, witness: WitnessOptions, io: WitnessCliIo): Promise<number> {
   mustBeALog(path);
   const dir = stateDirFor(path);
+  mayLookInto(dir);
   if (!hasState(dir)) {
     if (key !== undefined) throw new WitnessLogError(EXIT.usage, "This log has no ID yet. Make it with: chirindo witness id <log>");
     const lock = await takeLock(dir, 1_000);
@@ -609,7 +611,10 @@ function lineFor(text: string): string {
 async function record(path: string, text: string, witness: WitnessOptions, naming: Naming, io: WitnessCliIo): Promise<number> {
   const line = lineFor(text);
   const isNew = !hasState(stateDirFor(path));
-  const log = await openWitnessedLog(path, { witness, ...(naming.name === undefined ? {} : { name: naming.name }), ...(naming.expect === undefined ? {} : { id: naming.expect }), ...(naming.recovery === undefined ? {} : { recoveryKey: naming.recovery }), onNotice: (t) => io.err(t + "\n") });
+  const before = (e: unknown): never => {
+    throw new WitnessLogError(e instanceof WitnessLogError ? e.exit : EXIT.usage, `${errorText(e)}\n${NOT_RECORDED}`);
+  };
+  const log = await openWitnessedLog(path, { witness, ...(naming.name === undefined ? {} : { name: naming.name }), ...(naming.expect === undefined ? {} : { id: naming.expect }), ...(naming.recovery === undefined ? {} : { recoveryKey: naming.recovery }), onNotice: (t) => io.err(t + "\n") }).catch(before);
   try {
     if (isNew) io.err(`Log ID: ${log.logId}\nGive this ID to whoever may need to check the log later, today. Keep ${quoted(`${basename(path)}.witness`)} with the log: they need both.\n`);
     const r = await log.recordLine(line);
@@ -689,6 +694,7 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   const dir = stateDirFor(path);
   const out = copy ?? proofFileFor(path);
   if (!hasState(dir) && !existsSync(proofFileFor(path))) throw new WitnessLogError(EXIT.usage, "This log has no witness yet. Start with: chirindo witness <log>");
+  if (!existsSync(path)) throw new WitnessLogError(EXIT.usage, awayText(path));
   const { logId } = loadIdentity(dir);
   const witness = witnessOf(path);
   const ev = evidenceBeside(path);
@@ -779,6 +785,7 @@ async function check(paths: string[], o: CheckFlags, w: WitnessOptions, io: Witn
 // with that log's proofs.
 async function batches(path: string | undefined, json: boolean, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
   const dir = path === undefined ? undefined : stateDirFor(path);
+  if (dir !== undefined) mayLookInto(dir);
   if (dir !== undefined && !hasState(dir)) throw new WitnessLogError(EXIT.usage, "This log has no witness yet, so nothing is kept beside it. Without a log: chirindo witness batches");
   // What can't be used of what was kept is said, and the rest is looked for all the same.
   const found: Finding[] = [];

@@ -201,6 +201,11 @@ export class Beside {
     return !this.isKnown(f) || this.files.filter((g) => this.alike([f], [g])).length > this.parts.filter((p) => p.to - p.from === this.entries(f)!.length && same(p.from, p.to)).length;
   }
 
+  // Whether a file isn't on record though it was written since the record was, or can't be read.
+  missed(f: Rotated): boolean {
+    return this.wasSince(f) && (this.entries(f) === null || this.isNew(f));
+  }
+
   // The file that was read last, written last at `at`: `last`, or what it was packed into. And
   // whether another file came after it, by its name, or by its time where the names run the
   // other way.

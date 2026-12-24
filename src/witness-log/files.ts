@@ -8,10 +8,10 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, createGunzip, gunzipSync } from "node:zlib";
 import { fromLaterVersion, readErased, readNotice, type Announced, type Erased } from "./erased.js";
 import { quoted } from "./say.js";
-import { NONE, type Leaves } from "./seal.js";
+import { NONE, type Leaves, type LogHeader } from "./seal.js";
 import { EXIT, WitnessLogError } from "./state.js";
 import { atOnce, type Work } from "./store.js";
-import { SUCCESSOR_TYPE } from "./successor.js";
+import { SUCCESSOR_TYPE, readSuccessor } from "./successor.js";
 import { HASH, HashList, contentHash } from "./tree.js";
 
 // A check stops at a file that would take it too long. Whoever checks can tell it not to.
@@ -140,6 +140,12 @@ export class Entries extends HashList {
       else if (n === first + at) later ??= n;
     }
     return { erased, ...(later === undefined ? {} : { later }) };
+  }
+
+  // The number of the first of these that ends the log, when the first is entry `first`.
+  closing(first: number, h: LogHeader): number | undefined {
+    const ends = this.own.find(({ at, line }) => readSuccessor(line, first + at, h) !== null);
+    return ends === undefined ? undefined : first + ends.at;
   }
 
   // The same for a writer, who can't go on behind such a line.

@@ -462,7 +462,8 @@ describe("Headless Oracle's witness, for which this version holds no key", () =>
     for (const args of [[other], ["record", other, "x"], ["check", held], ["batches"], ["successor", other, join(dir, "new.log")], ["keepers", held]]) {
       const r = await run(args, {}, null);
       const text = (r.err + r.out).trim();
-      expect([args[0], r.code, text.split("\n").length]).toEqual([args[0], 4, 1]);
+      // CHANGED: record says in a second line that the entry isn't in the log.
+      expect([args[0], r.code, text.split("\n").slice(1)]).toEqual([args[0], 4, args[0] === "record" ? ["NOT RECORDED: the entry was not written to the log."] : []]);
       expect(text).toMatch(/^(NOT CHECKED: )?This version holds no key for Headless Oracle's witness yet/);
     }
     // A receipt of another witness says so, whatever this version holds.
