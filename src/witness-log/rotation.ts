@@ -220,7 +220,9 @@ export class Beside {
   // whether another file came after it, by its name, or by its time where the names run the
   // other way.
   since(last: Rotated | undefined, at: bigint): { read: Rotated | undefined; missed: boolean } {
-    const fresh = this.files.filter((f) => f === last || (latest(f) >= at && !this.empty(f))).sort(byAge);
+    // By its name also when the clock was set back in between.
+    const named = (f: Rotated): boolean => last !== undefined && f.name.how === last.name.how && dirname(f.path) === dirname(last.path) && later(f, last) && this.isNew(f);
+    const fresh = this.files.filter((f) => f === last || ((latest(f) >= at || named(f)) && !this.empty(f))).sort(byAge);
     const says = (f: Rotated): boolean => this.entries(f) !== null && this.asNext(this.entries(f)!).bytes.equals(this.current.bytes);
     const read = last ?? fresh.find(says);
     const how = (f: Rotated): string => `${dirname(f.path)}\n${f.name.how}`;

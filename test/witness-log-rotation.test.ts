@@ -259,6 +259,18 @@ describe("rotation", () => {
     expect((await run([log], {}, [log + ".2", log + ".1"])).out).toContain("WITNESSED: 3 entries");
     expect((await run(["check", log + ".2", log + ".1", log], { id })).code).toBe(0);
   });
+  it("so it does when the clock was set back in between", async () => {
+    writeFileSync(log, "a\n");
+    const l = await open();
+    await l.cover();
+    later(log, 5_000);
+    renameSync(log, `${log}.2`);
+    writeFileSync(`${log}.1`, "b\n");
+    writeFileSync(log, "c\n");
+    expect(() => l.readNew(0)).toThrow(/rotated more than once between two looks at it, .*: "agent\.log\.2", "agent\.log\.1"\./);
+    l.close();
+    expect((await run([log], {}, [`${log}.2`, `${log}.1`])).out).toContain("WITNESSED: 3 entries");
+  });
   it("after a gap it asks when a file could belong to the log or not, and takes the answer", async () => {
     const before = w.rows.length;
     writeFileSync(log, "a\nb\n");
