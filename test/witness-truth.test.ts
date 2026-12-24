@@ -409,7 +409,8 @@ describe("entries that contradict a receipt that the witness lists", () => {
         expect([0, 7], why).not.toContain(r.code);
         // With a false key, or none, nothing fits a receipt, so nothing shows which entry is which.
         // And in the wrong order only the right one is told.
-        if (r.json["coveredThrough"] > 0) expect(r.out, why).toMatch(/NOT ERASED AS ANNOUNCED|Name them oldest first/);
+        // Files with a gap between them don't hold the entries that they seem to.
+        if (r.json["coveredThrough"] > 0) expect(r.out, why).toMatch(r.json["uncertain"] === true ? /^SHORTER|^CHANGED/ : /NOT ERASED AS ANNOUNCED|Name them oldest first/);
         else expect([5, 8, 9], why).not.toContain(r.code);
       }
       if (r.json["first"] === 1 && r.json["uncertain"] !== true && !mute.endsWith("checkpoints") && j.later !== Infinity && (through ?? Infinity) >= j.later) {
