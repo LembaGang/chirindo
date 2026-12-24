@@ -666,10 +666,14 @@ A line is unsigned and only names a candidate. Receipts decide:
    be compared where the line has them begin. Then the answer is exit 11, "where these entries begin isn't certain", and it says what holds in both cases. It is never a pass, whatever part was asked for.
 5. Only entry 1 is left and not all receipts reach: shorter, or not covered, as in section 8. When a line names another start, say what it would mean and that nothing signed shows it.
 
+When several candidates are left, one that a receipt behind the end that was asked for contradicts comes last: files that begin alike fit there for a while, too. Any filler fits at any erased entry's number, so such a candidate
+that only erased entries fit isn't one while another is left.
+
 So a wrong or a false line can make an answer worse, and can turn "changed" into "where these entries begin isn't certain". It never makes one pass.
 
 **Several files.** When the files together are contradicted, or some of them are behind the last receipt though older entries are missing, each is looked at by itself: at entry 1, and at each line that its first entry fits, with no receipt
-against it and no more entries than up to where the next line begins. Of files that begin alike, one belongs first where it leads to the `before` of the next line. When each file has such a place of its own:
+against it and no more entries than up to where the next line begins. Of files that begin alike, one belongs first where it leads to the `before` of the next line. A file with a notice in it belongs behind what the notice names (section 8.1). A notice in any of the files
+given counts for all of them. When each file has such a place of its own:
 
 - they follow each other from entry 1 on, and receipts reach into every one but the newest: they were named in the wrong order, "not checked", exit 2, with the right order. When no receipt reaches one of the others, the answer is
   exit 4, with that order and with what is wrong with the one given;
