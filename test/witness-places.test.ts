@@ -335,3 +335,18 @@ it("a damaged file is named beside a change that it could explain, whatever part
   expect([0, 5], x.out).not.toContain(x.code);
   expect(x.out).toContain("is damaged");
 });
+
+it("a newest file that begins like an erased entry 1 asks for the missing files first, since the announcement can stand there", async () => {
+  // Only entry 1 has a receipt. Its notice is in the second file, and the third begins with a "0" of the program's own.
+  const l = new SealedLog().add("1", "ok");
+  const gone = announce(l, [1]);
+  l.add("0", "ok");
+  const rs = receipts(l, [1], signer);
+  w.rows = [...rs];
+  const dir = mkdtempSync(join(root, "t-"));
+  const all = ["0", ...l.entries.slice(1).map(String)];
+  const paths = [all.slice(0, 1), all.slice(1, 3), all.slice(3)].map((x, i) => put(dir, i === 2 ? "agent.log" : `agent.log.${2 - i}`, lines(x)));
+  put(dir, "agent.log.witness", [...proofRows(l, rs, gone), fileLine(l.tree, 2, "agent.log"), fileLine(l.tree, 4, "agent.log")].map((x) => `${JSON.stringify(x)}\n`).join(""));
+  expect((await cli(["check", ...paths], { id: l.id }, w, signer)).code).toBe(12);
+  for (const flags of [{}, { from: "4" }]) expect(await cli(["check", paths[2]!], { id: l.id, ...flags }, w, signer)).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: entry 1 was taken out after \S+, and nothing in the files given announces it\. A file of the log may be missing: first ask whether you have all the files\./) });
+});

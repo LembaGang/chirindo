@@ -423,6 +423,8 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
   if (away.length > 0) facts.announcedNotGiven = away;
   const taken = gone.filter((e) => e.entry <= through).map((e) => e.entry);
   const unchanged = `${range(first, through)} ${first === through ? "is" : "are"} unchanged${taken.length === 0 ? "" : `, but for ${spans(taken)}, which the log's owner erased`}`;
+  // Whether the proof file knows of more files than were given.
+  const moreFiles = new Set((o.files ?? []).map((f) => f.first)).size > (o.seams ?? []).length;
   const difference = (r: WitnessReceipt): number | undefined => (o.known === undefined || first > 1 ? undefined : firstDifference(o, o.known, logId, r));
 
   if (stops || damaged) {
@@ -476,7 +478,7 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
     const halfway = [...new Set(got.all.notices(first, logId).map((e) => e.entry))].filter((e) => inside(e) && !erased.has(e) && !instead.includes(e)).sort((a, b) => a - b);
     // Whether a file that is missing or in the wrong place would look the same: the proof file
     // knows of more files than were given, or another one begins where the entries go wrong.
-    const seam = exact === undefined && (new Set((o.files ?? []).map((f) => f.first)).size > (o.seams ?? []).length || (o.seams ?? []).some((b) => b + first - 1 >= through && b + first - 1 < n));
+    const seam = exact === undefined && (moreFiles || (o.seams ?? []).some((b) => b + first - 1 >= through && b + first - 1 < n));
     facts.changed = { from, through: n, after: at };
     found.push({
       exit: EXIT.changed,
@@ -549,7 +551,7 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
   if (silently.length > 0) {
     const at = (all.find((r) => countOf(r) >= silently[0]!) ?? all.at(-1)!)["received_at"]!;
     facts.changed = { from: silently[0]!, through: silently.at(-1)!, after: at };
-    found.push({ exit: EXIT.changed, verdict: "CHANGED", first: `CHANGED: ${spans(silently)} ${silently.length === 1 ? "was" : "were"} taken out after ${at}, and no later entry of the log announces it. An erasure made as it should be is announced in the log. If the log's files were copied at different moments, ask for all of them again.` });
+    found.push({ exit: EXIT.changed, verdict: "CHANGED", first: `CHANGED: ${spans(silently)} ${silently.length === 1 ? "was" : "were"} taken out after ${at}, and ${moreFiles ? "nothing in the files given announces it. A file of the log may be missing: first ask whether you have all the files. If you have, the owner has to explain it: an" : "no later entry of the log announces it. An"} erasure made as it should be is announced in the log. If the log's files were copied at different moments, ask for all of them again.` });
     return early();
   }
 
