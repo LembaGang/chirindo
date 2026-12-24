@@ -207,7 +207,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
       if (how.by === "logrotate" && (keep || how.compress === "")) stay = true;
       await sh("gzip", [...(keep ? ["-k"] : []), pick(["-1", "-9"]), pick(f)]);
     },
-    "save by rename": (l) => quiet(() => (fs.existsSync(l.path) ? sh("sh", ["-c", 'cp -p "$0" "$0.swp" && mv "$0.swp" "$0"', l.path]) : Promise.resolve())),
+    "save by rename": (l) => quiet(() => (fs.existsSync(l.path) ? sh("sh", ["-c", 'cp -p "$0" "$0.swp" && cmp -s "$0" "$0.swp" && mv "$0.swp" "$0"', l.path]) : Promise.resolve())),
     restore: async (l) => {
       const f = l.files().filter((x) => x !== l.path);
       if (rotated || f.length === 0) return;

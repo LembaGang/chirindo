@@ -115,7 +115,8 @@ export async function erase(o: Erase): Promise<number> {
     let by: number[] = [];
     if (!nothing) {
       try {
-        for (const until = Date.now() + ROTATE_GRACE_MS + 1_000; log.readNew(), log.rotating && Date.now() < until; ) await sleep(SETTLE_MS);
+        // Lines that a program still writes to a file that was rotated just now come before the notice.
+        for (const until = Date.now() + ROTATE_GRACE_MS + 1_000; log.readNew(), (log.rotating || !existsSync(path)) && Date.now() < until; ) await sleep(SETTLE_MS);
         const named = new Set(known.map((e) => e.entry));
         const fresh = [...gone.keys()].filter((n) => !named.has(n)).map((entry) => ({ entry, leaf: log.tree.leaf(entry - 1), ...(o.reason === undefined ? {} : { reason: o.reason }) }));
         by = log.beginErasure(fresh, known);

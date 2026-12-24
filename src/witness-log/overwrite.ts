@@ -5,8 +5,8 @@
 
 import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, futimesSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
-import { filler } from "./erased.js";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { filler, isFiller } from "./erased.js";
 import { fileId } from "./files.js";
 import { quoted } from "./say.js";
 import { EXIT, WitnessLogError, hashOf, replaceFile } from "./state.js";
@@ -128,6 +128,17 @@ function put(fd: number, { at, text }: Place): void {
   writeAll(fd, Buffer.alloc(text.length, 10), at);
 }
 
+// Whether a file is that packed one again, from a backup: it differs only where a filler was to stand.
+function putBack(path: string, repacked: string): boolean {
+  try {
+    const lines = (f: string): string[] => gunzipSync(readFileSync(f)).toString("latin1").split("\n");
+    const [has, wanted] = [lines(path), lines(repacked)];
+    return has.length === wanted.length && has.every((l, i) => l === wanted[i] || (l.length === wanted[i]!.length && isFiller(Buffer.from(wanted[i]!.replace(/\r$/, "")))));
+  } catch {
+    return false; // not a packed file, or not there
+  }
+}
+
 // Finishes what a stopped run was writing, when one of these is that file.
 export function finishWriting(dir: string, paths: readonly string[]): void {
   if (!existsSync(join(dir, NOTE))) return;
@@ -138,6 +149,7 @@ export function finishWriting(dir: string, paths: readonly string[]): void {
   });
   if (path === undefined) {
     if (w.packed !== true) return;
+    if (paths.some((p) => putBack(p, join(dir, REPACKED)))) return dropNote(dir);
     throw new WitnessLogError(EXIT.usage, `NOT DONE: an erasure was stopped while it wrote one of this log's packed files, and that one isn't beside the log any more. All it says is in ${quoted(join(dir, REPACKED))}, packed with gzip. Bring the file back, or name it: --rotated <file>.`);
   }
   let fd: number;

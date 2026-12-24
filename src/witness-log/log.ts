@@ -838,7 +838,12 @@ export class LogWriter {
   private *add(fresh: Entries): Work<void> {
     if (fresh.length === 0) return;
     if (!this.lock.mine()) throw new TakenOver();
-    yield* this.tree.add(this.asKept(fresh, this.tree.size + 1));
+    const first = this.tree.size + 1;
+    this.takeOver(fresh, first);
+    const known = this.gone;
+    const wrong = fresh.notices(first, this.logId).find((e) => e.entry < first && !known.has(e.entry) && !e.leaf.equals(this.tree.leaf(e.entry - 1)));
+    if (wrong !== undefined) throw new WitnessLogError(EXIT.changed, `CHANGED: entry ${wrong.by} says, signed with this log's key, that entry ${wrong.entry} was erased, and names it wrongly. Nothing here did that, so somebody else has this log's key. Nothing more is sent. ${wayOn(this.path)}`);
+    yield* this.tree.add(this.asKept(fresh, first));
   }
 
   // How many entries of the current file, from its first, are the ones on record.
@@ -878,9 +883,9 @@ export class LogWriter {
     return (this.onRecord ??= new Map([...this.identity.erased, ...open().map((n) => [n, { leaf: this.tree.contents(n - 1, n).at(0) }] as const)]));
   }
 
-  // A log whose record here is new, or older than the log, doesn't know what was erased: its notices do.
-  private takeOver(all: Entries): void {
-    const gone = [...all.erased(1, this.logId, this.begun).values()].filter((e) => !this.identity.erased.has(e.entry));
+  // What isn't on record here can have been erased before it was: the log's notices say so.
+  private takeOver(all: Entries, first = 1): void {
+    const gone = [...all.erased(first, this.logId, this.begun).values()].filter((e) => !this.identity.erased.has(e.entry));
     if (gone.length > 0) this.forget(gone);
   }
 
