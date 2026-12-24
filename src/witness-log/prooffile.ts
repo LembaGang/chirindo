@@ -38,6 +38,7 @@ export interface Evidence {
   files: FileStart[];
   keys: SaltNode[];
   // Entries whose key gave way to the owner's line that they were erased.
+  keyLines: number; // how many lines gave them, each with a signature
   erased: Map<number, Erased>;
   // The last entry that the keys and those lines reach.
   keysThrough: number;
@@ -46,6 +47,8 @@ export interface Evidence {
 const MAX_FILE = 256 << 20;
 const MAX_LINE = 1 << 20;
 const MAX_LINES = 1_000_000;
+// Lines, and receipts, whose signature is wrong: each takes time to find out.
+export const MAX_FAULTS = 1_000;
 
 // Told of a line that can't be used, or that the rest isn't read. Reading goes on when it returns.
 type OnFault = (e: WitnessLogError) => void;
@@ -104,7 +107,7 @@ export function proofFileLimit(path: string): TooMuch | null {
 // it may be a stranger's. A check gives `bad`: a line that can't be used is then told, and all
 // the others count.
 export function readEvidence(path: string, given: boolean, limits = true, bad: OnFault = stop): Evidence {
-  const out: Evidence = { receipts: [], proofs: [], handovers: [], statements: [], files: [], keys: [], erased: new Map(), keysThrough: 0 };
+  const out: Evidence = { receipts: [], proofs: [], handovers: [], statements: [], files: [], keys: [], keyLines: 0, erased: new Map(), keysThrough: 0 };
   const name = quoted(path);
   // Each once, though its proof holds it too. By all that it says: anybody can copy a signature.
   const have = new Set<string>();
@@ -149,6 +152,7 @@ export function readEvidence(path: string, given: boolean, limits = true, bad: O
         } catch (e) {
           throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${name} line ${line}: ${(e as Error).message}. Ask the log's owner for the file again.`);
         }
+        out.keyLines++;
         out.keysThrough = Math.max(out.keysThrough, Number(v["through"]));
         break;
       case ERASED_TYPE: {
@@ -172,10 +176,13 @@ export function readEvidence(path: string, given: boolean, limits = true, bad: O
       default: // a kind that this version doesn't know
     }
   };
+  let faults = 0;
   for (const { text, line, ended } of linesOf(path, limits, bad)) {
+    if (limits && faults > MAX_FAULTS) return bad(new TooMuch(`${name} has more than ${MAX_FAULTS} lines that can't be used`)), out;
     try {
       read(text, line, ended);
     } catch (e) {
+      faults++;
       bad(e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} can't be read (${quoted((e as Error).message)}).`));
     }
   }

@@ -528,7 +528,7 @@ describe("limits", () => {
       expect(await check([`${path}.1.gz`, path], { id: l.id })).toMatchObject({ code: 10, out: expect.stringContaining(why) });
       expect(performance.now() - from).toBeLessThan(20_000);
     };
-    await packed(Buffer.from("x".repeat(9999) + "\n"), 33, "unpacks to more than 1 GB");
+    await packed(Buffer.from("x".repeat(9999) + "\n"), 33, "unpack to more than 1 GB up to this place");
     await packed(Buffer.from("x\n"), 33, "entries, too many for a file of its size");
     writeFileSync(`${path}.1.gz`, gzipSync(Buffer.alloc(65 << 20, "x")));
     expect(await check([`${path}.1.gz`, path], { id: l.id })).toMatchObject({ code: 4, first: expect.stringMatching(/has a line of more than 64 MB.*No entry before that could be compared/) });

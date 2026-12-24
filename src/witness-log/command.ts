@@ -8,7 +8,7 @@ import type { WitnessReceipt } from "../witness.js";
 import { GATE_VERSION } from "../version.js";
 import { batchesAfter, checkBatches, keptStatements } from "./batches.js";
 import { compareWithBitcoin } from "./bitcoin.js";
-import { checkFiles, checkSilence, flagsFor, unusable, witnessNamed, type FilesResult } from "./check.js";
+import { checkFiles, checkSilence, flagsFor, tooMuchFor, unusable, witnessNamed, type FilesResult } from "./check.js";
 import { erase } from "./erase.js";
 import { REASONS, keyLines, readErased } from "./erased.js";
 import { isAway } from "./exchange.js";
@@ -42,7 +42,7 @@ export const EXIT_TABLE = `Exit codes, for every command. When several apply, th
    8  fine, but a Bitcoin proof is overdue (older than 48 hours)
    9  QUIET: check --max-age, and the newest receipt is older than that
   10  CHANGED (batches: the witness's own record is broken)
-  11  SHORTER: the witness signed for entries that are not here
+  11  SHORTER: the witness signed for entries that are not here, or nothing certain shows where those given begin
   12  ERASED: the log's owner took the content of some entries out. The others are unchanged as far as compared
 `;
 
@@ -109,7 +109,7 @@ The log's proof file (<log>.witness) is found beside the last file.
   --id <log ID>          the ID you were handed. Without it, the one kept beside the log
   --receipts <file>      the proof file, when it is somewhere else
   --reading-key <key>    the file that id --reading-key printed, or the reading key itself; for a log with a recovery key that needs the proof file too
-  --before <older log>   a log that this one goes on from, with its proof file beside it; once for each file, a rotated log's oldest first. What is wrong with it counts in full. One that this log doesn't go on from ends in exit 4
+  --before <older log>   a log that this one goes on from, with its proof file beside it; once for each file, a rotated log's oldest first. What is wrong with it counts in full, also when this log doesn't go on from it, which is exit 4 by itself
   --from <number>        when you have only the newer files: look from this entry on, and don't count it that the ones before aren't given
   --through <number>     look only at the entries up to this one, and don't count it when the witness signed for more
   --offline              don't ask the witness: go by the proof file alone
@@ -719,8 +719,8 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   const { start, starts } = readPlace(dir, loadIdentity(dir));
   const known = (starts[0] ?? start) === 0; // where every older file begins
   const gone = starts.length + 1 - files.length;
-  const large = [proofFileLimit(itself ? proofFileFor(path) : out)];
-  const count = { entries: 0 };
+  const large = [proofFileLimit(itself ? proofFileFor(path) : out), tooMuchFor(countOf(last), ev)];
+  const count = { entries: 0, unpacked: 0 };
   for (const f of files) large.push(await readLog(f, false, true, count).then(() => null, (e: unknown) => (e instanceof TooMuch ? e : null)));
   io.err(
     `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? ": run this again tomorrow" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
@@ -842,8 +842,11 @@ async function entryAt(path: string, i: number, limits: boolean): Promise<Buffer
   return s.end()[left]!;
 }
 
+// Parsing it takes many times its size in memory.
+const MAX_RECEIPT = 8 << 20;
+
 async function verify(path: string, o: { entry: string | undefined; receipts: string | undefined; noLimits: boolean; json: boolean; bitcoin: boolean; offline: boolean }, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
-  const text = path === "-" ? io.stdin().toString("utf8") : readOrdinary(path, !o.noLimits).toString("utf8");
+  const text = path === "-" ? io.stdin().toString("utf8") : readOrdinary(path, !o.noLimits, MAX_RECEIPT).toString("utf8");
   let doc: unknown;
   try {
     doc = strictJsonParse(text);

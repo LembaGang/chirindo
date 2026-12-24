@@ -2,7 +2,7 @@
 // was once answered wrongly by the built command. The title says what holds now.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -237,3 +237,27 @@ it("a file missing in the middle, files of which some are missing in any order, 
   writeFileSync(c, lines(["refund 7", "altered", "refund 9"]));
   expect((await check(r, [a, c, d])).code).toBe(10);
 });
+
+it("each limit on what is handed over is named, and nothing before it is lost", async () => {
+  const r = rotated([texts(1, 3), texts(4, 6)], [3, 6]);
+  const newest = r.paths[1]!;
+  const stops = async (why: string, code = 4): Promise<void> => {
+    const a = await check(r);
+    expect(a.code, a.out.slice(0, 2_000)).toBe(code);
+    expect(a.out).toContain(why);
+    expect(a.out).toContain("--no-limits");
+  };
+  const whole = lines(texts(4, 6));
+  writeFileSync(newest, whole + "a\n".repeat(3_000_000));
+  await stops("there are more than 3000000 entries up to this place");
+  writeFileSync(newest, whole + '"witness.\n'.repeat(100_001));
+  await stops("holds more than 100000 lines, or 128 MB, of this package's own kind");
+  // What was read before it still counts.
+  writeFileSync(newest, whole.replace("refund 5", "altered") + '"witness.\n'.repeat(100_001));
+  await stops("holds more than 100000 lines, or 128 MB, of this package's own kind", 10);
+  writeFileSync(newest, whole);
+  appendFileSync(join(r.dir, "agent.log.witness"), "x\n".repeat(1_002));
+  await stops("has more than 1000 lines that can't be used");
+  const doc = put(r.dir, "r.json", `{"a":"${"x".repeat(8 << 20)}"}`);
+  expect(await cli(["verify", doc], {}, w, signer)).toMatchObject({ code: 4, first: expect.stringContaining("holds more than 8 MB") });
+}, 120_000);

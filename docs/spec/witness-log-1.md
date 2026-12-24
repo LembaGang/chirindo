@@ -474,10 +474,9 @@ on with all the others. Receipts are the same only when every member is: anybody
    owner's tool names all files in what it prints, oldest first, and says so when it can't find them. If a root doesn't fit, an entry
    after the last count that fits and up to this one was **changed**, removed, added or moved, or stood in another order. Name that range and the
    time of both receipts. Whoever holds a receipt for one of these entries, with the entry in it, can still show what it said (section 3).
-   A file of a rotated log that is missing or in the wrong place looks the same. When the proof file knows of more files than were given, or another file begins
-   where the entries stop fitting, name that cause first and ask whether all files are there, before anybody has to explain anything. The exit code stays 10: nothing signed tells the two apart.
-   Files named in another order than the log's look changed or shorter. When another order of the same files fits the receipts better, and receipts vouch for
-   every one of them, the newest up to what is new in it, the answer is "not checked", exit 2, with that order. An order that leaves something uncompared for another reason is no better fit.
+   Files of a rotated log that are missing, or that were named in another order, look the same. So before anything is called changed, the files are looked at one by
+   one (section 9, "Several files"). When nothing noted explains it and the proof file knows of more files than were given, or another file begins where the entries stop fitting, name a missing file
+   first and ask whether all files are there, before anybody has to explain anything. The exit code stays 10.
 6. If the first receipt covers n entries, n > 1, say that they were first seen then and that earlier changes wouldn't show. Of the groups of two or more
    entries that one receipt was the first for, name the largest and the one that came longest after the receipt before it, each with that time: a change in
    between wouldn't show either.
@@ -497,15 +496,18 @@ section 9 describes. So:
 
 **Nothing ends a check early.** Once there is a log ID, whatever goes wrong with one thing that was handed over or asked for (a line of the proof file, a reading key, a file of the log,
 an older log, a key change, a batch, a Bitcoin proof, a limit) is one more finding. What the other parts show is still looked for and said, and the worst decides. Of a file that can't be read to its end
-the entries before that place are compared, and nothing is said of how many there are. Files after it are compared when a line of section 9 and a receipt show where they belong.
+the entries before that place are compared, and nothing is said of how many there are. The files after it, up to the next such file, are compared as a part of their own by the rule of section 9, and
+what a receipt shows against them counts in full. A packed file that ends too early, or that something follows, still gives what stands before that place, and a change in it is a change. One
+that its own checksum or its unpacker shows to be damaged can't: what can be read of it and doesn't fit may be the damage, so that the answer is "not checked", exit 4, and names both.
 
 **What an answer looks like.** Its first words are the verdict, and the first line, the exit code and the verdict in JSON are about the same finding: the
 worst one. The others follow. Any text from outside, such as a file name, an entry, a name of a witness or its error, stands in quotes on one line, with
 control characters and marks that reorder text shown as escapes, and cut at 200 characters.
 
-**Limits.** So that a small file can't stop a check: a proof file over 256 MB, over 1,000,000 lines or with a line over 1 MB; an entry over
-64 MB; a packed file that unpacks to more than 1 GB, or to more entries than 1,000,000 and one for each packed byte; and a list from the
-witness that is longer than its newest count allows. What comes before the limit is compared; the rest is "not checked", exit 4, with the reason. The limits on files protect whoever checks a
+**Limits.** So that a small file can't stop a check: a proof file over 256 MB, over 1,000,000 lines, with a line over 1 MB or with more than 1,000 lines or receipts that can't be used; an entry over
+64 MB; more than 3,000,000 entries in all the files of one check, those of earlier logs too; more than 100,000 lines, or 128 MB, of this format's own kinds in the log; packed files that unpack to more than 1 GB together, or one that unpacks to more entries than
+1,000,000 and one for each packed byte; a receipt for one entry over 8 MB; more work than about 3,000,000 leaves take, where each signed line of the proof file counts as ten; and a list from the
+witness that is longer than its newest count allows. An entry over 1 MB is never a line of this format's own, whatever it says. Only ordinary files are read: a pipe or a device can keep a reader for ever. What comes before the limit is compared; the rest is "not checked", exit 4, with the reason. The limits on files protect whoever checks a
 stranger's; only the checker's own user can lift them, and the owner's tool says when a log is over one.
 
 **Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 12, 2, 4, 6,
@@ -523,11 +525,11 @@ stranger's; only the checker's own user can lift them, and the owner's tool says
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
 | 9 | quiet: the newest receipt is older than the caller allows |
 | 10 | changed |
-| 11 | shorter: the witness signed for entries that are not here |
+| 11 | shorter: the witness signed for entries that are not here, or nothing certain shows where those given begin |
 | 12 | erased: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
 What its user gives a tool, an option, a file or a number, is used, or the tool says that it isn't, with an exit code other than 0. An earlier log that entry 1
-doesn't lead to is such a thing: its own answer is said, and counts for nothing here. A reader that closes the pipe early doesn't change the exit code.
+doesn't lead to is such a thing, exit 4. Each earlier log that is named stands by itself: what is wrong with one, or with its files, says nothing about the others, and one that was changed or is shorter counts in full, whether entry 1 leads to it or not. A reader that closes the pipe early doesn't change the exit code.
 
 Offline, the answer must say that the witness was not asked, and that newer receipts than the last one in the file would not show. A tool must
 not work offline unless told to: when the witness can't be reached, the answer is "not checked".
@@ -632,16 +634,37 @@ There is one case in which the tool can't always see that something is missing: 
 afterwards begin like the ones before, the file looks as if it had only grown. The entries of the copy are then not on record, sometimes without a word, and all the log's files
 together read CHANGED though nobody changed them. So a log should be rotated by rename.
 
-**Use.** Try entry 1 as the start, with nothing before it, and each such line whose `first_leaf` equals the leaf of the first entry given at number
-`first`. Start the tree from `before`, add the leaves of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order,
-up to the first that doesn't fit. Several starts can fit a receipt, since files often begin with the same line. Take the lowest start that fits all of
-them; if there is none, one that some receipt fits and none contradicts, else the one under which most of the entries are unchanged. When entry 1 is a start that no receipt contradicts, a start of such a line that one does contradict doesn't replace it: the log
-stays shorter, and the checker says what the line would mean. The one exception is the newest file given alone, at the last such line, when no receipt fits from entry 1 on either: it is changed. A start counts as one that fits when the receipt for `first`-1 entries fits
-`before`, even if the first entries given are then found changed. If that isn't entry 1, the log is shorter, exit 11: "entries 501 to 900 are unchanged. Entries 1 to 500
-are not in the files you gave." The line is unsigned, so it never makes a failure milder than that. A start counts only when a receipt fits with at least one
-entry given in it, or when it leaves fewer entries in doubt. If no start does, the answer from entry 1 stands: changed, or shorter. The checker
-may then say which number the proof file gives the first entry, and that nothing signed shows it. Lines of this kind that say the same are
-tried once, and the work for all of them together is limited.
+**Use.** The entries given can begin at entry 1, with nothing before it, or at each such line whose `first_leaf` equals the leaf of the first entry given at number
+`first`. These are the candidates. Without a key for that leaf the line stays one, when it leaves room for as many files as were given. For the owner, the own folder's record of the newest file is one more. For each, start the tree from `before`, add the leaves
+of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order, up to the first that doesn't fit. Each candidate is then one of three:
+
+- **contradicted**: a receipt doesn't fit. A candidate that some receipt fits is right about `before`. So it also shows the hashes of the log's first `first`-1 entries and of the largest
+  complete subtree at their beginning. Entries that begin at entry 1 have to fit those as well;
+- **fits** the receipts up to some count;
+- **can't be compared**: no receipt is for an entry among them, or a key is missing.
+
+A line is unsigned and only names a candidate. Receipts decide:
+
+1. Entry 1 fits every receipt that was asked for: that is the answer, whatever the lines say.
+2. Every candidate is contradicted: **changed**, exit 10. Tell of the one that fits most.
+3. A candidate other than entry 1 fits, entry 1 is contradicted, and nothing shows that the entries begin as the log does: the log is **shorter**, exit 11: "entries 501 to 900 are unchanged.
+   Entries 1 to 500 are not in the files you gave." With the user's word that the entries before those don't count, it is unchanged.
+4. Otherwise the entries could be the newer ones, or all that there are with a change in them, and nothing signed tells the two apart: a receipt or one of those hashes fits from entry 1 on, as with lines that repeat, or nothing can
+   be compared where the line has them begin. Then the answer is exit 11, "where these entries begin isn't certain", and it says what holds in both cases. It is never a pass, whatever part was asked for.
+5. Only entry 1 is left and not all receipts reach: shorter, or not covered, as in section 8. When a line names another start, say what it would mean and that nothing signed shows it.
+
+So a wrong or a false line can make an answer worse, and can turn "changed" into "where these entries begin isn't certain". It never makes one pass.
+
+**Several files.** When the files together are contradicted, or some of them are behind the last receipt though older entries are missing, each is looked at by itself: at entry 1, and at each line that its first entry fits, with no receipt
+against it and no more entries than up to where the next line begins. Of files that begin alike, one belongs first where it leads to the `before` of the next line. When each file has such a place of its own:
+
+- they follow each other from entry 1 on, and receipts reach into every one but the newest: they were named in the wrong order, "not checked", exit 2, with the right order. When no receipt reaches one of the others, the answer is
+  exit 4, with that order and with what is wrong with the one given;
+- there are gaps: a file is missing, exit 11. Name the entries that aren't there, those that are unchanged, and what would be changed if these were all of the log's files;
+- a file that holds nothing but what another one begins with is an older copy of it. Name it, and look at the others.
+
+A file with a change in it that a receipt shows has no place, and the answer stays "changed". Without such lines, another order counts only when it has no contradiction, when receipts reach every file up to the newest, and when it ends with the file that the proof
+file is named after. It is looked at without regard to the part that was asked for. An order that no receipt contradicts and that isn't an answer for one of these reasons is a further line beside "changed": a file with a change in it can pass for one that comes later.
 
 **Why the line needs no signature.** A receipt fixes the root, and with it, unless two inputs with one SHA-256 are found, both children of
 every node down to the leaves. So a root fits only with the true `before` and the true leaves. A false line can hide a good result. It can't make one.

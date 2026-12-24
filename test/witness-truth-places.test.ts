@@ -292,7 +292,7 @@ it("true copies: whatever is missing, however they are ordered, an honest owner 
     if (h.hurt) {
       seen.hurt++;
       // A packed file that its own checksum doesn't fit may say anything.
-      if (r.code === 10) expect(r.out, text).toMatch(/cut short|damaged/);
+      if (r.code === 10) expect(r.out, text).toMatch(/cut short|damaged|something after its end/);
       return;
     }
     expect(r.code, text).not.toBe(10);

@@ -109,7 +109,19 @@ function lastOf(receipts: readonly WitnessReceipt[], through: number): number | 
 export class Work {
   // Whether something wasn't looked at for that reason.
   over = false;
-  constructor(private left = Infinity) {}
+  // What was read of all the files so far.
+  readonly read = { entries: 0, unpacked: 0 };
+  private left: number;
+  constructor(private readonly most = Infinity) {
+    this.left = most;
+  }
+
+  // The files are read once more, because somebody wrote to them.
+  again(): void {
+    Object.assign(this.read, { entries: 0, unpacked: 0 });
+    this.left = this.most;
+    this.over = false;
+  }
 
   take(n = 1): boolean {
     if ((this.left -= n) >= 0) return true;
@@ -330,11 +342,12 @@ function begins(g: Given, { first, firstLeaf }: FileStart): boolean | undefined 
 export function lay(files: readonly Given[], starts: readonly FileStart[], signed: Signed, through: number, work: Work): { at: Start; full: boolean }[] | undefined {
   const at = [...new Map([ONE, ...starts].map((s) => [s.first, s])).values()].sort((a, b) => a.first - b.first) as (Start | FileStart)[];
   const roomAt = (i: number): number => (at[i + 1]?.first ?? Infinity) - at[i]!.first;
-  const can: number[][] = [];
-  for (const g of files) {
-    // First those where it leads to what is noted for the next file, last those where it doesn't.
-    const [good, full, short, odd]: [number[], number[], number[], number[]] = [[], [], [], []];
-    at.forEach((s, i) => {
+  // First those where it leads to what is noted for the next file, last those where it doesn't.
+  type Ranks = [good: number[], full: number[], short: number[], odd: number[]];
+  const placesOf = (g: Given, from: number, to = at.length): Ranks => {
+    const [good, full, short, odd]: Ranks = [[], [], [], []];
+    at.slice(0, to).forEach((s, i) => {
+      if (i < from) return;
       const next = at[i + 1];
       const room = roomAt(i);
       if (g.hashes.length > room || !work.take(10) || ("firstLeaf" in s && s.first > 1 && begins(g, s) === false)) return;
@@ -344,7 +357,17 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
       if (!contradicted(r, through)) (r.like ? good : noted.size > 0 ? full : short).push(i);
       else if (noted.size > 0 && !contradicted(readFrom(here, s, signed, work), through)) odd.push(i);
     });
-    const mine = [...good, ...full, ...short, ...odd];
+    return [good, full, short, odd];
+  };
+  // Nothing notes how entry 1 looks. So it is tried only for a file that fits nowhere else as it
+  // should, and for the others when they don't go together so.
+  const can: number[][] = [];
+  const open = new Set<number>();
+  for (const [f, g] of files.entries()) {
+    const ranks = placesOf(g, 1);
+    if (ranks[0].length > 0) open.add(f);
+    else placesOf(g, 0, 1).forEach((some, k) => ranks[k]!.unshift(...some));
+    const mine = ranks.flat();
     if (mine.length === 0) return undefined;
     can.push(mine);
   }
@@ -360,7 +383,13 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
         return true;
       }),
     );
-  if (!files.every((_, f) => seat(f, new Set()))) return undefined;
+  for (const f of files.keys()) {
+    if (seat(f, new Set())) continue;
+    if (taken.has(0) || open.size === 0) return undefined;
+    for (const o of open) can[o]!.push(...placesOf(files[o]!, 0, 1).flat());
+    open.clear();
+    if (!seat(f, new Set())) return undefined;
+  }
   const out: { at: Start; full: boolean }[] = [];
   for (const [i, f] of taken) out[f] = { at: at[i]!, full: files[f]!.hashes.length === roomAt(i) };
   return out;

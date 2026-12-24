@@ -42,10 +42,10 @@ export function openOrdinary(path: string): number {
 }
 
 // All of such a file, when it isn't too large for one that is read at once.
-export function readOrdinary(path: string, limits = true): Buffer {
+export function readOrdinary(path: string, limits = true, most = MAX_WHOLE): Buffer {
   const fd = openOrdinary(path);
   try {
-    if (limits && fstatSync(fd).size > MAX_WHOLE) throw new TooMuch(`${quoted(path)} holds more than 128 MB`);
+    if (limits && fstatSync(fd).size > most) throw new TooMuch(`${quoted(path)} holds more than ${most >> 20} MB`);
     return readFileSync(fd);
   } finally {
     closeSync(fd);
@@ -64,6 +64,11 @@ export class EntrySplitter {
     const out: Buffer[] = [];
     let at = 0;
     for (let nl = chunk.indexOf(10); nl >= 0; nl = chunk.indexOf(10, at)) {
+      // Of empty lines a small packed file can hold a billion.
+      if (nl === at && this.carry.length === 0) {
+        while (chunk[at] === 10 || (chunk[at] === 13 && chunk[at + 1] === 10)) at += chunk[at] === 10 ? 1 : 2;
+        continue;
+      }
       const e = this.join(chunk.subarray(at, nl));
       const end = e.length > 0 && e[e.length - 1] === 13 ? e.length - 1 : e.length;
       if (end > 0) out.push(e.subarray(0, end));
@@ -357,15 +362,14 @@ export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
 // The bytes of a file that somebody handed over, a piece at a time and unpacked: a small
 // one can hold a great many. Of a file that is cut short or damaged come all that there are
 // before that place.
-export async function* piecesOf(path: string, limits: boolean): AsyncGenerator<Buffer, void> {
+export async function* piecesOf(path: string, limits: boolean, all = { unpacked: 0 }): AsyncGenerator<Buffer, void> {
   let fd = -1;
   try {
     packed(path);
     fd = openOrdinary(path);
     if (!path.endsWith(".gz")) return yield* chunksOf(fd);
-    let size = 0;
     for await (const c of unpacked(path, fd)) {
-      if ((size += c.length) > MAX_UNPACKED && limits) throw new TooMuch(`${quoted(path)} unpacks to more than 1 GB`);
+      if ((all.unpacked += c.length) > MAX_UNPACKED && limits) throw new TooMuch(`the packed files unpack to more than 1 GB up to this place in ${quoted(path)}`);
       yield c;
     }
   } catch (e) {
@@ -439,7 +443,7 @@ function hasItsEnd(fd: number, got: number): boolean {
 }
 
 // Throws when a stranger's file holds more entries, or a longer one, than is read. `all` counts
-// those of all the files that belong together.
+// those of all the files of a check.
 export function limitsOf(path: string, limits: boolean, all = { entries: 0 }): (entries: number, waiting: number) => void {
   // Text that differs from line to line takes more than a byte an entry, packed.
   const most = limits && path.endsWith(".gz") ? 1_000_000 + (statSync(path, { throwIfNoEntry: false })?.size ?? 0) : Infinity;
@@ -453,11 +457,11 @@ export function limitsOf(path: string, limits: boolean, all = { entries: 0 }): (
 }
 
 // The same as entriesOf for whoever checks such a file. What stops it is part of the answer.
-export async function readGiven(path: string, closed: boolean, limits: boolean, all?: { entries: number }): Promise<FileEntries> {
+export async function readGiven(path: string, closed: boolean, limits: boolean, all?: { entries: number; unpacked: number }): Promise<FileEntries> {
   const r = new Reading();
   try {
     const fits = limitsOf(path, limits, all);
-    for await (const c of piecesOf(path, limits)) {
+    for await (const c of piecesOf(path, limits, all)) {
       r.push(c);
       fits(r.count, r.waiting);
       if (limits && r.tooManyOwn) throw new TooMuch(`${quoted(path)} holds more than ${MAX_OWN_LINES} lines, or 128 MB, of this package's own kind`);
@@ -469,7 +473,7 @@ export async function readGiven(path: string, closed: boolean, limits: boolean, 
   return r.end(closed);
 }
 
-export async function readLog(path: string, closed: boolean, limits: boolean, all?: { entries: number }): Promise<FileEntries> {
+export async function readLog(path: string, closed: boolean, limits: boolean, all?: { entries: number; unpacked: number }): Promise<FileEntries> {
   const f = await readGiven(path, closed, limits, all);
   if (f.fault !== undefined) throw f.fault;
   return f;

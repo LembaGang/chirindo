@@ -19,7 +19,7 @@ import { oneHistory, type History } from "./history.js";
 import { KnownWitness, keyUnknown } from "./known.js";
 import { Work, contradicted, hashesBefore, lay, place, unreached, upTo as reaches, type Apart, type FileStart, type Given, type Place, type Reading, type Signed, type Start } from "./partial.js";
 import { HEADLESS_ORACLE } from "./pins.js";
-import { evidenceBeside, proofFileFor, proofFileLogId, readEvidence, type Evidence } from "./prooffile.js";
+import { MAX_FAULTS, evidenceBeside, proofFileFor, proofFileLogId, readEvidence, type Evidence } from "./prooffile.js";
 import { usableProofs } from "./proofs.js";
 import { checkAnchor, countOf, fetchAnchor, firstSeenNote, receiptFault, type AnchorAnswer } from "./receipt.js";
 import { conclude, errorText, escaped, inCommand, quoted, quotedTo, refused, type Finding } from "./say.js";
@@ -227,6 +227,8 @@ export async function checkLog(o: CheckInput): Promise<CheckResult> {
 }
 
 const blank = (entries = 0): Seen => ({ facts: { first: 1, entries, coveredThrough: 0, notCovered: entries, receipts: 0 }, found: [], notes: [] });
+
+const tooMuchWork = (): Found => stopped(new TooMuch(TOO_MUCH));
 
 async function compared(o: CheckInput, list: Listed): Promise<Seen> {
   const seen = blank(o.entries.length);
@@ -440,7 +442,7 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
 
   if (got.limited) {
     const so = [got.place.at, ...(told === undefined ? [] : [told])].map((r) => changedIn(r, upTo)).find((c) => c !== undefined);
-    found.push({ ...stopped(new TooMuch("comparing all this with the receipts takes more work than a check does")), more: so === undefined ? [] : [`As far as it was compared, something in ${so}.`] });
+    found.push({ ...tooMuchWork(), more: so === undefined ? [] : [`As far as it was compared, something in ${so}.`] });
     facts.incomplete = true;
     return early();
   }
@@ -668,6 +670,10 @@ async function sortOut(o: Pick<CheckInput, "id" | "witness" | "kept" | "proofs" 
   const take = (rows: readonly unknown[], from: string): number => {
     let fresh = 0;
     for (const r of rows) {
+      if (aside.length > MAX_FAULTS && rows !== list) {
+        aside.push({ receipt: {} as WitnessReceipt, why: `more than ${MAX_FAULTS} can't be used, and the rest wasn't looked at`, from, fault: true });
+        break;
+      }
       const why = receiptFault(r, o.id, o.witness);
       if (why !== null) aside.push({ receipt: (r ?? {}) as WitnessReceipt, why, from, fault: true });
       else if (!good.has(objectHash(r as WitnessReceipt))) {
@@ -948,7 +954,13 @@ export async function checkFiles(q: CheckRequest): Promise<FilesResult> {
   return checkOne({ ...q, work: new Work(q.noLimits === true || q.chosen !== undefined ? Infinity : MAX_WORK) }, new Set(), true);
 }
 // Entries put into a tree: about half a minute. A log of three million fits.
-const MAX_WORK = 4_000_000;
+const MAX_WORK = 3_100_000;
+// A signature takes as long to check as ten entries.
+const signaturesIn = (ev: Evidence): number => 10 * (ev.keyLines + ev.receipts.length);
+
+const TOO_MUCH = "comparing all this with the receipts takes more work than a check does";
+// Whether a check of this many entries stops there.
+export const tooMuchFor = (entries: number, ev: Evidence): TooMuch | null => (entries + signaturesIn(ev) > MAX_WORK ? new TooMuch(TOO_MUCH) : null);
 
 // What there is beside the entries: the proof file, and without an ID given the log's own
 // private folder, which a file handed over with the log may not stand in for.
@@ -964,11 +976,16 @@ interface Beside {
   faults: Seen;
 }
 
+// Another answer: it was written to in between.
+function stateOf(path: string): string {
+  const st = attempt(() => statSync(path));
+  return `${st?.ino} ${st?.mtimeMs} ${st?.size}`;
+}
+
 // `home`: the file that the proof file lies beside.
 function readBeside(q: CheckRequest, home: string, last?: Beside): Beside {
   const faults = blank();
-  const st = attempt(() => statSync(q.receipts ?? proofFileFor(home)));
-  const read = `${st?.ino} ${st?.mtimeMs} ${st?.size}`;
+  const read = stateOf(q.receipts ?? proofFileFor(home));
   if (last !== undefined && last.own === undefined && last.read === read) return last;
   const fault = (exit: number, why: string): void => void faults.found.push(not(exit, why));
   const limits = q.noLimits !== true;
@@ -1008,7 +1025,8 @@ function readBeside(q: CheckRequest, home: string, last?: Beside): Beside {
     for (const [n, e] of k?.erased ?? []) erased.set(n, e);
   }
   const salts = own !== undefined ? own.salts : keys.length > 0 || erased.size > 0 ? new SaltSource(keys, (e) => told(new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${e.message}. Ask the log's owner for the proof file again.`))) : null;
-  // One of each kind is enough to act on.
+  // One of each kind is enough to act on, first of all one that ended the reading.
+  bad.sort((a, b) => Number(b instanceof TooMuch) - Number(a instanceof TooMuch));
   for (const exit of new Set(bad.map((e) => stopped(e).exit))) {
     const same = bad.map((e) => stopped(e)).filter((f) => f.exit === exit);
     faults.found.push({ ...same[0]!, more: same.length > 1 ? [`${same.length - 1} more of this kind.`] : [] });
@@ -1036,12 +1054,15 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
   const list = await listOf(witness, id, q);
   const listed = new Set(list.rows.map((r) => (r as WitnessReceipt | null)?.["signature"]));
   let runs: Run[];
+  const states = (): string => [...q.paths, q.receipts ?? proofFileFor(home)].map(stateOf).join();
   for (let again = false; ; again = true) {
     const files: NamedFile[] = [];
-    const count = { entries: 0 };
-    for (const path of q.paths) files.push({ path, ...(await readGiven(path, false, q.noLimits !== true && q.chosen === undefined, count)) });
+    if (again) q.work!.again();
+    const was = states();
+    for (const path of q.paths) files.push({ path, ...(await readGiven(path, false, q.noLimits !== true && q.chosen === undefined, q.work!.read)) });
     beside = readBeside(q, home, beside);
     const { ev, own, salts, erased, faults } = beside;
+    if (ev !== null) q.work!.take(signaturesIn(ev));
     const conflict = witness.learnGiven(ev?.handovers ?? []);
     const begins = own !== undefined && q.paths.length === 1 ? attempt(() => readPlace(dir).start + 1) : undefined;
     const starts = [...(ev?.files ?? []), ...(begins === undefined || begins < 2 || ev?.files.some((f) => f.first === begins) === true ? [] : ownStart(own!, dir, begins))];
@@ -1059,8 +1080,10 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
       return { all, seen };
     };
     const broken = files.findIndex((f) => f.fault !== undefined);
-    const laid = (some: readonly NamedFile[], { all, seen: { place, facts } }: Run): Laid | undefined =>
-      place == null || salts === null || (!place.changed && (place.at.first === 1 || unreached({ hashes: all.hashes, seams: all.seams }, place.at) === undefined)) ? undefined : layOut(some, starts, signedBy(facts.used!, oneHistory(facts.used!)), q.through ?? Infinity, q.work!, (f) => {
+    // Newer files that nothing contradicts stand as they should when each begins where one is noted to.
+    const right = ({ at }: Place, { hashes, seams }: Joined): boolean => at.first === 1 || unreached({ hashes, seams }, at) === undefined || seams.every((s) => starts.some((x) => x.first === at.first + s));
+    const laid = (some: readonly NamedFile[], { all, seen: { place, facts } }: Run): Iterable<Laid> =>
+      place == null || salts === null || (!place.changed && right(place, all)) ? [] : layOut(some, starts, signedBy(facts.used!, oneHistory(facts.used!)), q.through ?? Infinity, q.work!, (f) => {
         const tail = withoutCr(f.unfinished);
         const longer = f.hashes.slice(0);
         if (tail.length > 0) longer.take([tail]);
@@ -1069,9 +1092,25 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     // The files that belong together, and each by itself when the receipts don't fit them so.
     const judged = async (some: readonly NamedFile[], how?: How): Promise<Run[]> => {
       const run = await against(some, how);
-      const l = laid(some, run);
+      const ways = laid(some, run)[Symbol.iterator]();
+      let l = ways.next().value as Laid | undefined;
+      // Whether something was changed, or a file is only missing, is then more than can be told.
+      const unsure = (): boolean => {
+        if (!q.work!.over) return false;
+        run.seen.facts.incomplete = true;
+        run.seen.found = run.seen.found.map((f) => (f.exit === EXIT.changed ? { ...tooMuchWork(), more: [`As far as it was compared: ${f.first}`] } : f));
+        return true;
+      };
+      if (unsure()) return [run];
       const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, l?.order) : undefined;
-      return other !== undefined ? [other] : l === undefined ? [run] : ((await apart(some, l, run, against)) ?? [run]);
+      if (other !== undefined) return [other];
+      while (l !== undefined) {
+        const pieces = await apart(some, l, run, against);
+        if (pieces !== undefined && !q.work!.over) return pieces;
+        l = ways.next().value as Laid | undefined;
+        if (unsure()) break;
+      }
+      return [run];
     };
     runs = broken >= 0 && broken < files.length - 1 ? await aroundBroken(files, judged, q.through) : await judged(files);
     const { seen } = runs[0]!;
@@ -1082,6 +1121,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     if (conflict !== null || faults.found.length > 0) seen.facts.incomplete = true;
     if (again || seen.found.some((f) => f.exit === EXIT.usage) || q.offline === true || !seen.found.some((f) => (f.exit === EXIT.shorter && seen.facts.witnessed! > seen.facts.entries) || (f.exit === EXIT.readingKey && salts !== null))) break;
     await new Promise((r) => setTimeout(r, SETTLE_MS));
+    if (states() === was) break;
   }
   const { own, header } = beside;
   const [{ all, seen }] = runs as [Run];
@@ -1130,22 +1170,26 @@ interface Laid {
   copies: { path: string; of: string }[];
 }
 
-function layOut(files: readonly NamedFile[], starts: readonly FileStart[], signed: Signed, through: number, work: Work, givenBy: (f: NamedFile) => Given): Laid | undefined {
-  let some = files.filter((f) => f.hashes.length > 0 || f.unfinished.length > 0).map((file) => ({ file, given: givenBy(file) }));
-  if (some.length < 2) return undefined;
+function* layOut(files: readonly NamedFile[], starts: readonly FileStart[], signed: Signed, through: number, work: Work, givenBy: (f: NamedFile) => Given): Generator<Laid> {
+  const all = files.filter((f) => f.hashes.length > 0 || f.unfinished.length > 0).map((file) => ({ file, given: givenBy(file) }));
+  if (all.length < 2) return;
+  const laid = (some: typeof all, copies: Laid["copies"]): Laid[] => {
+    const at = lay(some.map((x) => x.given), starts, signed, through, work);
+    return at === undefined ? [] : [arranged(files, some.map((x, i) => ({ ...x, ...at[i]! })), copies)];
+  };
+  yield* laid(all, []);
+  // The newest file, copied before it was rotated, beside what it became.
   const copies: Laid["copies"] = [];
-  let at = lay(some.map((x) => x.given), starts, signed, through, work);
-  if (at === undefined) {
-    // The newest file, copied before it was rotated, beside what it became.
-    some = some.filter(({ file, given: { hashes } }, i) => {
-      const of = some.find((x, k) => k !== i && (x.given.hashes.length > hashes.length || (x.given.hashes.length === hashes.length && k < i)) && hashes.sameUpTo(x.given.hashes) === hashes.length);
-      if (of !== undefined) copies.push({ path: file.path, of: of.file.path });
-      return of === undefined;
-    });
-    at = copies.length === 0 ? undefined : lay(some.map((x) => x.given), starts, signed, through, work);
-  }
-  if (at === undefined) return undefined;
-  const sorted = some.map((x, i) => ({ ...x, ...at[i]! })).sort((a, b) => a.at.first - b.at.first);
+  const some = all.filter(({ file, given: { hashes } }, i) => {
+    const of = all.find((x, k) => k !== i && (x.given.hashes.length > hashes.length || (x.given.hashes.length === hashes.length && k < i)) && hashes.sameUpTo(x.given.hashes) === hashes.length);
+    if (of !== undefined) copies.push({ path: file.path, of: of.file.path });
+    return of === undefined;
+  });
+  if (copies.length > 0) yield* laid(some, copies);
+}
+
+function arranged(files: readonly NamedFile[], some: readonly { file: NamedFile; given: Given; at: Start; full: boolean }[], copies: Laid["copies"]): Laid {
+  const sorted = [...some].sort((a, b) => a.at.first - b.at.first);
   const parts: Laid["parts"] = [];
   let next = NaN;
   for (const x of sorted) {
@@ -1167,7 +1211,7 @@ async function apart(files: readonly NamedFile[], { order, parts, copies }: Laid
   const runs: Run[] = [];
   for (const { files: some, at } of parts) {
     const run = await against(some, { noAnchor: true, apart: { at } });
-    if (run.seen.place?.changed !== false || run.seen.facts.incomplete === true) return undefined;
+    if (run.seen.place?.changed !== false) return undefined;
     runs.push(run);
   }
   const { found, notes, facts, place } = given.seen;
@@ -1292,7 +1336,7 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
     if (home === undefined || home === paths.at(-1) || unreached({ hashes: given.all.hashes, seams: given.all.seams }, place.at) === undefined) return undefined;
     return wrongOrder(given, named ?? [...others, home], `NOT CHECKED: ${quoted(basename(home))} is the log's newest file, by the name of its proof file, and it wasn't named last. Name the files oldest first, so: `);
   }
-  const orders = [...(noted.length === paths.length ? [noted] : []), ...(named === null ? [] : [named]), [...others, last], [...others].reverse().concat(last), [...paths].reverse()];
+  const orders = noted.length === paths.length ? [noted] : [...(named === null ? [] : [named]), [...others, last], [...others].reverse().concat(last), [...paths].reverse()];
   const kept = (p: Place): number => reaches(p.at) - p.at.first + 1;
   let could: readonly string[] | undefined;
   for (const order of new Map(orders.map((o) => [o.join("\0"), o])).values()) {

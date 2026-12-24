@@ -144,7 +144,7 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 2, 4, 
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
 | 9 | QUIET: `check --max-age`, and the newest receipt is older than that |
 | 10 | CHANGED (`batches`: the witness's own record is broken) |
-| 11 | SHORTER: the witness signed for entries that are not here |
+| 11 | SHORTER: the witness signed for entries that are not here, or nothing certain shows where those given begin |
 | 12 | ERASED: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
 - **CHANGED** names the first range that no longer fits: `Entries 1 to 11 fit the receipt of 09:14. Something in entries 12
