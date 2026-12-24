@@ -176,7 +176,7 @@ it("an older file that was written over in place between the look and the write 
     // The notice is about to be added to the log.
     if (once && what === "writeSync" && typeof to === "number" && existsSync(join(stateDirFor(log), "erasing.json"))) (once = false), writeFileSync(`${log}.1`, other);
   };
-  await erase(3);
+  expect((await erase(3)).text).toContain("The file with entry 3 isn't beside the log any more, or it says something else now.");
   expect(readFileSync(`${log}.1`, "utf8")).toBe(other);
   expect((await run(["check", ...partsOf()])).code).toBe(10);
 });

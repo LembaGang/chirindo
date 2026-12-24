@@ -313,6 +313,12 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
         if (w.code !== 0) throw new Error(`told which files are its own: ${w.code} ${w.text.slice(0, 600)}`);
         r = await cli(again(l));
       }
+      const named: string[] = [];
+      for (let m; (m = /has something in the place of .* erase it there too: .* --rotated (\S+)\. If it isn't/.exec(r.text)) !== null && named.length < 9; ) {
+        count("told to name what a backup brought back");
+        named.push("--rotated", m[1]!);
+        r = await cli([...again(l), ...named]);
+      }
       if (r.code !== 0) throw new Error(`the last erase: ${r.code} ${r.text.slice(0, 900)}`);
       const w = await cli([l.path]);
       if (w.code !== 0) throw new Error(`the next witness: ${w.code} ${w.text.slice(0, 600)}`);

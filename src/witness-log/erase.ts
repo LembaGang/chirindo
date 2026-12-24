@@ -146,12 +146,12 @@ export async function erase(o: Erase): Promise<number> {
 
     const pump = new Pump(log);
     const covered = await pump.close(ONCE_MS);
-    const lost = [...begun.keys()].filter((n) => !found.some((f) => f.starts.some((s) => n > s && n <= s + f.hashes.length)));
+    const lost = [...gone.keys()].filter((n) => !found.some((f) => f.starts.some((s) => n > s && n <= s + f.hashes.length)));
     o.say(
       [
         `${nothing ? "ALREADY ERASED" : "ERASED"}: ${spans(all)}.${by.length === 0 ? "" : ` ${by.length === 1 ? "Entry" : "Entries"} ${spans(by).replace(/^entr(y|ies) /, "")} of the log ${by.length === 1 ? "announces" : "announce"} it.`}`,
         ...(back.length === 0 ? [] : [`What was erased before had come back in ${back.join(", ")}, and is gone from there again.`]),
-        ...(lost.length === 0 ? [] : [`The file with ${spans(lost)} isn't beside the log any more. If there is one somewhere, it still says what stood there: name it with --rotated.`]),
+        ...(lost.length === 0 ? [] : [`The file with ${spans(lost)} isn't beside the log any more, or it says something else now. If there is one somewhere, it still says what stood there: name it with --rotated.`]),
         "A check of the log now begins with ERASED, names each erased entry and ends with exit 12. Every other entry can be checked as before.",
         "Still there: how long each entry was, this content in backups and copies, the private folder's and the proof file's too, in receipts you gave out for these entries, and in what the disk keeps of what it held before. Whoever has an older proof file can still test guesses.",
         ...others,
