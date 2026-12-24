@@ -368,4 +368,11 @@ it("a file is not taken for a later one that begins alike, as every erased entry
   // Up to there, one entry at number 5 reaches as far as the receipts do.
   const r = await cli(["check", path], { id: l.id, from: "2", through: "5" }, w, signer);
   expect(r, r.out).toMatchObject({ code: 11, first: expect.stringContaining("entry 2 is unchanged") });
+  // Without a receipt that shows where it does belong, too.
+  w.rows = [];
+  const few = seen(l, [1, 5, 6]);
+  const alone = put(fresh(), "agent.log.1", textOf(l, gone).split(/(?<=\n)/).slice(1, 4).join(""), [...proofRows(l, few, gone), ...rows.filter((x) => JSON.stringify(x).includes('"witness.file/1"'))]);
+  const q = await cli(["check", alone], { id: l.id, through: "5" }, w, signer);
+  expect(q, q.out).toMatchObject({ code: 11 });
+  expect(q.out).not.toContain("entry 5 is unchanged");
 });

@@ -13,7 +13,7 @@ import { basename, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { jcs } from "../src/vendor/recorder/index.js";
-import { noticeLine, type Erased } from "../src/witness-log/erased.js";
+import { isFiller, noticeLine, type Erased } from "../src/witness-log/erased.js";
 import { fileLine } from "../src/witness-log/partial.js";
 import { readingKeyLine, sealedLeaf } from "../src/witness-log/seal.js";
 import { keyHex, sha256, signatureOver } from "../src/witness-log/signed.js";
@@ -501,8 +501,9 @@ describe("an honest log", () => {
       const alone = await check(paths.slice(0, k), proof);
       if (known) expect([0, 5, 11, 12], `older ${k} ${why(alone)}`).toContain(alone.code);
       const news = await check(paths.slice(k), { ...proof, from: String(before + 1) });
-      // Newer entries that begin like the log itself could be all that there is of it.
-      const alike = t.lines[before] === t.lines[0];
+      // Newer entries that begin like the log itself could be all that there is of it. How long an
+      // erased entry was, nobody can tell: any filler is like it.
+      const alike = t.lines[before] === t.lines[0] || (t.erased.has(1) && isFiller(Buffer.from(t.lines[before] ?? "x")));
       if (top > before) expect(alike ? [0, 5, 11, 12] : [0, 5, 12], `newer from ${k} ${why(news)}`).toContain(news.code);
       // With nothing that shows where they belong, a missing file is the first cause named.
       else if (news.code === 10) expect(news.first).toContain("first ask whether you have all the files");

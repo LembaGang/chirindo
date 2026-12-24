@@ -310,7 +310,14 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
   const reached = (r: Reading): boolean => upTo(r, through) === top;
   // One that a receipt contradicts behind `through` comes last: files that begin alike fit there, too, for a while.
   const later = (r: Reading): number => Number(r.misfit !== undefined);
-  const fit = alive.filter((r) => kept(r) > 0 || (reached(r) && r.fits.length > 0)).sort((a, b) => later(a) - later(b) || Number(reached(b)) - Number(reached(a)) || (reached(a) ? 0 : kept(b) - kept(a)) || a.first - b.first)[0];
+  // And if all that fits there are erased entries, which look alike everywhere, nothing speaks for that place.
+  const empty = (r: Reading): boolean => {
+    const leaves = g.leaves(r.first);
+    for (let n = r.first; n <= upTo(r, through); n++) if (leaves.get(n) === undefined) return false;
+    return true;
+  };
+  const elsewhere = alive.some((r) => later(r) === 0);
+  const fit = alive.filter((r) => (kept(r) > 0 || (reached(r) && r.fits.length > 0)) && !(elsewhere && later(r) === 1 && empty(r))).sort((a, b) => later(a) - later(b) || Number(reached(b)) - Number(reached(a)) || (reached(a) ? 0 : kept(b) - kept(a)) || a.first - b.first)[0];
   // A receipt for what came right before them shows where they belong.
   if (fit === undefined && apart !== undefined && shown.length === 0) return null;
   const at = fit ?? (one !== undefined && alive.includes(one) && (apart === undefined || !shown.some((r) => alive.includes(r))) ? one : likeliest(alive)!);
