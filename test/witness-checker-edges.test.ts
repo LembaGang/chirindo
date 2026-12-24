@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { erasedLine, keyLines, noticeLine, readErased } from "../src/witness-log/erased.js";
 import { makeHandover } from "../src/witness-log/handover.js";
 import { KnownWitness } from "../src/witness-log/known.js";
-import { comparePart, fileLine } from "../src/witness-log/partial.js";
+import { Work, fileLine } from "../src/witness-log/partial.js";
 import { HEADLESS_ORACLE } from "../src/witness-log/pins.js";
 import { readEvidence } from "../src/witness-log/prooffile.js";
 import { buildActionReceipt } from "../src/witness-log/receipt.js";
@@ -20,7 +20,7 @@ import { EXIT, parseLogId } from "../src/witness-log/state.js";
 import { checkLink, predecessorLine, successorLine } from "../src/witness-log/successor.js";
 import { contentHash, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
-import { SealedLog, WITNESS, newKey, receipt, type Signer } from "./witness-sealed-helpers.js";
+import { SealedLog, WITNESS, comparePart, newKey, receipt, type Signer } from "./witness-sealed-helpers.js";
 import { cli, proofRows, put, textOf, world, type World } from "./witness-world.js";
 
 let root: string;
@@ -133,7 +133,8 @@ it("a note of where a file begins never takes the place of what the receipts sho
   const l = new SealedLog().add("a", "b", "c", "d");
   const rs = seen(l, [3]);
   const path = given(l, rs, "X\nb\nc\n", [...keyLines(l.header, l.salts, new Map(), 4, 10, l.key).map((x) => JSON.parse(x) as object), fileLine(twin(l, "a", "b", "c", "X").tree, 4, "agent.log")]);
-  for (const flags of [{}, { from: "4" }]) expect(await cli(["check", path], { id: l.id, ...flags }, w, signer), JSON.stringify(flags)).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: What is here as entries 1 to 3 is not what the witness saw /) });
+  // Whoever has the newest file alone may have just that. So both are said, and it never passes.
+  for (const flags of [{}, { from: "4" }]) expect(await cli(["check", path], { id: l.id, ...flags }, w, signer), JSON.stringify(flags)).toMatchObject({ code: 11, first: expect.stringMatching(/^SHORTER: where these entries begin isn't certain\. If the first is entry 4, as the proof file says, .* no receipt reaches those that are\. If it is entry 1, something in entries 1 to 2 was changed/) });
   // It says that it begins where fewer of its entries fit than from entry 1 on.
   const m = new SealedLog().add("x", "x", "x", "x", "y");
   const ms = seen(m, [1, 2, 3, 4, 5]);
@@ -241,15 +242,17 @@ it("one endless line of a proof file is given up at 1 MB (l07)", () => {
   expect(Math.max(...kept)).toBeLessThan(4 << 20);
 });
 
-it("notes of file beginnings that fit nothing cost no more than the log's own length twice over (l09)", () => {
+it("notes of file beginnings that fit nothing cost no more than a check may compute (l09)", () => {
   const l = new SealedLog().add(...Array.from({ length: 20_000 }, () => "x"));
   const rs = seen(l, [19_999]);
   const hashes = Array.from({ length: 10_000 }, () => contentHash(Buffer.from("x")));
   let salts = 0;
   const counted = { salt: (n: number) => l.salts.salt(n), *walk(a: number, b: number) { for (const s of l.salts.walk(a, b)) { salts++; yield s; } } } as unknown as SaltSource;
   const hints = Array.from({ length: 60 }, (_, i) => ({ first: 9_000 + i, before: fileLine(l.tree, 9_000 + i, "x").before.map(() => Buffer.alloc(32, i)), firstLeaf: l.tree.leaf(8_999 + i) }));
-  expect(comparePart(hashes, counted, hints, rs, undefined, undefined, false)).toBeNull();
-  expect(salts).toBeLessThan(2 * hashes.length + 60_000);
+  const work = new Work(80_000);
+  expect(comparePart(hashes, counted, hints, rs, undefined, undefined, false, work)).toBeNull();
+  expect(work.over).toBe(true);
+  expect(salts).toBeLessThan(2 * hashes.length + 80_000);
 }, 30_000);
 
 it("--no-limits and the word that it is waiting reach the log before this one too (l13, p2h2)", async () => {

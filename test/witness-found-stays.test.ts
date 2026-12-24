@@ -292,7 +292,10 @@ describe("files of a rotated log", () => {
     const newest = put(dir, "agent.log", text(6, 9), [...proofRows(l, rs), fileLine(l.tree, 4, "agent.log.1"), fileLine(l.tree, 7, "agent.log")]);
     const oldest = put(dir, "agent.log.2", text(0, 3));
     const r = await check([oldest, newest], { id: l.id });
-    expect(r).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: Entries 1 to 3 fit the receipt of .* A file of the log may be missing, or in the wrong place: first ask whether you have all the files\. If you have, .* and the owner has to explain it\.$/) });
+    expect(r).toMatchObject({ code: 11, first: expect.stringMatching(/^SHORTER: entries 4 to 6 of the log aren't in the files you gave, by what the proof file says of where each begins\. Entries 1 to 3 and entries 7 to 9 are unchanged\. If these are all of the log's files, something in entries 4 to 6 was changed, removed, added or moved after .*\.$/) });
+    // Without a note of where the newest file begins, nothing says so.
+    put(dir, "agent.log", text(6, 9), [...proofRows(l, rs), fileLine(l.tree, 4, "agent.log.1")]);
+    expect(await check([oldest, newest], { id: l.id })).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: Entries 1 to 3 fit the receipt of .* A file of the log may be missing, or in the wrong place: first ask whether you have all the files\. If you have, .* and the owner has to explain it\.$/) });
   });
 
   it("one that can't be read to its end: what comes before and after it is compared", async () => {
@@ -303,9 +306,9 @@ describe("files of a rotated log", () => {
     const files = (one: string[], three: string[]): string[] => [put(dir, "agent.log.2", one.map((x) => `${x}\n`).join("")), put(dir, "agent.log.1.gz", "no such thing"), put(dir, "agent.log", three.map((x) => `${x}\n`).join(""), rows)];
     const [one, three] = [letters(3), letters(9).slice(6)];
     const good = await check(files(one, three), { id: l.id });
-    expect(good).toMatchObject({ code: 2, first: expect.stringContaining("agent.log.1.gz") });
+    expect(good).toMatchObject({ code: 4, first: expect.stringContaining("agent.log.1.gz") });
     expect(good.first).toContain("Entries 1 to 3 were compared: unchanged.");
-    expect(good.out).toContain("After that file: entries 7 to 9 are what the witness saw.");
+    expect(good.out).toContain('In "agent.log": entries 7 to 9 are what the witness saw.');
     expect(await check(files([one[0]!, "changed", one[2]!], three), { id: l.id })).toMatchObject({ code: 10 });
   });
 });

@@ -2,9 +2,10 @@
 // are made per run.
 
 import { generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
-import { SaltSource, entryHash, logIdOf, makeHeader, sealedLeaf, wholeTree, type LogHeader } from "../src/witness-log/seal.js";
+import { Work, place, upTo, type FileStart } from "../src/witness-log/partial.js";
+import { NONE, SaltSource, entryHash, logIdOf, makeHeader, sealedLeaf, wholeTree, type Leaves, type LogHeader } from "../src/witness-log/seal.js";
 import { keyHex, objectHash, signatureOver, thumbprint, type Strings } from "../src/witness-log/signed.js";
-import { LogTree, tagged } from "../src/witness-log/tree.js";
+import { HashList, LogTree, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
 
 export const WITNESS = "witness.test";
@@ -87,4 +88,27 @@ export function* mutations(o: Record<string, unknown>): Generator<{ what: string
     yield { what: `${k} is a number`, v: { ...o, [k]: 1 } };
   }
   yield { what: "a member added", v: { ...o, note: "x" } };
+}
+
+export interface PartResult {
+  first: number;
+  through: number;
+  entries: number;
+  misfit?: WitnessReceipt;
+  sawMore?: number;
+  noKey?: number;
+}
+
+// The place that the checker takes for these entries, in short; null when no receipt fits them
+// there. `fromOne`: they could be the log's first.
+export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints: readonly FileStart[], rs: readonly WitnessReceipt[], leaves: (first: number) => Leaves = () => NONE, stops: (first: number) => number | undefined = () => undefined, fromOne = true, work = new Work()): PartResult | null {
+  const list = new HashList();
+  for (const h of hashes) list.push(h);
+  if (list.length === 0 || rs.length === 0) return null;
+  const receipts = [...rs].sort((a, b) => Number(a["count"]) - Number(b["count"]));
+  const p = place({ hashes: list, open: false, seams: [], salts, leaves, stops, opening: (n) => leaves(n).get(n)?.leaf }, hints, { receipts, contradictions: [] }, Infinity, work, fromOne ? undefined : { fromOne });
+  const at = p === null || p.at.fits.length > 0 ? p?.at : p.told;
+  if (at === undefined || at.fits.length === 0) return null;
+  const top = Number(receipts.at(-1)!["count"]);
+  return { first: at.first, through: upTo(at), entries: at.entries, ...(at.misfit === undefined ? {} : { misfit: at.misfit }), ...(at.noKey === undefined ? {} : { noKey: at.noKey }), ...(top > at.entries ? { sawMore: top } : {}) };
 }

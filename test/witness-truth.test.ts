@@ -20,6 +20,7 @@ import { keyHex, sha256, signatureOver } from "../src/witness-log/signed.js";
 import { predecessorLine, successorLine } from "../src/witness-log/successor.js";
 import { LogTree, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
+import { Dice } from "./witness-dice.js";
 import { SealedLog, at, newKey, receipt, type Signer } from "./witness-sealed-helpers.js";
 import { cli, jsonl, proofRows, put, world, type Ran, type World } from "./witness-world.js";
 
@@ -36,20 +37,6 @@ afterAll(() => {
   w.close();
   rmSync(root, { recursive: true, force: true });
 });
-
-// The same choices for the same seed.
-class Dice {
-  constructor(private a: number) {}
-  next(): number {
-    this.a = (this.a + 0x6d2b79f5) | 0;
-    let t = Math.imul(this.a ^ (this.a >>> 15), 1 | this.a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  }
-  below = (n: number): number => Math.floor(this.next() * n);
-  often = (p: number): boolean => this.next() < p;
-  of = <T>(all: readonly T[]): T => all[this.below(all.length)]!;
-}
 
 const signed = (l: SealedLog, o: object): string => {
   const x = { ...o, log_id: l.id, public_key: keyHex(l.key) };
@@ -477,7 +464,9 @@ describe("an honest log", () => {
       const alone = await check(paths.slice(0, k), proof);
       if (known) expect([0, 5, 11, 12], `older ${k} ${why(alone)}`).toContain(alone.code);
       const news = await check(paths.slice(k), { ...proof, from: String(before + 1) });
-      if (top > before) expect([0, 5, 12], `newer from ${k} ${why(news)}`).toContain(news.code);
+      // Newer entries that begin like the log itself could be all that there is of it.
+      const alike = t.lines[before] === t.lines[0];
+      if (top > before) expect(alike ? [0, 5, 11, 12] : [0, 5, 12], `newer from ${k} ${why(news)}`).toContain(news.code);
       // With nothing that shows where they belong, a missing file is the first cause named.
       else if (news.code === 10) expect(news.first).toContain("first ask whether you have all the files");
       const newest = await check(paths.slice(k), proof);

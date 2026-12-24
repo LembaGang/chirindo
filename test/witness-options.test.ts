@@ -253,7 +253,7 @@ describe("values that are wrong, or that can't count here", () => {
     copyFileSync(proofFileFor(other), proofFileFor(p));
     writeFileSync(p, readFileSync(p, "utf8").replace('"n":2', '"n":9'));
     const r = await run("check", `${log}.1`, log, "--before", p, "--json", ...own);
-    expect(JSON.parse(r.out)).toMatchObject({ exit: 4, verdict: "NOT CHECKED", text: expect.stringMatching(/^NOT CHECKED: "copy\.log", which --before names, .*That log alone reads: CHANGED/) });
+    expect(JSON.parse(r.out)).toMatchObject({ exit: 10, verdict: "CHANGED", text: expect.stringMatching(/^CHANGED, in "copy\.log", which --before names: Something in [^]*Apart from that: NOT CHECKED: "copy\.log", which --before names, .*That log alone reads: CHANGED/) });
   });
 
   it("while another process gets the receipts, what is given is compared all the same", async () => {

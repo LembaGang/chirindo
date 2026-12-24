@@ -12,14 +12,14 @@ import { EXIT_TABLE, runWitnessCli } from "../src/witness-log/command.js";
 import { erasedLine, hashOfLine, keyLines, noticeLine, readErased, readNotice } from "../src/witness-log/erased.js";
 import { followHandovers, handoverFault, makeHandover } from "../src/witness-log/handover.js";
 import { oneHistory } from "../src/witness-log/history.js";
-import { comparePart, fileLine, readFileLine } from "../src/witness-log/partial.js";
+import { fileLine, readFileLine } from "../src/witness-log/partial.js";
 import { SaltSource, checkReadingKeyLine, entryHash, keysFromSecret, logIdOf, makeHeader, readingKeyLine, sealedLeaf, wholeTree } from "../src/witness-log/seal.js";
 import { keyHash, keyHex, objectHash, signatureHolds, thumbprint, type Strings } from "../src/witness-log/signed.js";
 import { EXIT } from "../src/witness-log/state.js";
 import { predecessorLine, readSuccessor, successorLine } from "../src/witness-log/successor.js";
 import { LogTree, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
-import { SealedLog, WITNESS, newKey, receipts, resign, rnd, type Signer } from "./witness-sealed-helpers.js";
+import { SealedLog, WITNESS, comparePart, newKey, receipts, resign, rnd, type Signer } from "./witness-sealed-helpers.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const v = JSON.parse(/```json\n([\s\S]*?)```/.exec(readFileSync(join(ROOT, "docs", "spec", "witness-log-1.md"), "utf8"))![1]!);

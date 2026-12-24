@@ -446,8 +446,11 @@ describe("the answer names what matters, and accuses nobody without a reason", (
       expect((await check(right, { id: l.id })).code).toBe(5);
       for (const wrong of [[path, a, b, c], [a, b, c, path], [b, c, a, path], [a, b, path], [b, a, path, c]]) {
         const r = await check(wrong, { id: l.id });
-        expect(r, wrong.join()).toMatchObject({ code: 2, first: expect.stringMatching(/^NOT CHECKED: the files look to be in the wrong order: /) });
-        expect(r.first.endsWith(`oldest first, so: ${right.filter((p) => wrong.includes(p)).join(" ")}`), r.first).toBe(true);
+        // One that is missing besides is named first: without it nobody can say that all is well.
+        const whole = wrong.length === right.length;
+        expect(r, wrong.join()).toMatchObject({ code: whole ? 2 : 11, first: expect.stringMatching(whole ? /^NOT CHECKED: the files look to be in the wrong order: / : /^SHORTER: .* are not in the files you gave/) });
+        const line = r.out.split("\n").find((x) => x.includes("NOT CHECKED: the files look to be in the wrong order: ")) ?? "";
+        expect(line.endsWith(`oldest first, so: ${right.filter((p) => wrong.includes(p)).join(" ")}`), r.out).toBe(true);
       }
       writeFileSync(b, text(1).replace("e10", "X"));
       expect((await check(right, { id: l.id })).code).toBe(10);

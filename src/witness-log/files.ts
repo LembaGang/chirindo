@@ -3,7 +3,7 @@
 // a date behind it or before its ending, compressed or not. So may another log's name
 // look: a name alone never makes a file part of a log.
 
-import { closeSync, createReadStream, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync, type BigIntStats } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, createGunzip, gunzipSync } from "node:zlib";
 import { fromLaterVersion, readErased, readNotice, type Announced, type Erased } from "./erased.js";
@@ -23,8 +23,35 @@ export class TooMuch extends WitnessLogError {
 
 const CHUNK = 1 << 18;
 const MAX_UNPACKED = 1 << 30;
-// The longest entry that a check takes in.
+// The longest entry that a check takes in, and the most of all files together.
 const MAX_ENTRY = 1 << 26;
+const MAX_ENTRIES = 3_000_000;
+// The longest line that is read as one of the package's own (spec section 0), and how many of
+// those a check reads.
+const MAX_OWN = 1 << 20;
+const MAX_OWN_LINES = 100_000;
+const MAX_OWN_BYTES = 1 << 27;
+
+// Opens a file that somebody named, or that lies where one is looked for: a pipe or a device
+// would keep whoever reads it waiting, or never end.
+export function openOrdinary(path: string): number {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  if (fstatSync(fd).isFile()) return fd;
+  closeSync(fd);
+  throw new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: it is no ordinary file. Only those are read.`);
+}
+
+// All of such a file, when it isn't too large for one that is read at once.
+export function readOrdinary(path: string, limits = true): Buffer {
+  const fd = openOrdinary(path);
+  try {
+    if (limits && fstatSync(fd).size > MAX_WHOLE) throw new TooMuch(`${quoted(path)} holds more than 128 MB`);
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+const MAX_WHOLE = 1 << 27;
 
 export const unknownKind = (entry: number): string =>
   `entry ${entry} is a line of a kind that this version doesn't know. A newer version of the package made it, or somebody with the log's key wrote it.`;
@@ -85,7 +112,8 @@ interface OwnLine {
 // what these mean depends on the number that they stand at.
 export class Entries extends HashList {
   private readonly own: { at: number; line: Buffer }[] = [];
-  private read: { logId: string; lines: OwnLine[] } | undefined;
+  private ownBytes = 0;
+  private read: { logId: string; lines: OwnLine[]; from: Map<number, OwnLine[]> } | undefined;
 
   static of(lines: readonly Buffer[]): Entries {
     const out = new Entries();
@@ -95,9 +123,17 @@ export class Entries extends HashList {
 
   take(lines: readonly Buffer[]): void {
     for (const e of lines) {
-      if (e.includes('"witness.')) this.own.push({ at: this.length, line: Buffer.from(e) });
+      if (e.length <= MAX_OWN && e.includes('"witness.')) {
+        this.own.push({ at: this.length, line: Buffer.from(e) });
+        this.ownBytes += e.length;
+      }
       this.push(contentHash(e));
     }
+  }
+
+  // Whether there are more lines of the package's own kind than a check reads.
+  get tooManyOwn(): boolean {
+    return this.own.length > MAX_OWN_LINES || this.ownBytes > MAX_OWN_BYTES;
   }
 
   append(o: Entries): void {
@@ -111,18 +147,32 @@ export class Entries extends HashList {
     return out;
   }
 
-  // What each of those lines says for this log. Read once: a check asks for every place that
-  // the files may begin at.
+  // What each of those lines says for this log, and the same by the number that the first entry
+  // has when the line stands at its own. Read once: a check asks for every place that the files
+  // may begin at.
   private lines(logId: string): OwnLine[] {
+    return this.readOwn(logId).lines;
+  }
+
+  private readOwn(logId: string): NonNullable<Entries["read"]> {
     if (this.read?.logId !== logId || this.read.lines.length !== this.own.length) {
       const one = ({ at, line }: { at: number; line: Buffer }): OwnLine => {
         const erased = readErased(line, logId);
         const notice = erased === null ? readNotice(line, logId) : null;
         return { at, erased, notice, later: erased === null && notice === null ? fromLaterVersion(line, logId) : null };
       };
-      this.read = { logId, lines: this.own.map(one) };
+      const lines = this.own.map(one);
+      const from = new Map<number, OwnLine[]>();
+      for (const l of lines) {
+        const n = l.erased?.entry ?? l.later;
+        if (n === null) continue;
+        const same = from.get(n - l.at);
+        if (same === undefined) from.set(n - l.at, [l]);
+        else same.push(l);
+      }
+      this.read = { logId, lines, from };
     }
-    return this.read.lines;
+    return this.read;
   }
 
   // Lines among these that say that an entry was erased, wherever they stand.
@@ -135,9 +185,9 @@ export class Entries extends HashList {
   marks(first: number, logId: string): { erased: Map<number, Erased>; later?: number } {
     const erased = new Map<number, Erased>();
     let later: number | undefined;
-    for (const { at, erased: e, later: n } of this.lines(logId)) {
-      if (e?.entry === first + at) erased.set(e.entry, e);
-      else if (n === first + at) later ??= n;
+    for (const { erased: e, later: n } of this.readOwn(logId).from.get(first) ?? []) {
+      if (e !== null) erased.set(e.entry, e);
+      else later ??= n!;
     }
     return { erased, ...(later === undefined ? {} : { later }) };
   }
@@ -181,7 +231,48 @@ export interface FileEntries {
   closing: { at: number; entry: Buffer }[];
   // Why the file couldn't be read to its end. These are the entries before that place.
   fault?: WitnessLogError;
+  // By its own checksum it isn't what was packed: what was read may be the damage.
+  damaged?: true;
 }
+
+// The files of a log, one after the other, read as one.
+export interface Joined extends FileEntries {
+  // After how many entries another file begins, one for each file but the first.
+  seams: number[];
+  // How many of the entries stand before a file that is damaged.
+  sure: number;
+}
+
+// The end of a file that another one follows ends its last entry.
+export function joined(files: readonly FileEntries[]): Joined {
+  const hashes = new Entries();
+  const out: Joined = { hashes, unfinished: Buffer.alloc(0), closing: [], seams: [], sure: 0 };
+  files.forEach((f, i) => {
+    if (i > 0) out.seams.push(hashes.length);
+    out.sure = hashes.length;
+    for (const c of f.closing) out.closing.push({ at: hashes.length + c.at, entry: c.entry });
+    out.first ??= f.first;
+    hashes.append(f.hashes);
+    const end = withoutCr(f.unfinished);
+    if (i === files.length - 1) Object.assign(out, { unfinished: f.unfinished, ...(f.fault === undefined ? {} : { fault: f.fault }) });
+    else if (end.length > 0) {
+      out.first ??= end;
+      if (mayClose(end)) out.closing.push({ at: hashes.length, entry: end });
+      hashes.take([end]);
+    }
+  });
+  if (files.at(-1)?.damaged !== true) out.sure = hashes.length;
+  return out;
+}
+
+// A file that others follow, though they aren't here.
+export function ended(f: FileEntries): FileEntries {
+  const { hashes, first, closing } = joined([f, { hashes: new Entries(), unfinished: Buffer.alloc(0), closing: [] }]);
+  return { ...f, hashes, first, closing, unfinished: Buffer.alloc(0) };
+}
+
+export const withoutCr = (b: Buffer): Buffer => (b.at(-1) === 13 ? b.subarray(0, -1) : b);
+const mayClose = (e: Buffer): boolean => e.length <= MAX_OWN && e.includes(SUCCESSOR_TYPE);
 
 class Reading {
   private readonly s = new EntrySplitter();
@@ -201,6 +292,10 @@ class Reading {
     return this.hashes.length;
   }
 
+  get tooManyOwn(): boolean {
+    return this.hashes.tooManyOwn;
+  }
+
   // `closed` counts text after the last newline as an entry.
   end(closed: boolean): FileEntries {
     if (closed) this.take(this.s.end());
@@ -210,7 +305,7 @@ class Reading {
   private take(entries: Buffer[]): void {
     if (this.first === undefined && entries[0] !== undefined) this.first = Buffer.from(entries[0]);
     entries.forEach((e, i) => {
-      if (e.includes(SUCCESSOR_TYPE)) this.closing.push({ at: this.hashes.length + i, entry: Buffer.from(e) });
+      if (mayClose(e)) this.closing.push({ at: this.hashes.length + i, entry: Buffer.from(e) });
     });
     this.hashes.take(entries);
   }
@@ -220,6 +315,13 @@ class Reading {
 const OTHERWISE = /\.(bz2|xz|zst)$/;
 function packed(path: string): void {
   if (OTHERWISE.test(path)) throw new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: of packed files only gzip's are read. Unpack it first.`);
+}
+
+// What can't be unpacked isn't a mistake of whoever names it.
+class Broken extends WitnessLogError {
+  constructor(path: string, readonly damaged: boolean, why: string) {
+    super(EXIT.unreadable, `${quoted(path)} ${why}`);
+  }
 }
 
 const cantRead = (path: string, e: unknown): WitnessLogError => (e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: ${(e as NodeJS.ErrnoException).code ?? quoted((e as Error).message)}.`));
@@ -253,23 +355,18 @@ export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
 }
 
 // The bytes of a file that somebody handed over, a piece at a time and unpacked: a small
-// one can hold a great many.
+// one can hold a great many. Of a file that is cut short or damaged come all that there are
+// before that place.
 export async function* piecesOf(path: string, limits: boolean): AsyncGenerator<Buffer, void> {
   let fd = -1;
   try {
     packed(path);
-    if (!statSync(path).isFile()) throw new Error("not a file");
-    if (path.endsWith(".gz")) {
-      const gz = createGunzip({ chunkSize: CHUNK });
-      createReadStream(path).on("error", (e) => gz.destroy(e)).pipe(gz);
-      let size = 0;
-      for await (const c of gz as AsyncIterable<Buffer>) {
-        if ((size += c.length) > MAX_UNPACKED && limits) throw new TooMuch(`${quoted(path)} unpacks to more than 1 GB`);
-        yield c;
-      }
-    } else {
-      fd = openSync(path, "r");
-      yield* chunksOf(fd);
+    fd = openOrdinary(path);
+    if (!path.endsWith(".gz")) return yield* chunksOf(fd);
+    let size = 0;
+    for await (const c of unpacked(path, fd)) {
+      if ((size += c.length) > MAX_UNPACKED && limits) throw new TooMuch(`${quoted(path)} unpacks to more than 1 GB`);
+      yield c;
     }
   } catch (e) {
     throw cantRead(path, e);
@@ -278,33 +375,102 @@ export async function* piecesOf(path: string, limits: boolean): AsyncGenerator<B
   }
 }
 
-// Throws when a stranger's file holds more entries, or a longer one, than is read.
-export function limitsOf(path: string, limits: boolean): (entries: number, waiting: number) => void {
+const PACKED = 1 << 14;
+
+// The unpacker gives nothing of the piece in which it fails. So that piece is then given to
+// another one byte by byte.
+async function* unpacked(path: string, fd: number): AsyncGenerator<Buffer, void> {
+  let told = 0; // bytes that were given already
+  for (let slowAt = -1; ; ) {
+    const gz = createGunzip({ chunkSize: CHUNK, flush: zlib.Z_SYNC_FLUSH });
+    const out: Buffer[] = [];
+    let failed: (Error & { code?: string }) | undefined;
+    let wake = (): void => {};
+    let got = 0;
+    gz.on("data", (c: Buffer) => {
+      if (got + c.length > told) out.push(c.subarray(Math.max(0, told - got)));
+      got += c.length;
+    });
+    gz.on("error", (e) => ((failed = e), wake()));
+    gz.on("end", () => wake());
+    const put = (b: Buffer | null): Promise<void> => new Promise((go) => ((wake = go), b === null ? gz.end() : gz.write(b, () => go())));
+    let at = 0;
+    let n = PACKED;
+    try {
+      while (failed === undefined && n === PACKED) {
+        const piece = Buffer.allocUnsafe(PACKED);
+        n = readSync(fd, piece, 0, PACKED, at);
+        const step = at === slowAt ? 1 : PACKED;
+        for (let i = 0; i < n && failed === undefined; i += step) await put(piece.subarray(i, Math.min(i + step, n)));
+        for (const c of out.splice(0)) {
+          told += c.length;
+          yield c;
+        }
+        if (failed === undefined) at += n;
+      }
+      if (failed === undefined) await put(null);
+    } finally {
+      gz.destroy();
+    }
+    if (failed === undefined) return;
+    const { code, message } = failed as Error & { code?: string };
+    if (code !== "Z_BUF_ERROR" && slowAt < 0) {
+      slowAt = at;
+      continue;
+    }
+    if (code !== "Z_BUF_ERROR") {
+      const more = got > 0 && message.includes("incorrect header check");
+      throw new Broken(path, !more, more ? "has something after its end that isn't packed. Ask for it again." : "is damaged: it doesn't unpack to what was packed. Ask for it again.");
+    }
+    throw new Broken(path, hasItsEnd(fd, got), "can't be unpacked to its end: it was cut short, or it is damaged. Ask for it again.");
+  }
+}
+
+// Whether a packed file still ends with the length of its content, though the unpacker found no
+// end: then it is damaged, and not cut. `got`: how much there was in it.
+function hasItsEnd(fd: number, got: number): boolean {
+  const { size } = fstatSync(fd);
+  if (size < 18) return false;
+  const last = Buffer.alloc(4);
+  readSync(fd, last, 0, 4, size - 4);
+  const length = last.readUInt32LE();
+  // Up to three bytes cut off that length itself.
+  return length <= 1032 * size && ![1, 2, 3].some((k) => length >>> (8 * k) === got % 2 ** (32 - 8 * k));
+}
+
+// Throws when a stranger's file holds more entries, or a longer one, than is read. `all` counts
+// those of all the files that belong together.
+export function limitsOf(path: string, limits: boolean, all = { entries: 0 }): (entries: number, waiting: number) => void {
   // Text that differs from line to line takes more than a byte an entry, packed.
   const most = limits && path.endsWith(".gz") ? 1_000_000 + (statSync(path, { throwIfNoEntry: false })?.size ?? 0) : Infinity;
+  const before = all.entries;
   return (entries, waiting) => {
+    all.entries = before + entries;
     if (entries > most) throw new TooMuch(`${quoted(path)} unpacks to more than ${most} entries, too many for a file of its size`);
+    if (limits && all.entries > MAX_ENTRIES) throw new TooMuch(`there are more than ${MAX_ENTRIES} entries up to this place in ${quoted(path)}`);
     if (limits && waiting > MAX_ENTRY) throw new TooMuch(`${quoted(path)} has a line of more than 64 MB`);
   };
 }
 
 // The same as entriesOf for whoever checks such a file. What stops it is part of the answer.
-export async function readGiven(path: string, closed: boolean, limits: boolean): Promise<FileEntries> {
+export async function readGiven(path: string, closed: boolean, limits: boolean, all?: { entries: number }): Promise<FileEntries> {
   const r = new Reading();
   try {
-    const fits = limitsOf(path, limits);
+    const fits = limitsOf(path, limits, all);
     for await (const c of piecesOf(path, limits)) {
       r.push(c);
       fits(r.count, r.waiting);
+      if (limits && r.tooManyOwn) throw new TooMuch(`${quoted(path)} holds more than ${MAX_OWN_LINES} lines, or 128 MB, of this package's own kind`);
     }
   } catch (e) {
-    return { ...r.end(false), unfinished: Buffer.alloc(0), fault: cantRead(path, e) };
+    const fault = cantRead(path, e);
+    return { ...r.end(false), unfinished: Buffer.alloc(0), fault, ...(fault instanceof Broken && fault.damaged ? { damaged: true } : {}) };
   }
   return r.end(closed);
 }
 
-export async function readLog(path: string, closed: boolean, limits: boolean): Promise<FileEntries> {
-  const f = await readGiven(path, closed, limits);
+export async function readLog(path: string, closed: boolean, limits: boolean, all?: { entries: number }): Promise<FileEntries> {
+  const f = await readGiven(path, closed, limits, all);
   if (f.fault !== undefined) throw f.fault;
   return f;
 }

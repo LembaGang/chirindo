@@ -3,11 +3,11 @@
 
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { PartialTree, comparePart, fileLine, hashesBefore, readFileLine, type FileStart, type PartResult } from "../src/witness-log/partial.js";
+import { PartialTree, fileLine, hashesBefore, readFileLine, type FileStart } from "../src/witness-log/partial.js";
 import { SaltSource, entryHash, keysFor, sealedLeaf } from "../src/witness-log/seal.js";
 import { LogTree, nodeHash, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
-import { SealedLog, newKey, receipts, rnd, type Signer } from "./witness-sealed-helpers.js";
+import { SealedLog, comparePart, newKey, receipts, rnd, type PartResult, type Signer } from "./witness-sealed-helpers.js";
 
 const signer: Signer = { id: "witness_test_1", key: newKey() };
 const hint = (log: SealedLog, first: number): FileStart => readFileLine(JSON.parse(JSON.stringify(fileLine(log.tree, first, "agent.log"))))!;

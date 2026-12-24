@@ -96,6 +96,7 @@ export function chooseWitness(o: WitnessOptions = {}, env: NodeJS.ProcessEnv = p
   if (name !== undefined && !NAME.test(name)) throw new WitnessLogError(EXIT.usage, "--witness-name takes 1 to 200 characters without control characters.");
   if (next !== undefined && !TAGGED.test(next)) throw new WitnessLogError(EXIT.usage, "--witness-next-key takes sha256: and 64 hex characters, as the witness published it.");
   try {
+    if (!/^[0-9a-f]{64}$/i.test(key) && statSync(key, { throwIfNoEntry: false })?.isFile() === false) throw new Error("--witness-key names no ordinary file");
     const parsed = parseWitnessKeyArg(key);
     return { name: name ?? HEADLESS_ORACLE.name, url: checkWitnessBaseUrl(url), keys: [{ id: parsed.jwkKid ?? "", hex: parsed.raw.toString("hex") }], next: next ?? null };
   } catch (e) {
@@ -304,6 +305,7 @@ export interface RecoveryKey {
 // The recovery key in a file that --recovery-key made.
 export function readRecoveryKey(path: string): RecoveryKey & { key: KeyObject } {
   try {
+    if (!statSync(path).isFile()) throw new Error("no ordinary file");
     const key = createPrivateKey({ key: (JSON.parse(readFileSync(path, "utf8")) as { jwk: never }).jwk, format: "jwk" });
     if (key.asymmetricKeyType !== "ed25519") throw new Error("another kind of key");
     return { key, hash: keyHash(keyHex(key)) };

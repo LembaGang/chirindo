@@ -12,7 +12,7 @@ import { checkFiles, checkSilence, flagsFor, unusable, witnessNamed, type FilesR
 import { erase } from "./erase.js";
 import { REASONS, keyLines, readErased } from "./erased.js";
 import { isAway } from "./exchange.js";
-import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, rotatedFiles } from "./files.js";
+import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
 import { LogWriter, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
@@ -720,7 +720,8 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   const known = (starts[0] ?? start) === 0; // where every older file begins
   const gone = starts.length + 1 - files.length;
   const large = [proofFileLimit(itself ? proofFileFor(path) : out)];
-  for (const f of files) large.push(await readLog(f, false, true).then(() => null, (e: unknown) => (e instanceof TooMuch ? e : null)));
+  const count = { entries: 0 };
+  for (const f of files) large.push(await readLog(f, false, true, count).then(() => null, (e: unknown) => (e instanceof TooMuch ? e : null)));
   io.err(
     `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? ": run this again tomorrow" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
       `Hand over together: ${[...files, itself ? `${path}.witness` : out].map(inCommand).join(", ")}, and the log ID.${!known ? " Older files of the log are missing in this list: name them first." : gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them too, oldest first.` : ""}\n` +
@@ -842,7 +843,7 @@ async function entryAt(path: string, i: number, limits: boolean): Promise<Buffer
 }
 
 async function verify(path: string, o: { entry: string | undefined; receipts: string | undefined; noLimits: boolean; json: boolean; bitcoin: boolean; offline: boolean }, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
-  const text = path === "-" ? io.stdin().toString("utf8") : readFileSync(path, "utf8");
+  const text = path === "-" ? io.stdin().toString("utf8") : readOrdinary(path, !o.noLimits).toString("utf8");
   let doc: unknown;
   try {
     doc = strictJsonParse(text);

@@ -4,9 +4,9 @@
 // only when a receipt fits, and a receipt fits only the true hashes and true entries.
 
 import type { WitnessReceipt } from "../witness.js";
-import { MAX_COUNT, NONE, sealedLeaf, type Leaves, type SaltSource } from "./seal.js";
+import { MAX_COUNT, sealedLeaf, type Leaves, type SaltSource } from "./seal.js";
 import { TAGGED, decimal, isObject } from "./signed.js";
-import { nodeHash, tagged, untag, type HashTree } from "./tree.js";
+import { nodeHash, tagged, untag, type HashList, type HashTree } from "./tree.js";
 
 export const FILE_TYPE = "witness.file/1";
 
@@ -71,95 +71,297 @@ export class PartialTree {
   }
 }
 
-export interface PartResult {
-  first: number;
-  // The last entry given that a receipt covers and that is unchanged; first-1 when none is.
-  through: number;
-  entries: number; // the number of the last entry given
-  // The first receipt that the entries don't fit: something after `through` was changed.
-  misfit?: WitnessReceipt;
-  // How many entries the witness saw, when that is more than `entries`.
-  sawMore?: number;
-  // The first entry that no reading key was given for: from there on nothing was compared.
-  noKey?: number;
+// Entries as they were given. `leaves` gives those that are known without the entry, once the
+// number of the first one is, and `stops` the number of the first that can't be read here.
+export interface Given {
+  hashes: HashList;
+  // The last one has no line break: it counts only when a receipt covers exactly it.
+  open: boolean;
+  // After how many entries another file begins.
+  seams: readonly number[];
+  salts: SaltSource;
+  // The first one's leaf, when it is known without the entry.
+  opening(first: number): Buffer | undefined;
+  leaves(first: number): Leaves;
+  stops(first: number): number | undefined;
 }
 
-// How many entries are put into trees for lines that turn out wrong, beside the log's own
-// length twice over. Such a line costs its writer nothing.
-const EXTRA = 50_000;
+export interface Signed {
+  // By their count, the smallest first.
+  receipts: readonly WitnessReceipt[];
+  // Those that contradict each other.
+  contradictions: readonly (readonly [WitnessReceipt, WitnessReceipt])[];
+}
 
-// Compares entries that start somewhere inside a log, given as their SHA-256, with the
-// log's verified receipts. Entry 1 is always tried too. Files often begin with the same
-// line, so more than one start can fit a receipt. The answer is the first that fits
-// all of them, else one that no receipt contradicts, and of several the one under which most of
-// the entries are unchanged. Null when none
-// fits any: then nothing shows where the entries belong.
-// `leaves` gives those that are known without the entry, once its number is. `stops` gives the
-// number from which on nothing can be compared for another reason. Without `fromOne` entry 1 is
-// left out: the caller has tried it.
-export function comparePart(hashes: readonly Buffer[], salts: SaltSource, hints: readonly FileStart[], receipts: readonly WitnessReceipt[], leaves: (first: number) => Leaves = () => NONE, stops: (first: number) => number | undefined = () => undefined, fromOne = true): PartResult | null {
-  const salted = (at: number): Buffer | null => {
-    const salt = salts.salt(at);
-    return leaves(at).get(at)?.leaf ?? (salt === null ? null : sealedLeaf(salt, hashes[0]!));
-  };
-  if (hashes.length === 0 || receipts.length === 0) return null;
-  const sorted = [...receipts].sort((a, b) => Number(a["count"]) - Number(b["count"]));
-  const top = Number(sorted.at(-1)!["count"]);
-  const one = fromOne ? salted(1) : null;
-  const told = new Map(hints.map((h) => [[h.first, h.firstLeaf.toString("hex"), ...h.before.map((b) => b.toString("hex"))].join(), h]));
-  const starts = [...(one === null ? [] : [{ first: 1, before: [], firstLeaf: one }]), ...told.values()].sort((a, b) => a.first - b.first);
-  const work = { left: 2 * hashes.length + EXTRA };
-  const unchanged = (r: PartResult): number => r.through - r.first + 1;
-  let best: PartResult | null = null;
-  for (const start of starts) {
-    if (work.left-- <= 0) break;
-    if (salted(start.first)?.equals(start.firstLeaf) !== true) continue;
-    const r = compareFrom(hashes, salts, start, sorted, leaves(start.first), start.first === 1 ? { left: Infinity } : work, stops(start.first));
-    if (r?.through === top) return r;
-    if (r === null) continue;
-    const fine = r.misfit === undefined && r.through >= r.first;
-    const had = best !== null && best.misfit === undefined && best.through >= best.first;
-    if (best === null || (fine !== had ? fine : unchanged(r) > unchanged(best))) best = r;
+// Hashes of the log's first entries, by how many they are for. No receipt is for that many, but
+// one bears them out: it fits only with them.
+export type Roots = Map<number, { root: string; at: string }>;
+
+const count = (r: WitnessReceipt): number => Number(r["count"]);
+
+// The count of the last of these receipts that is for no more than `through` entries.
+function lastOf(receipts: readonly WitnessReceipt[], through: number): number | undefined {
+  for (let i = receipts.length - 1; i >= 0; i--) if (count(receipts[i]!) <= through) return count(receipts[i]!);
+  return undefined;
+}
+
+// How much a check may still compute: one for each entry that is put into a tree.
+export class Work {
+  // Whether something wasn't looked at for that reason.
+  over = false;
+  constructor(private left = Infinity) {}
+
+  take(n = 1): boolean {
+    if ((this.left -= n) >= 0) return true;
+    this.over = true;
+    return false;
   }
-  return best;
 }
 
-function compareFrom(hashes: readonly Buffer[], salts: SaltSource, { first, before }: FileStart, sorted: readonly WitnessReceipt[], leaves: Leaves, work: { left: number }, stop?: number): PartResult | null {
+// What the receipts say of the entries given when the first of them is number `first`.
+export interface Reading {
+  first: number;
+  entries: number; // the number of the last entry given
+  // Whether the last one counts, though it has no line break.
+  closed: boolean;
+  // Those that the entries fit, up to the first that they don't. One for the entries before
+  // `first` shows only that these have the hashes that they were said to have.
+  fits: WitnessReceipt[];
+  // Its count and its time are all that there is to one of the `Roots`.
+  misfit?: WitnessReceipt;
+  // The first entry that there is no key for, or that can't be read here.
+  noKey?: number;
+  stops?: number;
+  // Of every receipt that was reached, whether it fits.
+  looked: ReadonlyMap<WitnessReceipt, boolean>;
+  // Those that say nothing here: another one that contradicts them fits.
+  voided: ReadonlySet<WitnessReceipt>;
+  // Whether some of the `Roots` fits.
+  like: boolean;
+}
+
+// Up to which entry the receipts for no more than `through` vouch.
+export const upTo = (r: Reading, through = Infinity): number => lastOf(r.fits, through) ?? r.first - 1;
+export const contradicted = (r: Reading, through = Infinity): boolean => r.misfit !== undefined && count(r.misfit) <= through;
+
+export function readFrom(g: Given, { first, before }: Pick<FileStart, "first" | "before">, { receipts, contradictions }: Signed, work = new Work(), roots?: Roots): Reading {
   const tree = new PartialTree(first - 1, before);
-  const entries = first - 1 + hashes.length;
-  const out: PartResult = { first, through: first - 1, entries };
-  let proven = false;
-  let at = sorted.findIndex((r) => Number(r["count"]) >= Math.max(first - 1, 1));
-  if (at < 0) return null;
-  const fits = (): boolean => {
-    for (; at < sorted.length && Number(sorted[at]!["count"]) === tree.size; at++) {
-      if (sorted[at]!["last_entry_hash"] !== tagged(tree.root())) {
-        out.misfit = sorted[at]!;
-        return false;
-      }
-      proven = true;
-      out.through = tree.size;
+  const whole = g.hashes.length - (g.open ? 1 : 0);
+  const out: Reading = { first, entries: first - 1 + whole, closed: false, fits: [], looked: new Map(), voided: new Set(), like: false };
+  const looked = new Map<WitnessReceipt, boolean>();
+  const both = new Set(contradictions.flat());
+  let borne: WitnessReceipt | undefined;
+  let at = receipts.findIndex((r) => count(r) >= Math.max(first - 1, 1));
+  if (at < 0) at = receipts.length;
+  // False when nothing after this place can change what is known.
+  const look = (): boolean => {
+    let go = true;
+    let root: string | undefined;
+    for (; at < receipts.length && count(receipts[at]!) === tree.size; at++) {
+      const r = receipts[at]!;
+      const ok = r["last_entry_hash"] === (root ??= tagged(tree.root()));
+      looked.set(r, ok);
+      if (!ok && !both.has(r)) go = false;
     }
-    return true;
+    const known = tree.size >= first ? roots?.get(tree.size) : undefined;
+    if (known !== undefined && go) {
+      if (known.root === (root ?? tagged(tree.root()))) out.like = true;
+      else {
+        borne = { count: String(tree.size), received_at: known.at };
+        go = false;
+      }
+    }
+    return go && at < receipts.length;
   };
-  let ok = fits();
-  if (ok) {
+  const stop = g.stops(first);
+  if (look()) {
+    const leaves = g.leaves(first);
     let i = 0;
-    for (const salt of salts.walk(first, entries)) {
-      if (tree.size + 1 === stop) break;
-      const known = leaves.get(tree.size + 1);
+    for (const salt of g.salts.walk(first, first - 1 + g.hashes.length)) {
+      const n = first + i;
+      const known = leaves.get(n);
+      const last = i === whole;
+      if (n === stop || (last && count(receipts[at]!) !== n)) break;
       if (salt === null && known === undefined) {
-        out.noKey = tree.size + 1;
+        out.noKey = n;
         break;
       }
-      if (work.left-- <= 0) return null;
-      tree.add(known?.leaf ?? sealedLeaf(salt!, hashes[i]!));
+      if (!work.take()) break;
+      tree.add(known?.leaf ?? sealedLeaf(salt!, g.hashes.at(i)));
       i++;
-      if (!(ok = fits())) break;
+      if (last) {
+        out.closed = receipts.some((r) => count(r) === n && r["last_entry_hash"] === tagged(tree.root()));
+        if (!out.closed) break;
+        out.entries = n;
+      }
+      if (!look()) break;
     }
   }
-  if (!proven) return null;
-  const top = Number(sorted.at(-1)!["count"]);
-  if (top > entries) out.sawMore = top;
+  if (stop !== undefined && stop <= out.entries) out.stops = stop;
+  out.looked = looked;
+  // Of two that contradict each other, the one that these entries don't fit says nothing against
+  // them when they fit the other.
+  out.voided = new Set(contradictions.flatMap(([a, b]) => (looked.get(a) === true && looked.get(b) !== true ? [b] : looked.get(b) === true && looked.get(a) !== true ? [a] : [])));
+  for (const [r, ok] of looked) {
+    if (out.voided.has(r)) continue;
+    if (!ok) return { ...out, misfit: r };
+    out.fits.push(r);
+  }
+  return borne === undefined ? out : { ...out, misfit: borne };
+}
+
+export interface Place {
+  // What the answer is about.
+  at: Reading;
+  // Wherever the entries can begin, a receipt contradicts them.
+  changed: boolean;
+  // What the receipts say when they begin with entry 1, when nothing certain shows that they don't.
+  doubt?: Reading;
+  // Where the proof file says that they begin, when nothing shows where they do.
+  told?: Reading;
+  // Whether something shows that they begin as the log does.
+  likeTheLog: boolean;
+}
+
+// What is known of where they begin. `at`: they begin there. Otherwise they come after a file
+// that couldn't be read, and something has to show where they belong; `fromOne`: they can still be
+// the log's first.
+export type Apart = { at: Start } | { fromOne: boolean };
+export type Start = Pick<FileStart, "first" | "before">;
+const ONE: Start = { first: 1, before: [] };
+
+// Where the entries given begin (spec section 9). They can begin with entry 1, or where a line of
+// the proof file says that a file with this first entry does. Such a line is nobody's word that
+// counts: only receipts choose. Each place is contradicted by one, or fits some, or can't be
+// compared. An error of the owner's, or a line put there, can only make the answer worse. Null
+// when nothing shows where entries after a gap belong.
+export function place(g: Given, starts: readonly FileStart[], signed: Signed, through = Infinity, work = new Work(), apart?: Apart): Place | null {
+  const { receipts } = signed;
+  if (apart !== undefined && "at" in apart) {
+    const at = readFrom(g, apart.at, signed, work);
+    return { at, changed: contradicted(at, through), likeTheLog: at.first === 1 };
+  }
+  const top = lastOf(receipts, through) ?? 0;
+  const kept = (r: Reading): number => upTo(r, through) - r.first + 1;
+  let one = apart?.fromOne === false ? undefined : readFrom(g, ONE, signed, work);
+  if (one !== undefined && !contradicted(one, through) && upTo(one, through) === top) return { at: one, changed: false, likeTheLog: true };
+
+  const roots: Roots = new Map();
+  const byCount = new Map(receipts.map((r) => [count(r), r]));
+  const bears = (s: FileStart, whole: string, by: WitnessReceipt): void => {
+    const half = largest(s.first - 1);
+    for (const [n, root] of [[half, tagged(s.before[0]!)], [s.first - 1, whole]] as const) if (!byCount.has(n) && !roots.has(n)) roots.set(n, { root, at: by["received_at"]! });
+  };
+  const files = 1 + g.seams.filter((x, i) => (g.seams[i + 1] ?? g.hashes.length) > x).length;
+  const rest: Reading[] = [];
+  const tried = new Set<string>();
+  // Without a key for its first entry nobody can tell where one belongs. Then no more files can
+  // begin there than the proof file knows of from there on.
+  const lastFor = [...starts].map((s) => s.first).sort((a, b) => b - a)[files - 1] ?? 0;
+  for (const s of starts) {
+    if (s.first < 2) continue;
+    if (!work.take(10)) break;
+    const whole = tagged(new PartialTree(s.first - 1, s.before).root());
+    const by = byCount.get(s.first - 1);
+    if (by?.["last_entry_hash"] === whole) bears(s, whole, by);
+    if (g.hashes.length === 0) continue;
+    const is = begins(g, s);
+    if (is === false || (is === undefined && s.first > lastFor)) continue;
+    const key = [s.first, whole, ...s.before.map((b) => b.toString("latin1"))].join();
+    if (tried.has(key)) continue;
+    tried.add(key);
+    const r = readFrom(g, s, signed, work);
+    if (r.fits.length > 0) bears(s, whole, r.fits.at(-1)!);
+    rest.push(r);
+  }
+  if (one !== undefined && rest.length > 0 && roots.size > 0) one = readFrom(g, ONE, signed, work, roots);
+  const likeTheLog = one !== undefined && (one.fits.length > 0 || one.like);
+  const all = [...rest, ...(one === undefined ? [] : [one])];
+  const alive = all.filter((r) => !contradicted(r, through));
+  const shown = rest.filter((r) => r.fits.length > 0);
+  const base = { likeTheLog };
+
+  if (alive.length === 0) {
+    if (all.length === 0 || (apart !== undefined && (likeTheLog || shown.length === 0))) return null;
+    // Told of the place that explains most.
+    const best = shown.filter((r) => one === undefined || (kept(r) > kept(one) || (kept(one) <= 0 && !likeTheLog)) && unreached(g, r) === undefined).sort((a, b) => kept(b) - kept(a))[0];
+    return { ...base, at: best ?? one ?? shown[0] ?? rest[0]!, changed: true };
+  }
+  const reached = (r: Reading): boolean => upTo(r, through) === top;
+  const fit = alive.filter((r) => kept(r) > 0 || (reached(r) && r.fits.length > 0)).sort((a, b) => Number(reached(b)) - Number(reached(a)) || (reached(a) ? 0 : kept(b) - kept(a)) || a.first - b.first)[0];
+  // A receipt for what came right before them shows where they belong.
+  if (fit === undefined && apart !== undefined && !alive.some((r) => r.fits.length > 0)) return null;
+  const at = fit ?? (apart === undefined && one !== undefined && alive.includes(one) ? one : likeliest(alive)!);
+  if (at === one || one === undefined) {
+    const told = kept(at) > 0 ? undefined : (likeliest(rest.filter((r) => alive.includes(r))) ?? shown[0]);
+    return { ...base, at, changed: false, ...(told === undefined ? {} : { told }) };
+  }
+  // The files could be all that there are, with a change in them that looks like this.
+  const unread = !contradicted(one) && (one.noKey !== undefined || one.stops !== undefined);
+  return { ...base, at, changed: false, ...(likeTheLog || unread || kept(at) <= 0 ? { doubt: one } : {}) };
+}
+
+const likeliest = (some: readonly Reading[]): Reading | undefined => [...some].sort((a, b) => b.fits.length - a.fits.length || a.first - b.first)[0];
+
+// With which number the first of the files begins that no receipt reaches.
+export function unreached({ hashes, seams }: Pick<Given, "hashes" | "seams">, r: Reading): number | undefined {
+  const reached = Math.max(r.first - 1, ...[...r.looked.keys()].slice(-1).map(count));
+  return seams.map((s) => r.first + s).find((n, i) => (seams[i + 1] ?? hashes.length) > seams[i]! && n > reached);
+}
+
+const largest = (n: number): number => {
+  let k = 1;
+  while (k * 2 <= n) k *= 2;
+  return k;
+};
+
+// Whether the first entry given is the one that such a line names. Undefined without a key.
+function begins(g: Given, { first, firstLeaf }: FileStart): boolean | undefined {
+  const salt = g.salts.salt(first);
+  if (salt !== null && sealedLeaf(salt, g.hashes.at(0)).equals(firstLeaf)) return true;
+  const known = g.opening(first);
+  return known === undefined && salt === null ? undefined : known?.equals(firstLeaf) === true;
+}
+
+// Where in the log each of these files belongs, when some are missing or were named in another
+// order: at entry 1, or at a start that the proof file notes and that its first entry fits. No
+// receipt speaks against any of them there, and none runs into the next one. Undefined when there
+// is no such way. `full`: it ends right where the next one begins, given or not.
+export function lay(files: readonly Given[], starts: readonly FileStart[], signed: Signed, through: number, work: Work): { at: Start; full: boolean }[] | undefined {
+  const at = [...new Map([ONE, ...starts].map((s) => [s.first, s])).values()].sort((a, b) => a.first - b.first) as (Start | FileStart)[];
+  const roomAt = (i: number): number => (at[i + 1]?.first ?? Infinity) - at[i]!.first;
+  const can: number[][] = [];
+  for (const g of files) {
+    // First those where it leads to what is noted for the next file, last those where it doesn't.
+    const [good, full, short, odd]: [number[], number[], number[], number[]] = [[], [], [], []];
+    at.forEach((s, i) => {
+      const next = at[i + 1];
+      const room = roomAt(i);
+      if (g.hashes.length > room || !work.take(10) || ("firstLeaf" in s && s.first > 1 && begins(g, s) === false)) return;
+      const noted: Roots = new Map(next === undefined || g.hashes.length < room ? [] : [[next.first - 1, { root: tagged(new PartialTree(next.first - 1, next.before).root()), at: "" }]]);
+      const here = noted.size === 0 ? g : { ...g, open: false };
+      const r = readFrom(here, s, signed, work, noted);
+      if (!contradicted(r, through)) (r.like ? good : noted.size > 0 ? full : short).push(i);
+      else if (noted.size > 0 && !contradicted(readFrom(here, s, signed, work), through)) odd.push(i);
+    });
+    const mine = [...good, ...full, ...short, ...odd];
+    if (mine.length === 0) return undefined;
+    can.push(mine);
+  }
+  // Each to a start of its own.
+  const taken = new Map<number, number>();
+  const seat = (file: number, seen: Set<number>): boolean =>
+    [false, true].some((move) =>
+      can[file]!.some((i) => {
+        if (seen.has(i) || taken.has(i) !== move) return false;
+        seen.add(i);
+        if (move && !seat(taken.get(i)!, seen)) return false;
+        taken.set(i, file);
+        return true;
+      }),
+    );
+  if (!files.every((_, f) => seat(f, new Set()))) return undefined;
+  const out: { at: Start; full: boolean }[] = [];
+  for (const [i, f] of taken) out[f] = { at: at[i]!, full: files[f]!.hashes.length === roomAt(i) };
   return out;
 }

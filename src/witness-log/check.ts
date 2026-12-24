@@ -13,16 +13,16 @@ import { NoList, receiptPages, type WitnessReceipt } from "../witness.js";
 import { batchWarning, batchesAfter, twoAmong } from "./batches.js";
 import { OVERDUE_MS, compareWithBitcoin } from "./bitcoin.js";
 import { hashOfLine, type Erased } from "./erased.js";
-import { Entries, byName, readGiven, unknownKind, type FileEntries } from "./files.js";
+import { Entries, TooMuch, byName, ended, hasOlderName, joined, readGiven, unknownKind, withoutCr, type FileEntries, type Joined } from "./files.js";
 import { judgeReceipts, type InBatch, type Judged } from "./handover.js";
 import { oneHistory, type History } from "./history.js";
 import { KnownWitness, keyUnknown } from "./known.js";
-import { comparePart, type FileStart, type PartResult } from "./partial.js";
+import { Work, contradicted, hashesBefore, lay, place, unreached, upTo as reaches, type Apart, type FileStart, type Given, type Place, type Reading, type Signed, type Start } from "./partial.js";
 import { HEADLESS_ORACLE } from "./pins.js";
 import { evidenceBeside, proofFileFor, proofFileLogId, readEvidence, type Evidence } from "./prooffile.js";
 import { usableProofs } from "./proofs.js";
 import { checkAnchor, countOf, fetchAnchor, firstSeenNote, receiptFault, type AnchorAnswer } from "./receipt.js";
-import { conclude, escaped, inCommand, quoted, quotedTo, refused, type Finding } from "./say.js";
+import { conclude, errorText, escaped, inCommand, quoted, quotedTo, refused, type Finding } from "./say.js";
 import { SaltSource, checkHeader, logIdOf, readingKeyHash, sealInto, sealedLeaf, sessionIdOf, wholeTree, type Leaves, type LogHeader } from "./seal.js";
 import { objectHash, type Strings } from "./signed.js";
 import { EXIT, KEY_ENV, NAME_ENV, URL_ENV, WitnessLogError, chooseWitness, hasState, loadIdentity, parseLogId, readErasing, readPlace, realPath, stateDirFor, type Identity, type LogId, type WitnessChoice, type WitnessOptions } from "./state.js";
@@ -41,9 +41,6 @@ export interface CheckInput {
   files?: readonly FileStart[];
   // The number of the first entry given, as the owner's own folder has it.
   begins?: number | undefined;
-  // The same as the proof file says it of the newest file, when that alone was given. Only
-  // good for making an answer worse.
-  newestFrom?: number | undefined;
   // Receipts the log's owner kept. One the witness doesn't list is reported.
   kept?: readonly WitnessReceipt[];
   // Entries whose key the owner's proof file, or the log's own folder, says was erased.
@@ -68,8 +65,15 @@ export interface CheckInput {
   proofFile?: string;
   // Why the entries after these couldn't be read, when there are more.
   cut?: WitnessLogError | undefined;
-  // After how many of these entries another file begins.
+  // After how many of these entries another file begins, and what those files are called.
   seams?: readonly number[];
+  names?: readonly string[];
+  // How many of these entries stand before a file that isn't what was packed.
+  sure?: number;
+  // These aren't all of the files, but some that are looked at by themselves.
+  apart?: Apart | undefined;
+  // How much may still be computed.
+  work?: Work | undefined;
   // Told when the witness asks to wait: how long, and how many receipts it has listed, or null
   // when it was asked about its key.
   onWait?: ((ms: number, got: number | null) => void) | undefined;
@@ -136,6 +140,8 @@ interface Facts {
   predecessor?: { log_id: string; confirmed: boolean; exit?: number; verdict?: Verdict };
   // Something couldn't be read or asked, so that there may be more to find.
   incomplete?: true;
+  // Nothing certain shows that the first entry given is number `first`.
+  uncertain?: true;
 }
 
 export interface CheckResult extends Facts {
@@ -160,6 +166,7 @@ interface Seen {
   facts: Facts;
   found: Found[];
   notes: string[];
+  place?: Place | null | undefined;
 }
 
 const not = (exit: number, why: string, ...more: string[]): Found => ({ exit, verdict: "NOT CHECKED", first: `NOT CHECKED: ${why}`, more });
@@ -266,7 +273,8 @@ function age(facts: Facts, maxAgeMs: number): Found {
     : { exit: EXIT.ok, verdict: "NOT QUIET", first: `NOT QUIET: the newest receipt is from ${lastSeen}, ${ago(ms)} ago.` };
 }
 
-async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: Seen): Promise<void> {
+async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<void> {
+  const { facts, found, notes } = about;
   const { witness } = o;
   const { trouble } = list;
   const logId = `${o.id.kid}/${o.id.sessionId}`;
@@ -289,6 +297,7 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
     const { offline: _, ...rest } = seen.facts;
     if (against.length > 0) Object.assign(facts, rest);
     facts.incomplete = true;
+    if (seen.place !== undefined) about.place = seen.place;
     if (against.length > 0) notes.push(...seen.notes.filter((n) => n !== NOT_NOW));
     else name();
     found.push({ ...trouble, more: [`With the log's proof file, ${quoted(o.proofFile ?? "<log>.witness")}, it can be checked without the witness: --offline.`] }, ...against);
@@ -367,16 +376,18 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   if (used.length === 0) {
     if (contradiction !== undefined) found.unshift(says(""));
     found.push(not(EXIT.waiting, `the first receipt is for ${range(1, countOf(all[0]!))}, and --through ${upTo} stops before that. Entries that got their receipt together can only be compared together.`));
-    if (cut === undefined && o.entries.length < upTo) found.push({ exit: EXIT.shorter, verdict: "SHORTER", first: `SHORTER: the witness signed for ${s(top, "entry", "entries")}, the last on ${facts.lastSeen}; ${s(o.entries.length, "is", "are")} here, fewer than --through ${upTo} asks for. Ask the owner for the rest.` });
+    if (cut === undefined && (o.from ?? 1) - 1 + o.entries.length < upTo) found.push({ exit: EXIT.shorter, verdict: "SHORTER", first: `SHORTER: the witness signed for ${s(top, "entry", "entries")}, the last on ${facts.lastSeen}; ${s(o.entries.length, "is", "are")} here, fewer than --through ${upTo} asks for. Ask the owner for the rest.` });
     nothing();
     return early();
   }
   // Without any key only how many there are can be compared.
   const salts = o.salts ?? new SaltSource([]);
-  const got = compare(o, salts, used, history, logId);
+  const got = compare(o, salts, all, history, logId, upTo);
+  about.place = got.place;
+  if (got.place === null) return early();
   if (contradiction !== undefined) {
     const [a, b] = contradiction.receipts;
-    const says1 = (r: WitnessReceipt): string => `The receipt for ${range(1, countOf(r))} of ${r["received_at"]} ${got.fits(r) === undefined ? "can't be compared with what is here" : got.fits(r) ? "fits this log" : "doesn't fit this log"}. `;
+    const says1 = (r: WitnessReceipt): string => `The receipt for ${range(1, countOf(r))} of ${r["received_at"]} ${got.looked.get(r) === undefined ? "can't be compared with what is here" : got.looked.get(r) ? "fits this log" : "doesn't fit this log"}. `;
     found.unshift(says(o.salts === null ? "" : says1(a) + says1(b)));
   }
   const { first, through, entries: end } = got;
@@ -386,6 +397,7 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   const unreadable = upTo > end ? cut : undefined;
   const stops = later !== undefined || unreadable !== undefined;
   const until = later === undefined ? entries : later - 1;
+  const damaged = cut !== undefined && got.misfit !== undefined && countOf(got.misfit) > first - 1 + (o.sure ?? Infinity);
   const openTail = got.openTail && upTo > end;
   Object.assign(facts, { first, entries, coveredThrough: through, notCovered: Math.max(0, entries - through) + (openTail ? 1 : 0), ...(got.fit === undefined ? {} : { lastFit: got.fit }) });
   const fitting = got.fit === undefined || through < first ? "" : ` ${Range(first, through)} ${first === through ? "fits" : "fit"} the receipt of ${got.fit["received_at"]}.`;
@@ -393,7 +405,8 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   const from = Math.min(o.from ?? 1, first);
   const missing = first > from;
   const older = missing ? ` ${Range(from, first - 1)} ${from === first - 1 ? "is" : "are"} not in the files you gave.` : "";
-  const where = got.told === undefined ? [] : [`The proof file says that the first entry given is number ${got.told}. Nothing signed shows that. If it is so, ${range(1, got.told - 1)} ${got.told === 2 ? "is" : "are"} in older files: ask for those.${got.against?.misfit === undefined ? "" : ` But then something in ${range(got.against.through + 1, countOf(got.against.misfit))} was changed, removed, added or moved after ${got.against.misfit["received_at"]}.`}`];
+  const { told } = got.place;
+  const where = told === undefined ? [] : [`The proof file says that the first entry given is number ${told.first}. Nothing signed shows that. If it is so, ${range(1, told.first - 1)} ${told.first === 2 ? "is" : "are"} in older files: ask for those.${changedIn(told, upTo) === undefined ? "" : ` But then something in ${changedIn(told, upTo)}.`}`];
   const { gone, still, away, silent } = announcements(o.entries, logId, { first, end, until, through }, all.filter((r) => countOf(r) <= through && !got.voided.has(r)), top);
   if (still.length > 0) facts.announcedNotErased = still;
   if (away.length > 0) facts.announcedNotGiven = away;
@@ -401,12 +414,14 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   const unchanged = `${range(first, through)} ${first === through ? "is" : "are"} unchanged${taken.length === 0 ? "" : `, but for ${spans(taken)}, which the log's owner erased`}`;
   const difference = (r: WitnessReceipt): number | undefined => (o.known === undefined || first > 1 ? undefined : firstDifference(o, o.known, logId, r));
 
-  if (stops) {
+  if (stops || damaged) {
     facts.incomplete = true;
     const rest = through < until && through >= first ? ` ${Range(through + 1, until)} ${through + 1 === until ? "is" : "are"} covered only together with what comes after.` : "";
     const result = got.misfit !== undefined ? ` ${Range(first, until)} ${first === until ? "was" : "were"} compared: not what the witness saw.` : through < first ? " No entry before that could be compared." : ` ${Range(first, through)} ${first === through ? "was" : "were"} compared: unchanged${taken.length === 0 ? "" : `, but for ${spans(taken)}, which the log's owner erased`}.${rest}`;
     if (later !== undefined) found.push(not(EXIT.unreadable, `${unknownKind(later)}${result} Update the package, and ask the owner.`));
-    if (unreadable !== undefined) found.push({ ...unreadable, first: `${unreadable.first}${later === undefined ? result : ""}` });
+    // What was read of a file that isn't what was packed can be the damage.
+    if (damaged) found.push({ ...cut!, first: `${cut!.first} What can be read of it isn't what the witness saw: something in ${changedIn(got.place.at, upTo)}, or the damage did that.` });
+    else if (unreadable !== undefined) found.push({ ...unreadable, first: `${unreadable.first}${later === undefined ? result : ""}` });
   }
   if (still.length > 0) {
     const by = [...new Set(still.map((e) => e.notice!.entry))].sort((a, b) => a - b);
@@ -423,6 +438,19 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
     notes.push(`${Spans(by)} ${by.length === 1 ? "says" : "say"} that ${spans(which, true)} ${which.length === 1 ? "was" : "were"} erased. ${which.length === 1 ? "That one isn't" : "Those aren't"} in the files you gave.`);
   }
 
+  if (got.limited) {
+    const so = [got.place.at, ...(told === undefined ? [] : [told])].map((r) => changedIn(r, upTo)).find((c) => c !== undefined);
+    found.push({ ...stopped(new TooMuch("comparing all this with the receipts takes more work than a check does")), more: so === undefined ? [] : [`As far as it was compared, something in ${so}.`] });
+    facts.incomplete = true;
+    return early();
+  }
+  const { doubt } = got.place;
+  if (doubt !== undefined) {
+    facts.uncertain = true;
+    found.push({ exit: EXIT.shorter, verdict: "SHORTER", first: inDoubt(got.place.at, doubt, { upTo, unchanged, gone: Math.max(0, entries - through) }), more: ["Ask whether these are all of the log's files. If they are, the owner has to explain it. If they aren't, check again with all of them, oldest first."] });
+    return early();
+  }
+  if (damaged) return early();
   if (got.misfit !== undefined) {
     const n = countOf(got.misfit);
     const at = got.misfit["received_at"]!;
@@ -469,8 +497,8 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
       verdict: "SHORTER",
       first: fine
         ? `SHORTER: ${unchanged}, and the witness signed for ${top}, the last on ${facts.lastSeen}. This copy may be older than that, or its end was cut off, or somebody else put more on record with this log's key. Ask the owner for the rest.${rest}${older}`
-        : `SHORTER: the witness signed for ${s(top, "entry", "entries")}, the last on ${facts.lastSeen}; ${s(entries, "is", "are")} here. This copy may be older than that, only some of the log's files were given, entries were removed, or somebody else put more on record with this log's key. Ask the owner for the rest.`,
-      more: [...(same === undefined || same > entries ? [] : [`The first difference is at entry ${same}.`]), AHEAD, ...(got.misfit === undefined ? where : [])],
+        : `SHORTER: the witness signed for ${s(top, "entry", "entries")}, the last on ${facts.lastSeen}; ${s(entries, "is", "are")} here. This copy may be older than that, only some of the log's files were given, entries were removed, or somebody else put more on record with this log's key. Ask the owner for the rest.${told === undefined || changedIn(told, upTo) === undefined ? "" : ` ${where[0]!}`}`,
+      more: [...(same === undefined || same > entries ? [] : [`The first difference is at entry ${same}.`]), AHEAD, ...(got.misfit === undefined && (fine || told === undefined || changedIn(told, upTo) === undefined) ? where : [])],
     });
   }
   if (got.misfit !== undefined || o.salts === null) return early();
@@ -518,6 +546,8 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   if (longest !== undefined && longest !== widest) facts.longest = longest;
   notes.push(`${Range(first, through)} ${first === through ? "was" : "were"} on record by ${seenAt}. ${s(all.length, "receipt")}.`);
   if (upTo < Math.max(top, end)) notes.push(`As --through ${upTo} asked, nothing after entry ${upTo} was looked at. The witness signed for ${top}.`);
+  const apart = unreached({ hashes: o.entries, seams: o.seams ?? [] }, got.place.at);
+  if (apart !== undefined) notes.push(`Nothing in ${quoted(o.names?.[(o.seams ?? []).lastIndexOf(apart - first) + 1])} was compared: no receipt reaches it.`);
   if (first > 1 && !missing) notes.push(`${Range(1, first - 1)} ${first === 2 ? "is" : "are"} not in the files you gave. As --from ${o.from} asked, that doesn't count.`);
   const start = first === 1 ? firstSeenNote(all[0]!) : undefined;
   if (start !== undefined) notes.push(start);
@@ -751,11 +781,12 @@ function announced(gone: readonly ErasedFact[], top: number): string[] {
 }
 
 interface Compared {
+  place: Place;
   first: number;
   through: number; // the last entry that a receipt covers and that is unchanged; first-1 when none is
   entries: number; // the number of the last entry given
-  // Whether a receipt fits the entries given, or undefined when it is for more than those.
-  fits(r: WitnessReceipt): boolean | undefined;
+  // Of every receipt that was reached, whether the entries fit it.
+  looked: ReadonlyMap<WitnessReceipt, boolean>;
   fit?: WitnessReceipt | undefined;
   misfit?: WitnessReceipt | undefined;
   noKey?: number | undefined;
@@ -766,79 +797,67 @@ interface Compared {
   openTail: boolean;
   // The leaves that didn't come from an entry given here.
   leaves: Leaves;
-  // Where the proof file says that the files given begin, when nothing else shows it.
-  told?: number | undefined;
-  // What the receipts say against the entries if they begin there.
-  against?: PartResult;
+  // Something wasn't compared, because it takes too long.
+  limited: boolean;
 }
 
-// The entries against every receipt in order, from entry 1; when that doesn't fit, from
-// where a rotated log's file is noted to begin. That note is the owner's word: it counts
-// only when an entry given here then fits a receipt.
-function compare(o: CheckInput, salts: SaltSource, all: readonly WitnessReceipt[], history: History, logId: string): Compared {
+// Entries for partial.ts.
+function givenOf(o: Pick<CheckInput, "erased" | "seams">, longer: Entries, open: boolean, salts: SaltSource, logId: string): Given {
   // An erased entry's leaf is the one its line states. Where the owner's own records say
   // that an entry was erased and the file has anything else, that can fit no receipt.
+  const other = (n: number, first: number): Buffer | undefined => (o.erased?.has(n) === true && salts.salt(n) === null ? longer.at(n - first) : undefined);
   const known = new Map<number, Leaves>();
   const leaves = (first: number): Leaves => {
     if (known.has(first)) return known.get(first)!;
-    const out = new Map<number, { leaf: Buffer }>(o.entries.marks(first, logId).erased);
-    for (const n of o.erased?.keys() ?? []) if (!out.has(n) && n >= first && n < first + o.entries.length && salts.salt(n) === null) out.set(n, { leaf: o.entries.at(n - first) });
+    const out = new Map<number, { leaf: Buffer }>(longer.marks(first, logId).erased);
+    for (const n of o.erased?.keys() ?? []) if (!out.has(n) && n >= first && n < first + longer.length && other(n, first) !== undefined) out.set(n, { leaf: longer.at(n - first) });
     known.set(first, out);
     return out;
   };
-  const laters = new Map<number, number | undefined>();
-  const later = (first: number): number | undefined => {
-    if (!laters.has(first)) laters.set(first, o.entries.marks(first, logId).later);
-    return laters.get(first);
-  };
-  const tree = new LogTree();
-  const top = countOf(all.at(-1)!);
-  // What no receipt covers needs no hash.
-  const noKey = atOnce(sealInto(tree, o.entries.slice(0, Math.min(top, o.entries.length)), salts, leaves(1))) ?? undefined;
+  return { hashes: longer, open, seams: o.seams ?? [], salts, leaves, opening: (first) => longer.marks(first, logId).erased.get(first)?.leaf ?? other(first, first), stops: (first) => longer.marks(first, logId).later };
+}
+
+const signedBy = (receipts: readonly WitnessReceipt[], { contradictions }: History): Signed => ({ receipts, contradictions: contradictions.map((c) => c.receipts) });
+
+// The entries against every receipt in order, from wherever they can begin (partial.ts).
+function compare(o: CheckInput, salts: SaltSource, receipts: readonly WitnessReceipt[], history: History, logId: string, through: number): Compared | { place: null } {
   // A log that lost only its final newline: the last line counts when a receipt says so.
-  const tail = o.unfinished.at(-1) === 13 ? o.unfinished.subarray(0, -1) : o.unfinished;
-  let openTail = tail.length > 0;
-  let entries = o.entries.length;
-  const longer = o.entries.slice(0);
-  longer.take([tail]);
-  const t = new LogTree();
-  if (openTail && top === entries + 1 && noKey === undefined && atOnce(sealInto(t, longer, salts, longer.marks(1, logId).erased)) === null) {
-    if (all.some((r) => countOf(r) === top && r["last_entry_hash"] === tagged(t.root()))) {
-      tree.add(t.leaf(entries));
-      entries++;
-      openTail = false;
-      o.entries = longer;
-    }
-  }
-  const unknown = later(1);
-  const fits = (r: WitnessReceipt): boolean | undefined => (countOf(r) > tree.size || countOf(r) >= (unknown ?? Infinity) ? undefined : tagged(tree.root(countOf(r))) === r["last_entry_hash"]);
-  // Of two receipts that contradict each other, the one that this log doesn't fit says nothing
-  // against it when it fits the other.
-  const voided = new Set(history.contradictions.flatMap(({ receipts: [a, b] }) => (fits(a) === true && fits(b) !== true ? [b] : fits(b) === true && fits(a) !== true ? [a] : [])));
-  const out: Compared = { first: 1, through: 0, entries, fits, noKey, later: unknown, voided, openTail, leaves: leaves(1) };
-  for (const r of all) {
-    const ok = voided.has(r) ? null : fits(r);
-    if (ok === undefined) break;
-    if (ok === null) continue;
-    if (!ok) {
-      out.misfit = r;
-      break;
-    }
-    out.through = countOf(r);
-    if (out.fit === undefined || out.through > countOf(out.fit)) out.fit = r;
-  }
-  if ((out.misfit === undefined && (top <= entries || unknown !== undefined)) || (o.files ?? []).length === 0) return out;
-  const part = comparePart(Array.from({ length: o.entries.length }, (_, i) => o.entries.at(i)), salts, o.files!, all, leaves, later, false);
-  if (part === null || part.first === 1) return out;
-  // Files often begin alike. A reading that no receipt contradicts, with entries that one fits,
-  // goes before any that is contradicted: else an honest file, taken for another one of the
-  // log's, would read as changed.
-  const fine = part.misfit === undefined && part.through >= part.first;
-  if (part.misfit !== undefined && out.misfit === undefined && (out.through > 0 || part.first !== (o.begins ?? o.newestFrom))) return { ...out, told: part.first, against: part };
-  if (part.through < part.first && part.misfit === undefined && part.first !== o.begins) return { ...out, told: part.first };
-  const better = fine && (out.misfit !== undefined || part.through === top);
-  if (!better && out.through > 0 && part.through - part.first + 1 <= out.through) return out;
-  return { ...out, first: part.first, through: part.through, entries: part.entries, fit: all.find((r) => countOf(r) === part.through), misfit: part.misfit, noKey: part.noKey, later: later(part.first), leaves: leaves(part.first) };
+  const tail = withoutCr(o.unfinished);
+  const open = tail.length > 0;
+  const longer = open ? o.entries.slice(0) : o.entries;
+  if (open) longer.take([tail]);
+  const work = o.work ?? new Work();
+  const given = givenOf(o, longer, open, salts, logId);
+  const found = place(given, o.files ?? [], signedBy(receipts, history), through, work, o.apart);
+  if (found === null) return { place: null };
+  const { at } = found;
+  if (at.closed) o.entries = longer;
+  const until = reaches(at, through);
+  return {
+    place: found, first: at.first, through: until, entries: at.entries, looked: at.looked, voided: at.voided,
+    fit: until < at.first ? undefined : at.fits.find((r) => countOf(r) === until), misfit: contradicted(at, through) ? at.misfit : undefined,
+    noKey: at.noKey, later: at.stops, openTail: open && !at.closed, leaves: given.leaves(at.first), limited: work.over,
+  };
+}
+
+// "entries 4 to 6 was changed, ... after <time>", when a receipt contradicts these entries there.
+function changedIn(r: Reading, through: number): string | undefined {
+  return contradicted(r, through) ? `${range(reaches(r, through) + 1, countOf(r.misfit!))} was changed, removed, added or moved after ${r.misfit!["received_at"]}` : undefined;
+}
+
+// What the first line says when the files given can be all that there are, with a change in them,
+// or only the newer ones: nothing signed tells the two apart.
+function inDoubt(at: Reading, one: Reading, n: { upTo: number; unchanged: string; gone: number }): string {
+  const { first } = at;
+  const through = reaches(at, n.upTo);
+  const older = `${range(1, first - 1)} ${first === 2 ? "is" : "are"} not in the files you gave`;
+  const so = through >= first ? `${n.unchanged}${n.gone > 0 ? `, ${s(n.gone, "entry", "entries")} after ${through} NOT COVERED,` : ""} and ${older}` : `${older}, and no receipt reaches those that are`;
+  const change = changedIn(one, n.upTo);
+  const otherwise = change !== undefined ? `something in ${change}`
+    : one.noKey !== undefined ? `the reading key for entry ${one.noKey} is missing, and nothing from there on was compared`
+    : one.stops !== undefined ? `entry ${one.stops} is a line of a kind that this version doesn't know, and nothing from there on was compared`
+    : `${reaches(one, n.upTo) > 0 ? `${range(1, reaches(one, n.upTo))} ${reaches(one, n.upTo) === 1 ? "is" : "are"} unchanged and ` : ""}what comes after ${one.entries} is missing`;
+  return `SHORTER: where these entries begin isn't certain. If the first is entry ${first}, as the proof file says, ${so}. If it is entry 1, ${otherwise}.`;
 }
 
 export interface CheckRequest extends Pick<CheckInput, "through" | "from" | "maxAgeMs" | "bitcoin" | "offline" | "onWait"> {
@@ -855,6 +874,8 @@ export interface CheckRequest extends Pick<CheckInput, "through" | "from" | "max
   before?: readonly string[] | undefined;
   // Reads files of any size.
   noLimits?: boolean | undefined;
+  // How much this check and those of the logs before this one may still compute.
+  work?: Work | undefined;
   // Another witness than Headless Oracle's, which only whoever checks can name.
   witness?: WitnessOptions | undefined;
   // The one to ask in any case. Only for what the log's owner does with their own log: they go
@@ -923,8 +944,11 @@ export async function checkFiles(q: CheckRequest): Promise<FilesResult> {
   const real = q.paths.map(realPath);
   const twice = q.paths.find((_, i) => real.indexOf(real[i]!) !== i);
   if (twice !== undefined) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: ${quoted(twice)} was named twice. Name each of the log's files once, oldest first.`);
-  return checkOne(q, new Set(), true);
+  // An owner's own log takes as long as it takes.
+  return checkOne({ ...q, work: new Work(q.noLimits === true || q.chosen !== undefined ? Infinity : MAX_WORK) }, new Set(), true);
 }
+// Entries put into a tree: about half a minute. A log of three million fits.
+const MAX_WORK = 4_000_000;
 
 // What there is beside the entries: the proof file, and without an ID given the log's own
 // private folder, which a file handed over with the log may not stand in for.
@@ -943,7 +967,7 @@ interface Beside {
 // `home`: the file that the proof file lies beside.
 function readBeside(q: CheckRequest, home: string, last?: Beside): Beside {
   const faults = blank();
-  const st = statSync(q.receipts ?? proofFileFor(home), { throwIfNoEntry: false });
+  const st = attempt(() => statSync(q.receipts ?? proofFileFor(home)));
   const read = `${st?.ino} ${st?.mtimeMs} ${st?.size}`;
   if (last !== undefined && last.own === undefined && last.read === read) return last;
   const fault = (exit: number, why: string): void => void faults.found.push(not(exit, why));
@@ -1000,9 +1024,7 @@ const SETTLE_MS = 300;
 async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): Promise<FilesResult> {
   const log = q.paths.at(-1)!;
   for (const p of q.paths) if (!existsSync(p)) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(p)}.`);
-  // The newest file is the one that the proof file belongs to by its name, also when another
-  // was named last.
-  const home = (q.receipts !== undefined ? q.paths.find((p) => proofFileFor(p) === resolve(q.receipts!)) : hasEvidence(log) ? log : q.paths.find((p) => hasEvidence(p) && (q.id === undefined || idBeside(p) === q.id))) ?? log;
+  const { home, newest } = newestOf(q);
   const dir = stateDirFor(home);
   let beside = readBeside(q, home);
   const { id } = beside;
@@ -1013,54 +1035,56 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
   // The witness first, then the files: so nothing that was written in between reads as missing.
   const list = await listOf(witness, id, q);
   const listed = new Set(list.rows.map((r) => (r as WitnessReceipt | null)?.["signature"]));
-  let files: FileEntries[] = [];
-  let seen: Seen;
+  let runs: Run[];
   for (let again = false; ; again = true) {
-    files = [];
-    for (const [i, p] of q.paths.entries()) files.push(await readGiven(p, i < q.paths.length - 1, q.noLimits !== true));
+    const files: NamedFile[] = [];
+    const count = { entries: 0 };
+    for (const path of q.paths) files.push({ path, ...(await readGiven(path, false, q.noLimits !== true && q.chosen === undefined, count)) });
     beside = readBeside(q, home, beside);
     const { ev, own, salts, erased, faults } = beside;
     const conflict = witness.learnGiven(ev?.handovers ?? []);
-    const against = (given: readonly FileEntries[], noAnchor = false): Promise<Seen> => {
-      const entries = new Entries();
-      const seams: number[] = [];
-      for (const [i, f] of given.entries()) {
-        if (i > 0) seams.push(entries.length);
-        entries.append(f.hashes);
-      }
+    const begins = own !== undefined && q.paths.length === 1 ? attempt(() => readPlace(dir).start + 1) : undefined;
+    const starts = [...(ev?.files ?? []), ...(begins === undefined || begins < 2 || ev?.files.some((f) => f.first === begins) === true ? [] : ownStart(own!, dir, begins))];
+    // `plain`: whatever whoever checks wants to look at.
+    const against: Against = async (given, { plain = false, noAnchor = plain, apart } = {}) => {
+      const all = joined(given);
       const known = own === undefined ? undefined : attempt(() => keptContents(dir));
-      return compared({
-        ...q, noAnchor, id, witness, entries, seams, unfinished: given.at(-1)!.unfinished, salts, erased, proofFile: basename(q.receipts ?? proofFileFor(home)),
-        cut: given.at(-1)!.fault,
+      const seen = await compared({
+        ...q, ...(plain ? { from: undefined, through: undefined } : {}), noAnchor, id, witness, salts, erased, apart, begins,
+        entries: all.hashes, seams: all.seams, names: given.map((f) => basename(f.path)), unfinished: all.unfinished, sure: all.sure, cut: all.fault, proofFile: basename(q.receipts ?? proofFileFor(home)), files: starts,
         // One that came after the witness was asked can't be in its list.
-        ...(ev === null ? {} : { kept: ev.receipts.filter((r) => q.offline === true || before.has(r["signature"]) || listed.has(r["signature"])), proofs: ev.proofs, files: ev.files, statements: ev.statements }),
+        ...(ev === null ? {} : { kept: ev.receipts.filter((r) => q.offline === true || before.has(r["signature"]) || listed.has(r["signature"])), proofs: ev.proofs, statements: ev.statements }),
         ...(known === undefined ? {} : { known }),
-        ...(q.paths.length === 1 && (q.receipts === undefined || proofFileFor(home) === resolve(q.receipts)) ? { newestFrom: ev?.files.at(-1)?.first } : {}),
-        begins: own !== undefined && q.paths.length === 1 ? attempt(() => readPlace(dir).start + 1) : undefined,
       }, list);
+      return { all, seen };
     };
     const broken = files.findIndex((f) => f.fault !== undefined);
-    let order: string[] | null = null;
-    if (broken >= 0) seen = await aroundBroken(files, broken, against);
-    else {
-      seen = await against(files);
-      order = await otherOrder(q, home, files, seen, beside, against);
-      if (order !== null) {
-        const other = order.map((p) => files[q.paths.indexOf(p)]!);
-        files = other;
-        const { facts } = await against(files, true);
-        seen = { facts, found: [{ exit: EXIT.usage, verdict: "NOT CHECKED", first: `NOT CHECKED: the files look to be in the wrong order: in another order the entries fit the witness's receipts. Name them oldest first, so: ${order.map(inCommand).join(" ")}` }], notes: [] };
-      }
-    }
+    const laid = (some: readonly NamedFile[], { place, facts }: Seen): Laid | undefined =>
+      place?.changed !== true || salts === null ? undefined : layOut(some, starts, signedBy(facts.used!, oneHistory(facts.used!)), q.through ?? Infinity, q.work!, (f) => {
+        const tail = withoutCr(f.unfinished);
+        const longer = f.hashes.slice(0);
+        if (tail.length > 0) longer.take([tail]);
+        return givenOf({ erased }, longer, tail.length > 0, salts, logId);
+      });
+    // The files that belong together, and each by itself when the receipts don't fit them so.
+    const judged = async (some: readonly NamedFile[], how?: How): Promise<Run[]> => {
+      const run = await against(some, how);
+      const l = laid(some, run.seen);
+      const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, l?.order) : undefined;
+      return other !== undefined ? [other] : l === undefined ? [run] : ((await apart(some, l, run, against)) ?? [run]);
+    };
+    runs = broken >= 0 && broken < files.length - 1 ? await aroundBroken(files, judged, q.through) : await judged(files);
+    const { seen } = runs[0]!;
     // A proof file that can't be read is why there are no receipts to check with.
-    if (q.offline === true && faults.found.length > 0) seen.found = seen.found.filter((f) => f.exit !== EXIT.usage || order !== null || broken >= 0);
+    if (q.offline === true && faults.found.length > 0) seen.found = seen.found.filter((f) => f.exit !== EXIT.usage || (seen.facts.receipts ?? 0) > 0);
     seen.found.unshift(...faults.found);
     if (conflict !== null) seen.found.push(stopped(conflict));
     if (conflict !== null || faults.found.length > 0) seen.facts.incomplete = true;
-    if (again || order !== null || q.offline === true || !seen.found.some((f) => (f.exit === EXIT.shorter && seen.facts.witnessed! > seen.facts.entries) || (f.exit === EXIT.readingKey && salts !== null))) break;
+    if (again || seen.found.some((f) => f.exit === EXIT.usage) || q.offline === true || !seen.found.some((f) => (f.exit === EXIT.shorter && seen.facts.witnessed! > seen.facts.entries) || (f.exit === EXIT.readingKey && salts !== null))) break;
     await new Promise((r) => setTimeout(r, SETTLE_MS));
   }
   const { own, header } = beside;
+  const [{ all, seen }] = runs as [Run];
   const { facts, found, notes } = seen;
   if (own !== undefined) {
     await part(seen, () => {
@@ -1075,15 +1099,131 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
       else if (warning !== null) notes.push(warning.text);
     });
   }
-  const closing = header === undefined ? undefined : await part(seen, () => closingOf(files, header, q.through ?? Infinity, seen));
-  await part(seen, () => goOnFrom(q, id, witness, files, own, visited, seen));
+  let closing: Closing | undefined;
+  if (header !== undefined) for (const run of runs) if (run.seen.place != null && run.seen.place.doubt === undefined) closing = (await part(seen, () => closingOf(run, header, q.through ?? Infinity, seen))) ?? closing;
+  await part(seen, () => goOnFrom(q, id, witness, all.first, own, visited, seen));
   if (asked) {
-    for (const b of (await part(seen, () => logsIn(q.before ?? []))) ?? []) {
-      if (b.logId === logId || !visited.has(b.logId)) found.push(await notBefore(q, b, logId, facts));
+    for (const b of logsIn(q.before ?? [])) {
+      if (b.fault !== undefined) found.push(stopped(b.fault));
+      else if (b.logId === logId || !visited.has(b.logId!)) found.push(...(await notBefore(q, b, logId, facts)));
     }
   }
   if (!isPinned(witness)) notes.push(witnessLine(witness));
   return { ...finish(seen), id, witness, closing };
+}
+
+type NamedFile = FileEntries & { path: string };
+// Files that were read as one, and what that gave.
+interface Run {
+  all: Joined;
+  seen: Seen;
+}
+type How = { plain?: boolean; noAnchor?: boolean; apart?: CheckInput["apart"] };
+type Against = (given: readonly NamedFile[], how?: How) => Promise<Run>;
+
+// Where each file belongs by itself.
+interface Laid {
+  order: string[];
+  // Those that follow each other without a gap, and where the first of them begins.
+  parts: { files: NamedFile[]; at: Start }[];
+  // Files that hold no more than another one begins with.
+  copies: { path: string; of: string }[];
+}
+
+function layOut(files: readonly NamedFile[], starts: readonly FileStart[], signed: Signed, through: number, work: Work, givenBy: (f: NamedFile) => Given): Laid | undefined {
+  let some = files.filter((f) => f.hashes.length > 0 || f.unfinished.length > 0).map((file) => ({ file, given: givenBy(file) }));
+  if (some.length < 2) return undefined;
+  const copies: Laid["copies"] = [];
+  let at = lay(some.map((x) => x.given), starts, signed, through, work);
+  if (at === undefined) {
+    // The newest file, copied before it was rotated, beside what it became.
+    some = some.filter(({ file, given: { hashes } }, i) => {
+      const of = some.find((x, k) => k !== i && (x.given.hashes.length > hashes.length || (x.given.hashes.length === hashes.length && k < i)) && hashes.sameUpTo(x.given.hashes) === hashes.length);
+      if (of !== undefined) copies.push({ path: file.path, of: of.file.path });
+      return of === undefined;
+    });
+    at = copies.length === 0 ? undefined : lay(some.map((x) => x.given), starts, signed, through, work);
+  }
+  if (at === undefined) return undefined;
+  const sorted = some.map((x, i) => ({ ...x, ...at[i]! })).sort((a, b) => a.at.first - b.at.first);
+  const parts: Laid["parts"] = [];
+  let next = NaN;
+  for (const x of sorted) {
+    const file = x.full ? { ...x.file, ...ended(x.file) } : x.file;
+    if (x.at.first === next) parts.at(-1)!.files.push(file);
+    else parts.push({ files: [file], at: x.at });
+    next = x.at.first + x.given.hashes.length;
+  }
+  const order = sorted.map((x) => x.file.path);
+  return { order: [...order, ...files.map((f) => f.path).filter((p) => !order.includes(p) && !copies.some((c) => c.path === p))], parts, copies };
+}
+
+// The answer when each file fits by itself, and together they don't as they were given: some are
+// missing between them, or they were named in another order, or one was given twice. `given`: what
+// the receipts say of them as they were given.
+async function apart(files: readonly NamedFile[], { order, parts, copies }: Laid, given: Run, against: Against): Promise<Run[] | undefined> {
+  const runs: Run[] = [];
+  for (const { files: some, at } of parts) {
+    const run = await against(some, { noAnchor: true, apart: { at } });
+    if (run.seen.place?.changed !== false || run.seen.facts.incomplete === true) return undefined;
+    runs.push(run);
+  }
+  const { found, notes, facts, place } = given.seen;
+  const spots = runs.map(({ seen: { facts: f } }) => f);
+  const top = facts.witnessed!;
+  const gone: string[] = [];
+  let next = 1;
+  for (const f of [...spots, { first: top + 1, entries: top }]) {
+    if (f.first > next) gone.push(range(next, f.first - 1));
+    next = f.entries + 1;
+  }
+  const fine = spots.filter((f) => f.coveredThrough >= f.first).map((f) => range(f.first, f.coveredThrough));
+  const and = (x: readonly string[]): string => (x.length < 2 ? x.join("") : `${x.slice(0, -1).join(", ")} and ${x.at(-1)!}`);
+  const up = (x: string): string => x[0]!.toUpperCase() + x.slice(1);
+  const wrong = changedIn(place!.at, Infinity)!;
+  const unlike = files.map((f) => f.path).filter((p) => order.includes(p)).join("\0") !== order.join("\0");
+  const so = `${fine.length === 0 ? "" : ` ${up(and(fine))} ${fine.length === 1 && !fine[0]!.startsWith("entries") ? "is" : "are"} unchanged.`}${spots.some((f) => f.coveredThrough < f.entries) ? " What else is here can't be compared: no receipt is for just that." : ""}`;
+  const all = `If ${gone.length > 0 ? "these are all of the log's files" : "they were given as they should be"}, something in ${wrong}.`;
+  const rename = ` Name them oldest first, so: ${order.map(inCommand).join(" ")}`;
+  const more = copies.map((c) => `${quoted(basename(c.path))} holds nothing but what ${quoted(basename(c.of))} begins with. It looks like an older copy of the same file: leave it out.`);
+  const first: Found = gone.length > 0
+    ? { exit: EXIT.shorter, verdict: "SHORTER", first: `SHORTER: ${and(gone)} of the log ${gone.length === 1 && !gone[0]!.startsWith("entries") ? "isn't" : "aren't"} in the files you gave, by what the proof file says of where each begins.${so} ${all}`, more: ["Ask for the files that are missing, and check all of them together, oldest first.", ...more] }
+    : not(EXIT.unreadable, `the files don't fit as they were given, and each by itself does.${so}${copies.length > 0 ? ` ${more.join(" ")}` : ""}${unlike ? rename : ""}. ${all}`);
+  const main = runs[0]!;
+  const others = runs.flatMap((r) => r.seen.found).filter((f) => f.exit === EXIT.changed || f.first.startsWith(`${BUT}NOT ERASED`));
+  const erased = runs.flatMap((r) => r.seen.facts.erased ?? []);
+  main.seen = {
+    facts: { ...main.seen.facts, ...(erased.length > 0 ? { erased } : {}), uncertain: true },
+    place: main.seen.place,
+    found: [first, ...(unlike && gone.length > 0 ? [not(EXIT.usage, `the files weren't named in the log's order.${rename}`)] : []), ...found.filter((f) => f.exit !== EXIT.changed && f.exit !== EXIT.shorter), ...others],
+    notes: [...notes.filter((n) => !ERASED_NOTE.test(n)), ...runs.flatMap((r) => r.seen.notes.filter((n) => ERASED_NOTE.test(n)))],
+  };
+  return runs;
+}
+
+const hasEvidence = (log: string): boolean => existsSync(proofFileFor(log)) || hasState(stateDirFor(log));
+const idBeside = (log: string): string | undefined => attempt(() => proofFileLogId(proofFileFor(log)));
+
+// `home`: the file that the proof file lies beside, or the last one. `newest`: the path of the
+// log's newest file by the proof file's own name, when that tells it. That file needn't be given.
+function newestOf(q: CheckRequest): { home: string; newest?: string } {
+  const log = q.paths.at(-1)!;
+  if (q.receipts === undefined) {
+    const home = hasEvidence(log) ? log : q.paths.find((p) => hasEvidence(p) && (q.id === undefined || idBeside(p) === q.id));
+    return home === undefined ? { home: log } : { home, newest: home };
+  }
+  const home = q.paths.find((p) => proofFileFor(p) === resolve(q.receipts!)) ?? q.paths.find((p) => `${basename(p)}.witness` === basename(q.receipts!));
+  return { home: home ?? log, ...(home !== undefined ? { newest: home } : q.receipts.endsWith(".witness") ? { newest: q.receipts.slice(0, -".witness".length) } : {}) };
+}
+
+// Where the log's newest file begins, from the owner's own record of the entries before it.
+function ownStart(own: Identity, dir: string, first: number): FileStart[] {
+  const known = attempt(() => keptContents(dir));
+  if (known === undefined || known.length < first) return [];
+  const tree = new LogTree();
+  const upTo = known.slice(0, first);
+  const none = atOnce(sealInto(tree, upTo, own.salts, new Map([...own.erased.keys()].map((n) => [n, { leaf: known.at(n - 1) }]))));
+  return none === null ? [{ first, before: hashesBefore(tree, first), firstLeaf: tree.leaf(first - 1) }] : [];
 }
 
 // What the owner's own folder says, when it can be read. What is wrong with it is said elsewhere.
@@ -1095,95 +1235,117 @@ function attempt<T>(work: () => T): T | undefined {
   }
 }
 
-// Files of which one can't be read to its end. What comes before that place is compared as
-// usual. What comes after the last such file is compared too, and counts against the log only
-// when a receipt shows where it belongs.
-async function aroundBroken(files: readonly FileEntries[], broken: number, against: (given: readonly FileEntries[], noAnchor?: boolean) => Promise<Seen>): Promise<Seen> {
-  const seen = await against(files.slice(0, broken + 1));
-  const later = files.slice(files.reduce((n, f, i) => (f.fault === undefined ? n : i), broken) + 1);
-  for (const f of files.slice(broken + 1)) if (f.fault !== undefined) seen.found.push(stopped(f.fault));
-  if (later.length === 0) return seen;
-  const { facts, found } = await against(later, true);
-  if (facts.first > 1 && facts.coveredThrough >= facts.first) {
-    const changed = found.filter((f) => f.exit === EXIT.changed);
-    seen.found.push(...changed);
-    if (changed.length === 0) seen.notes.push(`After that file: ${range(facts.first, facts.coveredThrough)} ${facts.first === facts.coveredThrough ? "is" : "are"} what the witness saw${facts.erased === undefined ? "" : `, but for ${spans(facts.erased.map((e) => e.entry), true)}, which the log's owner erased`}.`);
-  } else seen.notes.push("Nothing shows where the entries after that file belong, so they were not compared.");
-  return seen;
-}
-
-const hasEvidence = (log: string): boolean => existsSync(proofFileFor(log)) || hasState(stateDirFor(log));
-const idBeside = (log: string): string | undefined => attempt(() => proofFileLogId(proofFileFor(log)));
-
-// Files in another order than the log's read as if somebody had changed it. Returns the order
-// to name them in, when what the witness signed shows it.
-async function otherOrder(q: CheckRequest, home: string, files: readonly FileEntries[], seen: Seen, { salts, ev }: Beside, against: (given: readonly FileEntries[], noAnchor?: boolean) => Promise<Seen>): Promise<string[] | null> {
-  const reads = (s: Seen): number => Math.max(...s.found.map((f) => ([EXIT.readingKey, EXIT.shorter, EXIT.changed] as number[]).indexOf(f.exit) + 1));
-  const covers = ({ facts: f }: Seen): number => f.coveredThrough - f.first + 1;
-  if (q.paths.length < 2 || reads(seen) === 0) return null;
-  const lengths = new Map(q.paths.map((p, i) => [p, files[i]!.hashes.length]));
-  const others = q.paths.filter((p) => p !== home);
-  const orders = [[...(byName(home, others) ?? others), home], ...otherOrders(q.paths, files, salts, ev?.files ?? [])];
-  for (const order of new Map(orders.map((o) => [o.join("\0"), o])).values()) {
-    if (order.join("\0") === q.paths.join("\0")) continue;
-    const other = await against(order.map((p) => files[q.paths.indexOf(p)]!), true);
-    if (covers(other) <= 0) continue;
-    // Every receipt fits: this is the order.
-    if (reads(other) === 0 && other.facts.incomplete !== true) return order;
-    // Else only when receipts vouch for all of it, up to what is new in the newest file: a file
-    // that was changed could pass for one that comes later.
-    const inNewest = covers(other) - order.slice(0, -1).reduce((n, p) => n + lengths.get(p)!, 0);
-    if ((reads(other) < reads(seen) || (reads(other) === reads(seen) && covers(other) > covers(seen))) && (inNewest > 0 || (inNewest === 0 && order.at(-1) === home))) return order;
+// Files of which some can't be read to their end. Those up to the first of these are compared as
+// usual. What comes after such a file, up to the next, is compared by itself, and counts against
+// the log only when a receipt shows where it belongs.
+async function aroundBroken(files: readonly NamedFile[], judged: (some: readonly NamedFile[], how?: How) => Promise<Run[]>, through = Infinity): Promise<Run[]> {
+  const runs: Run[] = [];
+  for (let from = 0; from < files.length; ) {
+    const end = files.findIndex((f, i) => i >= from && f.fault !== undefined);
+    const some = files.slice(from, end < 0 ? files.length : end + 1);
+    from += some.length;
+    const [main] = runs;
+    if (main === undefined) {
+      runs.push(...(await judged(some)));
+      continue;
+    }
+    // Only one part can be the log's beginning.
+    const [run, ...others] = (await judged(some, { noAnchor: true, apart: { fromOne: !(main.seen.place?.at.first === 1 && main.seen.place.likeTheLog) } })) as [Run, ...Run[]];
+    const { seen } = main;
+    const { place, facts, found } = run.seen;
+    if (run.all.fault !== undefined) seen.found.push(stopped(run.all.fault));
+    const names = some.map((f) => quoted(basename(f.path))).join(", ");
+    if (facts.erased !== undefined) seen.facts.erased = [...(seen.facts.erased ?? []), ...facts.erased];
+    if (place == null) {
+      if (run.all.hashes.length > 0) seen.notes.push(`Nothing shows where the entries of ${names} belong, so they were not compared.`);
+    } else {
+      runs.push(run, ...others);
+      const changed = found.filter((f) => f.exit === EXIT.changed);
+      if (facts.uncertain === true) seen.found.push(...found.filter((f) => f.exit === EXIT.shorter));
+      seen.found.push(...changed.map((f) => ({ ...f, first: f.first.replace(/^CHANGED:/, `CHANGED, in ${names}:`) })));
+      const last = reaches(place.at, through);
+      if (!place.changed) seen.notes.push(last >= place.at.first ? `In ${names}: ${range(place.at.first, last)} ${place.at.first === last ? "is" : "are"} what the witness saw.` : `Nothing in ${names} was compared: no receipt reaches it.`);
+    }
+    if (facts.erased !== undefined) seen.notes.push(...run.seen.notes.filter((n) => ERASED_NOTE.test(n)));
   }
-  const changed = seen.found.findIndex((f) => f.exit === EXIT.changed);
-  if (changed >= 0 && byName(home, others) === null) seen.found[changed] = { ...seen.found[changed]!, more: ["The same shows when the files were named in another order than oldest first.", ...(seen.found[changed]!.more ?? [])] };
-  return null;
+  return runs;
+}
+const ERASED_NOTE = /^(ERASED with|ANNOUNCED AS ERASED|Entr\S+ [\d ,to]+ erased)/;
+
+// Files in another order than the log's read as if somebody had changed it. Another order is the
+// answer only when nothing contradicts it, looked at without any wish of whoever checks, and
+// either receipts reach into every file, or it is the one that the files' names say and the order
+// given isn't. A file that was changed could pass for one that comes later: that is told, and
+// the answer for the order given stands.
+async function otherOrder(files: readonly NamedFile[], newest: string | undefined, given: Run, against: Against, noted: readonly string[] = []): Promise<Run | undefined> {
+  const { found, place } = given.seen;
+  if (place == null) return undefined;
+  const paths = files.map((f) => f.path);
+  const same = (a: readonly string[], b: readonly string[]): boolean => a.join("\0") === b.join("\0");
+  const home = newest !== undefined && paths.includes(newest) ? newest : undefined;
+  const last = home ?? paths.at(-1)!;
+  const others = paths.filter((p) => p !== last);
+  const named = newest === undefined ? null : home === undefined ? byName(newest, paths) : (byName(home, others)?.concat(home) ?? null);
+  if (!found.some((f) => ([EXIT.readingKey, EXIT.shorter, EXIT.changed] as number[]).includes(f.exit))) {
+    // The entries fit, but what the receipts don't reach is a file that isn't the newest.
+    if (home === undefined || home === paths.at(-1) || unreached({ hashes: given.all.hashes, seams: given.all.seams }, place.at) === undefined) return undefined;
+    return wrongOrder(given, named ?? [...others, home], `NOT CHECKED: ${quoted(basename(home))} is the log's newest file, by the name of its proof file, and it wasn't named last. Name the files oldest first, so: `);
+  }
+  const orders = [...(noted.length === paths.length ? [noted] : []), ...(named === null ? [] : [named]), [...others, last], [...others].reverse().concat(last), [...paths].reverse()];
+  const kept = (p: Place): number => reaches(p.at) - p.at.first + 1;
+  let could: readonly string[] | undefined;
+  for (const order of new Map(orders.map((o) => [o.join("\0"), o])).values()) {
+    if (same(order, paths)) continue;
+    const run = await against(order.map((p) => files[paths.indexOf(p)]!), { plain: true });
+    const { place: to, facts } = run.seen;
+    if (to == null || to.changed || kept(to) <= 0 || facts.incomplete === true) continue;
+    // No better than the order given.
+    if (!place.changed && place.doubt === undefined && kept(to) <= kept(place)) continue;
+    const all = to.doubt === undefined && run.all.seams.every((s, i) => reaches(to.at) >= to.at.first + s || (i === run.all.seams.length - 1 && order.at(-1) === home));
+    if ((all && (home === undefined || order.at(-1) === home)) || (named !== null && same(order, named))) return wrongOrder(run, order);
+    could ??= order;
+  }
+  const changed = found.findIndex((f) => f.exit === EXIT.changed);
+  if (changed < 0) return undefined;
+  const more = could !== undefined ? [`In the order ${could.map(inCommand).join(" ")} no receipt contradicts them, but that alone isn't an answer: a file that was changed can pass for one that comes later.`]
+    : named === null ? ["The same shows when the files were named in another order than oldest first."] : [];
+  found[changed] = { ...found[changed]!, more: [...more, ...(found[changed]!.more ?? [])] };
+  return undefined;
 }
 
-// The orders that people mix up: newest first, or not as the files' names say. And the one
-// that the proof file notes, where files begin with different lines.
-function otherOrders(paths: readonly string[], files: readonly FileEntries[], salts: SaltSource | null, starts: readonly FileStart[]): string[][] {
-  const begins = (p: string): number => {
-    const hash = files[paths.indexOf(p)]!.hashes.at(0);
-    return starts.find((f) => hash !== undefined && salts?.salt(f.first) != null && sealedLeaf(salts.salt(f.first)!, hash).equals(f.firstLeaf))?.first ?? (hash === undefined ? Infinity : 1);
-  };
-  const last = paths.at(-1)!;
-  const older = byName(last, paths.slice(0, -1)) ?? paths.slice(0, -1);
-  const all = [[...paths].reverse(), [...older, last], [...older].reverse().concat(last), [...paths].sort((a, b) => begins(a) - begins(b) || 0)];
-  return [...new Map(all.map((o) => [o.join("\0"), o])).values()].filter((o) => o.join("\0") !== paths.join("\0"));
+// What counts of the other order beside the word that it is the right one: that it is short.
+function wrongOrder(run: Run, order: readonly string[], why = "NOT CHECKED: the files look to be in the wrong order: in another order the entries fit the witness's receipts. Name them oldest first, so: "): Run {
+  const { facts, found, notes, place } = run.seen;
+  const first = why + order.map(inCommand).join(" ");
+  return { ...run, seen: { facts, place, found: [{ exit: EXIT.usage, verdict: "NOT CHECKED", first }, ...found.filter((f) => f.exit === EXIT.shorter)], notes: notes.filter((n) => ERASED_NOTE.test(n)) } };
 }
 
 // The log's own closing line (spec section 7), and entries after it: up to the last one that
 // is looked at, and up to one of a kind that this version doesn't know.
-function closingOf(files: readonly FileEntries[], header: LogHeader, through: number, { facts, found, notes }: Seen): Closing | undefined {
+function closingOf({ all: { hashes, closing: lines, seams }, seen: { place } }: Run, header: LogHeader, through: number, { found, notes }: Seen): Closing | undefined {
   const logId = logIdOf(header);
-  const all = new Entries();
-  for (const f of files) all.append(f.hashes);
-  const upTo = Math.min(facts.first - 1 + all.length, through, (all.marks(facts.first, logId).later ?? Infinity) - 1);
-  let at = facts.first - 1;
+  const { first } = place!.at;
+  const upTo = Math.min(first - 1 + hashes.length, through, (hashes.marks(first, logId).later ?? Infinity) - 1);
   let closing: Closing | undefined;
-  for (const f of files) {
-    for (const c of f.closing) {
-      const n = at + c.at + 1;
-      const successor = closing === undefined && n <= upTo ? readSuccessor(c.entry, n, header) : null;
-      if (successor !== null) closing = { entry: n, successor, recovery: header.recovery_key_sha256 !== "", after: 0 };
-    }
-    at += f.hashes.length;
+  for (const c of lines) {
+    const n = first + c.at;
+    const successor = closing === undefined && n <= upTo ? readSuccessor(c.entry, n, header) : null;
+    if (successor !== null) closing = { entry: n, successor, recovery: header.recovery_key_sha256 !== "", after: 0 };
   }
   if (closing === undefined) return undefined;
   const { entry, successor, recovery } = closing;
   // An erasure is announced in a closed log too, and that is no going on.
-  closing.notices = new Set(all.notices(facts.first, logId).map((n) => n.by).filter((by) => by > entry && by <= upTo)).size;
+  closing.notices = new Set(hashes.notices(first, logId).map((n) => n.by).filter((by) => by > entry && by <= upTo)).size;
   closing.after = upTo - entry - closing.notices;
-  if (closing.after > 0) found.push({ exit: EXIT.changed, verdict: "CHANGED", first: `CHANGED: this log went on after it was closed: ${s(closing.after, "entry", "entries")} after its closing entry ${entry}.`, more: entry <= at - (files.at(-1)?.hashes.length ?? 0) ? ["The same shows when the files were named in another order than oldest first."] : [] });
+  if (closing.after > 0) found.push({ exit: EXIT.changed, verdict: "CHANGED", first: `CHANGED: this log went on after it was closed: ${s(closing.after, "entry", "entries")} after its closing entry ${entry}.`, more: entry < first + (seams.at(-1) ?? 0) ? ["The same shows when the files were named in another order than oldest first."] : [] });
   notes.push(`Closed with entry ${entry}: whoever holds this log's ${recovery ? "recovery " : ""}key says that it goes on in ${successor}. ${recovery ? "" : "Whoever had a copy of that key could have written this. "}Check that log too, with this one as --before.`);
   return closing;
 }
 
 // What entry 1 says of a log before this one, and that log's own check, which counts in full.
-async function goOnFrom(q: CheckRequest, id: LogId, witness: KnownWitness, files: readonly FileEntries[], own: Identity | undefined, visited: Set<string>, seen: Seen): Promise<void> {
+async function goOnFrom(q: CheckRequest, id: LogId, witness: KnownWitness, opening: Buffer | undefined, own: Identity | undefined, visited: Set<string>, seen: Seen): Promise<void> {
   const { facts, found, notes } = seen;
-  const one = facts.first === 1 ? files.find((f) => f.first !== undefined)?.first : undefined;
+  const one = facts.first === 1 ? opening : undefined;
   const p = one === undefined ? null : readPredecessor(one);
   if (p === null) return;
   facts.predecessor = { log_id: p.logId, confirmed: false };
@@ -1193,10 +1355,10 @@ async function goOnFrom(q: CheckRequest, id: LogId, witness: KnownWitness, files
   }
   const mine = own?.before === undefined ? [] : [resolve(dirname(q.paths.at(-1)!), own.before)];
   // What is wrong with the files that --before names is said once, by checkOne.
-  const older = [...(attempt(() => logsIn(q.before ?? [])) ?? []), ...((await part(seen, () => logsIn(mine.filter((f) => existsSync(f) && existsSync(proofFileFor(f)))))) ?? [])];
+  const older = [...logsIn(q.before ?? []), ...logsIn(mine.filter((f) => existsSync(f) && existsSync(proofFileFor(f))))].filter((l) => l.fault === undefined);
   const paths = older.find((l) => l.logId === p.logId)?.paths;
   const oldId = parseLogId(p.logId);
-  const old = paths === undefined || visited.size >= MAX_LOGS ? undefined : await part(seen, () => checkOne({ paths, id: p.logId, witness: q.witness, chosen: q.chosen, offline: q.offline, before: q.before, noLimits: q.noLimits, onWait: q.onWait }, visited), `${BEFORE}${quoted(basename(paths.at(-1)!))}`);
+  const old = paths === undefined || visited.size >= MAX_LOGS ? undefined : await part(seen, () => checkOne({ paths, id: p.logId, witness: q.witness, chosen: q.chosen, offline: q.offline, before: q.before, noLimits: q.noLimits, work: q.work, onWait: q.onWait }, visited), `${BEFORE}${quoted(basename(paths.at(-1)!))}`);
   const list: Listed = old !== undefined ? { rows: old.used ?? [] } : await listOf(witness, oldId, q);
   const receipts = list.trouble !== undefined ? [] : judgeReceipts(witness.history, list.rows.filter((r) => receiptFault(r, oldId, witness) === null) as WitnessReceipt[]).good;
   if (list.trouble !== undefined) found.push({ ...list.trouble, more: [`Entry 1 says that this log goes on from ${p.logId}, and nothing is known of that one.`] });
@@ -1224,36 +1386,57 @@ const FURTHER = "a log further back, ";
 
 interface OlderLog {
   paths: string[];
-  logId: string;
+  logId?: string;
+  // Why it can't be told which log these are. It is about these files, and no others.
+  fault?: WitnessLogError;
 }
 
-// The logs that these files make up, each named by the proof file beside its last one.
+// The logs that these files make up, each named by the proof file beside its last one. A file
+// without one is an older file of the next, when its name says so.
 function logsIn(files: readonly string[]): OlderLog[] {
   const out: OlderLog[] = [];
   let paths: string[] = [];
+  const wrong = (some: string[], why: string): void => void out.push({ paths: some, fault: new WitnessLogError(EXIT.usage, `NOT CHECKED: ${why}`) });
+  const alone = (f: string): void => wrong([f], `there is no proof file beside ${quoted(f)}, which --before names, so nothing says which log it is. Put ${quoted(`${basename(f)}.witness`)} beside it. An older file of a log goes before the newer ones, and has the name that rotation gave it.`);
   for (const f of files) {
-    if (!existsSync(f)) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(f)}, which --before names.`);
-    paths.push(f);
-    const logId = proofFileLogId(proofFileFor(f));
-    if (logId === undefined) continue;
-    const same = out.find((l) => l.logId === logId);
-    if (same !== undefined) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: --before names two files of one log with a proof file beside each, ${quoted(same.paths.at(-1)!)} and ${quoted(f)}. Give one of them.`);
-    out.push({ paths, logId });
+    if (!existsSync(f)) {
+      wrong([f], `there is no file ${quoted(f)}, which --before names.`);
+      continue;
+    }
+    let logId: string | undefined;
+    try {
+      logId = proofFileLogId(proofFileFor(f));
+    } catch (e) {
+      out.push({ paths: [f], fault: e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.usage, errorText(e)) });
+      continue;
+    }
+    if (logId === undefined) {
+      paths.push(f);
+      continue;
+    }
+    const ours = paths.filter((p) => hasOlderName(f, basename(p)));
+    for (const p of paths) if (!ours.includes(p)) alone(p);
     paths = [];
+    const same = out.find((l) => l.logId === logId);
+    if (same !== undefined) wrong([f], `--before names two files of one log with a proof file beside each, ${quoted(same.paths.at(-1)!)} and ${quoted(f)}. Give one of them.`);
+    else out.push({ paths: [...ours, f], logId });
   }
-  if (paths.length > 0) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no proof file beside ${quoted(paths.at(-1)!)}, which --before names, so nothing says which log it is. Put ${quoted(`${basename(paths.at(-1)!)}.witness`)} beside it, or name it before the newer files of its log if it is an older one.`);
+  paths.forEach(alone);
   return out;
 }
 
-// An older log that whoever checks named, and that this one doesn't go on from. What it reads by
-// itself is said, and counts for nothing here.
-async function notBefore(q: CheckRequest, { paths, logId }: OlderLog, mine: string, facts: Facts): Promise<Found> {
+// An older log that whoever checked named, and that this one doesn't go on from. That is said, and
+// what is wrong with that log counts as if it were alone.
+async function notBefore(q: CheckRequest, { paths, logId }: OlderLog, mine: string, facts: Facts): Promise<Found[]> {
   const name = quoted(basename(paths.at(-1)!));
-  if (logId === mine) return not(EXIT.unreadable, `${name}, which --before names, is a file of this very log. Name it with the log's other files, oldest first.`);
+  if (logId === mine) return [not(EXIT.unreadable, `${name}, which --before names, is a file of this very log. Name it with the log's other files, oldest first.`)];
   const why = facts.first > 1 ? "Entry 1 of this log, which would name the log before it, isn't in the files you gave" : facts.predecessor === undefined ? "Entry 1 of this log names no log before it" : `The logs before this one, as far as they name each other, are others`;
   const alone = blank();
-  const r = await part(alone, () => checkOne({ paths, id: logId, witness: q.witness, chosen: q.chosen, offline: q.offline, noLimits: q.noLimits, onWait: q.onWait }, new Set()));
-  return not(EXIT.unreadable, `${name}, which --before names, is the log ${logId}. ${why}, so nothing ties the two together. That log alone reads: ${(r?.text ?? alone.found[0]!.first).split("\n")[0]}`);
+  const r = await part(alone, () => checkOne({ paths, id: logId, witness: q.witness, chosen: q.chosen, offline: q.offline, noLimits: q.noLimits, work: q.work, onWait: q.onWait }, new Set()));
+  const [first = "", ...more] = (r?.text ?? alone.found[0]!.first).split("\n");
+  const found = [not(EXIT.unreadable, `${name}, which --before names, is the log ${logId}. ${why}, so nothing ties the two together. That log alone reads: ${first}`)];
+  if (r !== undefined && ([EXIT.changed, EXIT.shorter] as number[]).includes(r.exit)) found.push({ exit: r.exit, verdict: r.verdict, first: `${r.verdict}, in ${name}, which --before names: ${first.slice(r.verdict.length).replace(/^(:|,)? */, "")}`, more: more.map((l) => `  ${l}`) });
+  return found;
 }
 
 const notConfirmed = (why: string): Found => ({ exit: EXIT.waiting, verdict: "UNCHANGED", first: `${BUT}where it comes from is NOT CONFIRMED. ${why}` });

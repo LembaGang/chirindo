@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { findDuplicateMember } from "../vendor/recorder/index.js";
 import type { WitnessReceipt } from "../witness.js";
 import { ERASED_TYPE, keyLines, readErased, type Erased } from "./erased.js";
-import { TooMuch, chunksOf } from "./files.js";
+import { TooMuch, chunksOf, openOrdinary } from "./files.js";
 import { FILE_TYPE, readFileLine, type FileStart } from "./partial.js";
 import { countOf } from "./receipt.js";
 import { inCommand, quoted } from "./say.js";
@@ -57,7 +57,7 @@ const stop: OnFault = (e) => {
 // with a newline. One at a time: many small lines take many times the file's size in memory.
 function* linesOf(path: string, limits: boolean, bad: OnFault = stop): Generator<{ text: string; line: number; ended: boolean }> {
   const name = quoted(path);
-  const fd = openSync(path, "r");
+  const fd = openOrdinary(path);
   try {
     let rest = Buffer.alloc(0);
     let line = 0;
@@ -191,7 +191,7 @@ export function evidenceBeside(log: string, limits = false, bad?: OnFault): Evid
 // The log that a proof file belongs to, from its first line; undefined without a file.
 export function proofFileLogId(path: string): string | undefined {
   if (!existsSync(path)) return undefined;
-  const fd = openSync(path, "r");
+  const fd = openOrdinary(path);
   let first: string;
   try {
     const b = Buffer.alloc(4096);

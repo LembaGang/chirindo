@@ -10,10 +10,9 @@
 
 import { findDuplicateMember } from "../vendor/recorder/index.js";
 import { createHash, verify as cryptoVerify } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { witnessPubFromRaw } from "../witness.js";
 import { checkFiles, spans, type CheckRequest, type FilesResult } from "./check.js";
-import { EntrySplitter, limitsOf, piecesOf } from "./files.js";
+import { EntrySplitter, limitsOf, piecesOf, readOrdinary } from "./files.js";
 import { readOts } from "./ots.js";
 import { countOf } from "./receipt.js";
 import { conclude, quoted, refused, type Finding } from "./say.js";
@@ -121,8 +120,8 @@ function byCodePoint(a: string, b: string): number {
 }
 
 // Proofs from a file: one JSON document, a list, or one to a line.
-export function readProofs(path: string): TrustNotchProof[] {
-  const text = readFileSync(path, "utf8");
+export function readProofs(path: string, limits = true): TrustNotchProof[] {
+  const text = readOrdinary(path, limits).toString("utf8");
   let docs: unknown[];
   try {
     const one: unknown = JSON.parse(text);
@@ -310,7 +309,7 @@ async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult
     return p.id;
   };
   if (q.proofs !== undefined) {
-    const given = readProofs(q.proofs);
+    const given = readProofs(q.proofs, q.noLimits !== true);
     if (given.length === 0) bad.push(`there is none in ${quoted(q.proofs)}`);
     for (const p of given) take(p);
   }
@@ -324,7 +323,7 @@ async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult
       for (const e of s.push(c)) read.push(readEntry(e));
       fits(read.length - before, s.waiting);
     }
-    if (i < q.paths.length - 1 || w.coveredThrough === read.length + 1) for (const e of s.end()) read.push(readEntry(e));
+    if (i < q.paths.length - 1 || w.coveredThrough === w.first + read.length) for (const e of s.end()) read.push(readEntry(e));
   }
   for (const r of read) for (const p of r.held) take(p);
 
