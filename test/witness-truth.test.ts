@@ -437,7 +437,9 @@ describe("entries that contradict a receipt that the witness lists", () => {
         seen.erased++;
         // Without the witness's list an erasure is named, and what else is known decides.
         const unasked = mute.endsWith("checkpoints") && flags["offline"] === undefined;
-        expect(unasked ? [2, 3, 4, 6, 10, 11, 12] : [10, 11, 12], why).toContain(r.code);
+        // Files whose contents were exchanged fit in another order, which is named and isn't checked.
+        const exchanged = /the files don't fit as they were given, and each by itself does\..* Name them oldest first, so: /.test(r.out);
+        expect(unasked ? [2, 3, 4, 6, 10, 11, 12] : exchanged ? [4, 10, 11, 12] : [10, 11, 12], why).toContain(r.code);
         if (unasked || (r.code === 12 && r.first.startsWith("ERASED:"))) for (const n of j.erased) expect((r.json["erased"] as { entry: number }[]).some((e) => e.entry === n), why).toBe(true);
       }
       if (r.json["first"] === 1 && j.covered > 0 && j.empty.length > 0 && !mute.endsWith("checkpoints")) {
