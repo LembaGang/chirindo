@@ -143,6 +143,16 @@ it("a changed newer file whose lines repeat never passes for a log that begins l
   }
 });
 
+it("nor does one of two files that say the same, when the other was emptied and the last line break is lost", async () => {
+  const ok = ["ok", "ok", "ok", "ok"];
+  const r = rotated([ok, ok], [5, 8]);
+  writeFileSync(r.paths[0]!, "");
+  for (const text of [lines(ok), lines(ok).slice(0, -1)]) {
+    writeFileSync(r.paths[1]!, text);
+    for (const flags of [{}, { from: "5" }, { from: "8" }] as Record<string, string>[]) expect(await check(r, r.paths, flags), JSON.stringify(flags)).toMatchObject({ code: 11, first: expect.stringMatching(/^SHORTER: where these entries begin isn't certain\. /) });
+  }
+});
+
 it("another order is no answer when it leaves a file uncompared, and none that --from or --through asked for (h7, h8)", async () => {
   const ok = ["ok", "ok", "ok"];
   const r = rotated([ok, ok], [3, 6]);

@@ -193,7 +193,7 @@ export function readFrom(g: Given, { first, before }: Pick<FileStart, "first" | 
       const n = first + i;
       const known = leaves.get(n);
       const last = i === whole;
-      if (n === stop || (last && count(receipts[at]!) !== n)) break;
+      if (n === stop || (last && count(receipts[at]!) !== n && roots?.has(n) !== true)) break;
       if (salt === null && known === undefined) {
         out.noKey = n;
         break;
@@ -203,7 +203,10 @@ export function readFrom(g: Given, { first, before }: Pick<FileStart, "first" | 
       i++;
       if (last) {
         out.closed = receipts.some((r) => count(r) === n && r["last_entry_hash"] === tagged(tree.root()));
-        if (!out.closed) break;
+        if (!out.closed) {
+          if (roots?.get(n)?.root === tagged(tree.root())) out.like = true;
+          break;
+        }
         out.entries = n;
       }
       if (!look()) break;
