@@ -52,7 +52,7 @@ const earliest = ({ mtime: t }: Rotated): bigint => t - US - (near(t, 1_000n * U
 
 // Whether a file's time can say when its last line was written: a packer that doesn't keep
 // that leaves the time at which it packed.
-const timeKept = (f: Rotated): boolean => !f.path.endsWith(".gz") || f.id.endsWith(".0") || f.mtime < BigInt(f.id.split(".")[1]!);
+const timeKept = (f: Rotated): boolean => !f.path.endsWith(".gz") || f.id.endsWith(".0") || (near(f.mtime, 1_000n * US) ? earliest(f) : f.mtime) < BigInt(f.id.split(".")[1]!);
 
 // Whether the first is the newer one by its name and by its time.
 export const wrongWay = (a: Rotated, b: Rotated): boolean => later(a, b) && a.mtime > latest(b);
