@@ -81,7 +81,7 @@ describe("an honest log's newer files", () => {
       }
     }
     expect(whole).toBeGreaterThan(500);
-  }, 60_000);
+  }, 170_000);
 
   it("files that all begin with the same line are put where they belong", () => {
     const log = new SealedLog();

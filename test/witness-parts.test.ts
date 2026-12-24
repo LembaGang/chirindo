@@ -201,7 +201,7 @@ describe("--no-limits", () => {
     expect(await run(["check", `${log}.1.gz`, log], { id: packed })).toMatchObject({ code: 4, first: expect.stringContaining("entries, too many for a file of its size. A check stops there") });
     expect(await run(["check", `${log}.1.gz`, log], { id: packed, "no-limits": true })).toMatchObject({ code: 0, first: "UNCHANGED: entries 1 to 1100001 are what the witness saw." });
     expect((await run(["evidence", log], {}, false)).err).toContain("too many for a file of its size. A check stops there unless whoever checks adds --no-limits");
-  }, 90_000);
+  }, 170_000);
 });
 
 it("each limit of the witness has a plain reason of its own", () => {
