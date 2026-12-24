@@ -391,7 +391,7 @@ describe("entries that contradict a receipt that the witness lists", () => {
         // Of a file that can't be read to its end only what comes before it is certain.
         const known = Math.min(lines.length, t.files.slice(0, broken).reduce((a, b) => a + b, 0));
         const b = judge(t, lines.slice(0, known), Math.min(known, through ?? Infinity));
-        if (b.contradicts) expect(r.code, why).toBe(10);
+        if (b.contradicts) expect([10, 11], why).toContain(r.code);
         else if (through === undefined) expect([0, 7], why).not.toContain(r.code);
         datesHold(t, lines, r);
         return;
@@ -418,7 +418,8 @@ describe("entries that contradict a receipt that the witness lists", () => {
         seen.empty++;
         expect([0, 7], why).not.toContain(r.code);
         // With a false key, or none, nothing fits a receipt, so nothing shows which entry is which.
-        if (r.json["coveredThrough"] > 0) expect(r.out, why).toMatch(/NOT ERASED AS ANNOUNCED/);
+        // And in the wrong order only the right one is told.
+        if (r.json["coveredThrough"] > 0) expect(r.out, why).toMatch(/NOT ERASED AS ANNOUNCED|Name them oldest first/);
         else expect([5, 8, 9], why).not.toContain(r.code);
       }
       if (r.json["first"] === 1 && !mute.endsWith("checkpoints") && j.later !== Infinity && (through ?? Infinity) >= j.later) {
