@@ -201,3 +201,15 @@ it("an erasure can still be announced behind the end, and nothing else", async (
   appendFileSync(log, "late\n");
   expect(await run(["successor", log, next])).toMatchObject({ code: 5, text: expect.stringContaining("NOT IN EITHER RECORD: 1 entry") });
 }, 30_000);
+
+it("ending a log once more leaves it ended, before an erasure in it and after", async () => {
+  const ended = expect.stringContaining(`CLOSED: this log ended with its entry 2 and goes on in "agent-b.log"`);
+  for (let i = 0; i < 2; i++) {
+    expect((await run(["successor", log, next])).code).toBe(0);
+    expect(await run([log])).toMatchObject({ code: 2, text: ended });
+    expect(await run(["record", log, "x"])).toMatchObject({ code: 2, text: ended });
+  }
+  expect((await run(["erase", log, "1"], { yes: true })).code).toBe(0);
+  expect((await run(["successor", log, next])).code).toBe(0);
+  expect(await run([log])).toMatchObject({ code: 2, text: ended });
+}, 30_000);

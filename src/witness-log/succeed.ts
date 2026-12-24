@@ -61,6 +61,7 @@ export async function succeed(o: Succeed): Promise<number> {
   // From here on every program that uses this package writes nothing more to it. The wait in
   // nobodyWrites is long enough for one that was about to.
   const closed = existsSync(dir) ? readClosed(dir) : null;
+  const ended = closed !== null && closed.unfinished === undefined;
   const path = relative(dirname(resolve(old)), resolve(next));
   if (lock !== undefined && closed === null) writeClosed(dir, { successor: "", path, entry: 0, unfinished: OPTION[how] });
   let begun = false;
@@ -78,7 +79,7 @@ export async function succeed(o: Succeed): Promise<number> {
       nextId = await idFor(o);
       begun = true;
       const id = nextId;
-      ({ last, at, late } = await close(o, lock, id, key, (entry) => writeClosed(dir, { successor: id, path, entry, unfinished: "" })));
+      ({ last, at, late } = await close(o, lock, id, key, (entry) => void (ended || writeClosed(dir, { successor: id, path, entry, unfinished: "" }))));
     } else {
       if (how === "key_lost" && lock !== undefined && header?.recovery_key_sha256 === "") throw new WitnessLogError(EXIT.usage, `NOT DONE: the key of ${quoted(old)} is still here (${quoted(dir)}), so the old log can name its successor itself: chirindo witness successor ${inCommand(old)} ${inCommand(next)}`);
       const f = await lastFit(o);
@@ -89,7 +90,7 @@ export async function succeed(o: Succeed): Promise<number> {
       if (key !== undefined && header !== undefined) signEnd(old, f.first, header, nextId, key);
     }
   } catch (e) {
-    if (lock !== undefined && !begun && closed?.unfinished === undefined) writeClosed(dir, closed);
+    if (lock !== undefined && !begun && (closed === null || ended)) writeClosed(dir, closed);
     throw e;
   } finally {
     lock?.release();
@@ -107,7 +108,7 @@ export async function succeed(o: Succeed): Promise<number> {
     }
     if (claim === null) log.append(Buffer.from(line));
     await cover(log);
-    if (existsSync(dir) && (closed === null || closed.unfinished !== undefined)) writeClosed(dir, { successor: nextId, path, entry: at });
+    if (existsSync(dir) && (how === "closed" || !ended)) writeClosed(dir, { successor: nextId, path, entry: at });
   } finally {
     log.close();
   }
