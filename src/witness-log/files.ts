@@ -248,7 +248,21 @@ function packed(path: string): void {
   if (OTHERWISE.test(path)) throw new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: of packed files only gzip's are read. Unpack it first.`);
 }
 
-const cantRead = (path: string, e: unknown): WitnessLogError => (e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: ${(e as NodeJS.ErrnoException).code ?? quoted((e as Error).message)}.`));
+function beginsWithZero(path: string): boolean {
+  const fd = openSync(path, "r");
+  try {
+    return chunksOf(fd, 0, 1).next().value?.[0] === 0;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function cantRead(path: string, e: unknown): WitnessLogError {
+  if (e instanceof WitnessLogError) return e;
+  const why = (e as NodeJS.ErrnoException).code ?? quoted((e as Error).message);
+  const stopped = why.startsWith("Z_") && beginsWithZero(path) ? " An erasure that is stopped while it writes a packed file leaves it so: if this is your own log, run the same one again." : "";
+  return new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: ${why}.${stopped}`);
+}
 
 // The hashes of one file's entries, a gzipped file's too.
 export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
@@ -355,19 +369,24 @@ export interface Looked {
 }
 
 // Reads a file and tells where the entries stand that `which` picks. Null when it can't be read.
-export function lookInto(path: string, which: (e: Entries) => readonly number[]): Looked | null {
+export function lookInto(path: string, which: (e: Entries, id: string) => readonly number[]): Looked | null {
+  const hashes = new Entries();
+  const spots: number[] = [];
   let fd = -1;
+  let plain: Buffer | undefined;
   try {
-    fd = openSync(path, "r");
+    try {
+      fd = openSync(path, "r");
+      if (!fstatSync(fd).isFile() || OTHERWISE.test(path)) return null;
+      if (path.endsWith(".gz")) plain = gunzipSync(readFileSync(fd), { maxOutputLength: MAX_UNPACKED });
+      const s = new EntrySplitter(spots);
+      for (const c of plain === undefined ? chunksOf(fd) : [plain]) hashes.take(s.push(c));
+      hashes.take(s.end());
+    } catch {
+      return null;
+    }
     const st = fstatSync(fd, { bigint: true });
-    if (!st.isFile() || OTHERWISE.test(path)) return null;
-    const plain = path.endsWith(".gz") ? gunzipSync(readFileSync(fd), { maxOutputLength: MAX_UNPACKED }) : undefined;
-    const spots: number[] = [];
-    const s = new EntrySplitter(spots);
-    const hashes = new Entries();
-    for (const c of plain === undefined ? chunksOf(fd) : [plain]) hashes.take(s.push(c));
-    hashes.take(s.end());
-    const places = which(hashes).map((i) => {
+    const places = which(hashes, fileId(st)).map((i) => {
       const [at, length] = [spots[2 * i]!, spots[2 * i + 1]!];
       const text = Buffer.alloc(length);
       if (plain === undefined) readSync(fd, text, 0, length, at);
@@ -375,8 +394,6 @@ export function lookInto(path: string, which: (e: Entries) => readonly number[])
       return { at, text };
     });
     return { id: fileId(st), ino: Number(st.ino), hashes, places, ...(plain === undefined ? {} : { plain }) };
-  } catch {
-    return null;
   } finally {
     if (fd >= 0) closeSync(fd);
   }

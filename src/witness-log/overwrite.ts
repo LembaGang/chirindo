@@ -1,7 +1,7 @@
 // Writes over erased entries where they stand, through one open file. Whatever other programs do at
 // that moment, add lines, rename the file or pack it, no other byte changes, and no length, name or
-// owner. A line in the middle of which a process can be stopped is noted in the private folder
-// first, and whoever opens the log next finishes it.
+// owner. A line in the middle of which a process can be stopped, and an older file's time, are noted
+// in the private folder first, and whoever opens the log next finishes it.
 
 import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, futimesSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
@@ -63,10 +63,15 @@ export function overwrite(dir: string, path: string, id: string, places: readonl
       const packed = gzipSync(plain);
       replaceFile(dir, REPACKED, packed, true);
       note({ packed: true });
-      putPacked(fd, packed);
+      try {
+        putPacked(fd, packed);
+      } catch (e) {
+        if (bytesAt(fd, 0, 1)[0] !== 0) dropNote(dir);
+        throw e;
+      }
     } else {
       const cut = places.filter((p) => partsOf(p.at, p.text).length > 1);
-      if (cut.length > 0) note({ lines: cut.map((p) => [p.at, p.text.length, ...partsOf(p.at, p.text).map(hashOf)]) });
+      if (cut.length > 0 || older) note({ lines: cut.map((p) => [p.at, p.text.length, ...partsOf(p.at, p.text).map(hashOf)]) });
       for (const p of places) put(fd, p);
     }
     finish(fd, time);
@@ -86,8 +91,16 @@ export function dropNote(dir: string): void {
 }
 
 function putPacked(fd: number, packed: Buffer): void {
+  const { size } = fstatSync(fd);
   writeAll(fd, Buffer.alloc(1), 0);
-  writeAll(fd, packed.subarray(1), 1);
+  try {
+    writeAll(fd, packed.subarray(Math.max(1, size)), Math.max(1, size));
+  } catch (e) {
+    ftruncateSync(fd, size); // no room for a longer one: it stays as it was
+    writeAll(fd, packed.subarray(0, 1), 0);
+    throw e;
+  }
+  writeAll(fd, packed.subarray(1, size), 1);
   ftruncateSync(fd, packed.length);
   fsyncSync(fd);
   writeAll(fd, packed.subarray(0, 1), 0);

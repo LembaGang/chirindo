@@ -239,7 +239,6 @@ export class LogWriter {
   private again = false; // what was erased can be back
   private onRecord: Leaves | undefined;
   private recovery: string | null = null;
-  private starting = false; // it is being opened, and no hash of an entry was here yet
   kept!: ProofFile;
   private last: WitnessReceipt | undefined; // the receipt for `from` entries
   private place!: Place;
@@ -314,7 +313,6 @@ export class LogWriter {
       w.asked = o.erasing ?? [];
       w.recovery = created ? aboutRecovery(identity, o.recovery) : null;
       await inSlices(w.load(o.older ?? [], o.make === true, o.daily === true));
-      w.starting = false;
       writeStopped(dir, null);
       return w;
     } catch (e) {
@@ -364,7 +362,6 @@ export class LogWriter {
   }
 
   private *load(older: readonly string[], make: boolean, daily: boolean): Work<void> {
-    this.starting = this.tree.kept === 0;
     this.place = readPlace(this.dir, this.identity);
     let sealed = this.place.sealed;
     const short = this.tree.kept <= SHORT_ENTRIES && (sealed?.receipts.count ?? 0) <= SHORT_RECEIPTS;
@@ -406,7 +403,6 @@ export class LogWriter {
       if (this.receipts.length === 0) {
         const others = older.length > 0 || this.tree.size > 0 ? [] : rotatedFiles(this.path).filter((f) => surelyOurs(f) && f.ino !== this.ino).sort(byAge);
         if (others.length > 0) this.onNotice(`${others.map((f) => quoted(basename(f.path))).join(", ")} ${others.length === 1 ? "isn't" : "aren't"} part of this record: it begins with ${quoted(basename(this.path))}. An older file can only be taken in now, before the first receipt, with --rotated.`);
-        this.starting = true;
         yield* this.tree.replace(new HashList()); // nothing vouched for what a stopped process left
         this.place.start = 0;
         this.place.starts = [];
@@ -882,9 +878,9 @@ export class LogWriter {
     return (this.onRecord ??= new Map([...this.identity.erased, ...open().map((n) => [n, { leaf: this.tree.contents(n - 1, n).at(0) }] as const)]));
   }
 
-  // A log that is taken up anew has no record of its own that could say what was erased: its notices do.
+  // A log whose record here is new, or older than the log, doesn't know what was erased: its notices do.
   private takeOver(all: Entries): void {
-    const gone = this.starting ? [...all.erased(1, this.logId, this.begun).values()].filter((e) => !this.identity.erased.has(e.entry)) : [];
+    const gone = [...all.erased(1, this.logId, this.begun).values()].filter((e) => !this.identity.erased.has(e.entry));
     if (gone.length > 0) this.forget(gone);
   }
 
@@ -939,19 +935,22 @@ export class LogWriter {
     writeErasing(this.dir, []);
   }
 
-  // Which of the log's entries a file has from its first one on. Null when it has others.
-  fitOf(e: Entries): Fit | null {
+  // Which of the log's entries a file has from its first one on. Null when it has others. The file
+  // that is being read is known by itself: it may have more by now. Any other that has more than a
+  // part of the log is another file that begins the same.
+  fitOf(e: Entries, id: string): Fit | null {
     const all = [...this.place.starts, this.place.start];
     const { size } = this.tree;
     if (e.length === 0) return null;
-    const first = e.at(0);
+    const lengthOf = (from: number): number => (all[all.lastIndexOf(from) + 1] ?? size) - from;
+    const parts = (id === this.id ? [this.place.start] : [...new Set(all)].filter((from) => e.length <= lengthOf(from))).filter((from) => lengthOf(from) > 0);
     for (const again of this.identity.erased.size === 0 ? [false] : [false, true]) {
-      const fits = all.filter((from, i) => {
-        const n = Math.min(e.length, (all[i + 1] ?? size) - from);
-        const quick = again || e.isFiller(0) || this.tree.contents(from, from + 1).has(0, first);
-        return n > 0 && quick && this.asKept(e.slice(0, n), from + 1, again).bytes.equals(this.tree.contents(from, from + n).bytes);
+      const fits = parts.filter((from) => {
+        const n = Math.min(e.length, lengthOf(from));
+        if (!again && !e.isFiller(0) && !this.tree.contents(from, from + 1).has(0, e.at(0))) return false;
+        return this.asKept(e.slice(0, n), from + 1, again).bytes.equals(this.tree.contents(from, from + n).bytes);
       });
-      const whole = fits.filter((from) => e.length === (all[all.indexOf(from) + 1] ?? -1) - from || (from === this.place.start && e.length >= size - from));
+      const whole = fits.filter((from) => e.length >= lengthOf(from));
       if (fits.length > 0) return { starts: whole.length > 0 ? whole : fits, sure: !again, whole: whole.length > 0 };
     }
     return null;

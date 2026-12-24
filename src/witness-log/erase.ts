@@ -99,7 +99,7 @@ export async function erase(o: Erase): Promise<number> {
       if (f.places.length > 0) mustBeWritable(f.path);
     }
     for (const f of [path, proofFileFor(path), dirname(realPath(proofFileFor(path)))]) if (existsSync(f)) mustBeWritable(f);
-    const others = copiesOf(log, found, [...gone.values()]);
+    let others = copiesOf(log, found, [...gone.values()]);
     const back = found.filter((f) => f.entries.some((n) => erased.has(n))).map((f) => quoted(f.path));
     const nothing = gone.size === 0 && begun.size === 0 && back.length === 0;
     if (!o.yes) {
@@ -121,9 +121,11 @@ export async function erase(o: Erase): Promise<number> {
             if (f.places.length > 0) writeOver(dir, f);
           }
           await nobodyCopies(inodes);
+          log.readNew(); // a copy that was made just now has all of its lines on record, or it isn't known
           found = filesOf(log, wanted, toGo);
         } while (found.some((f) => f.places.length > 0));
         log.endErasure();
+        others = copiesOf(log, found, [...gone.values()]);
       } catch (e) {
         // A log that is rotated at this moment can look changed: the next run compares it anew.
         const { exit = EXIT.unreadable, message } = e as Partial<WitnessLogError> & Error;
@@ -186,8 +188,8 @@ export async function erase(o: Erase): Promise<number> {
   function whatIn(log: LogWriter, wanted: readonly number[], file: string): Found | null {
     let fit: Fit | null = null;
     let entries: number[] = [];
-    const looked = lookInto(file, (e) => {
-      fit = log.fitOf(e);
+    const looked = lookInto(file, (e, id) => {
+      fit = log.fitOf(e, id);
       // Of parts that say the same any one tells the places, once all of them are to be erased.
       const at = new Set(fit?.starts.flatMap((s) => {
         const out: number[] = [];
@@ -201,18 +203,19 @@ export async function erase(o: Erase): Promise<number> {
     return looked === null || fit === null ? null : { ...looked, ...(fit as Fit), path: file, current: looked.id === idOf(path), entries };
   }
 
-  // Nothing is written over in a file that could be another one than it seems.
+  // Nothing is written over in a file that could be another one than it seems: a new one can begin
+  // with the same lines as an older one.
   function mustBeSure(log: LogWriter, f: Found, found: readonly Found[], toGo: ReadonlySet<number>): void {
     if (f.places.length === 0) return;
     const [first = 0, ...more] = f.starts;
     const each = f.entries.flatMap((n) => [n, ...more.map((s) => n - first + s)]).sort((a, b) => a - b);
     const { erased } = log.identity;
-    if (more.length > 0 && !each.every((n) => toGo.has(n))) {
-      if (f.whole) refuse(`the parts of the log that begin with ${spans(f.starts.map((s) => s + 1))} say exactly the same, so it isn't certain which one ${quoted(f.path)} is. Erase it in all of them: ${again([...new Set([...o.entries, ...each])].sort((a, b) => a - b))}`);
-      Object.assign(f, { places: [], entries: [] }); // it is told as a copy
-    }
+    const named = o.older.some((x) => idOf(x) === f.id);
+    const all = each.every((n) => toGo.has(n));
+    if (f.whole && !all) refuse(`the parts of the log that begin with ${spans(f.starts.map((s) => s + 1))} say exactly the same, so it isn't certain which one ${quoted(f.path)} is. Erase it in all of them: ${again([...new Set([...o.entries, ...each])].sort((a, b) => a - b))}`);
+    if (!f.whole && !(named && all)) return void Object.assign(f, { places: [], entries: [] }); // it is told as a copy
     // What an erased entry said isn't known here any more, so only the others can tell the file.
-    if (f.sure || o.older.some((x) => idOf(x) === f.id)) return;
+    if (f.sure || named) return;
     const alone = !found.some((x) => x.sure && x.whole && x.starts.includes(first));
     const seen = Array.from({ length: Math.min(f.hashes.length, log.tree.size - first) }, (_, i) => first + 1 + i).some((n) => !erased.has(n));
     if (!alone || !seen) refuse(`${quoted(f.path)} has something in the place of ${spans(f.entries)}, which ${f.entries.length === 1 ? "was" : "were"} erased before. If it is an older copy of the log's file, erase it there too: ${again(o.entries)} --rotated ${inCommand(f.path)}. If it isn't, move it to another folder.`);
