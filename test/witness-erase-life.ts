@@ -229,7 +229,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
       count(`check while it goes on: ${c.code}`);
       // Nobody can tell any more that what a backup brought back is what was erased.
       const back = c.code === 10 && did.includes("restore") && /ANNOUNCED AS ERASED|something else there/.test(c.text);
-      const packed = c.code === 2 && c.text.includes("run the same one again");
+      const packed = c.code === 2 && /Can't read "[^"]*\.gz": Z_/.test(c.text); // it is being written, or that was stopped
       if ([0, 5, 12].includes(c.code) || back || packed) return;
       fs.cpSync(real, join(base, "then"), { recursive: true });
       throw new Error(`a check said ${c.code} meanwhile: ${c.text.slice(0, 600)}`);
