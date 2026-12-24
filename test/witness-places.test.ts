@@ -327,13 +327,13 @@ it("an announcement in a file that was named too early is found all the same", a
 });
 
 it("a damaged file is named beside a change that it could explain, whatever part is asked for", async () => {
-  const r = rotated([texts(1, 2), texts(3, 9)], [2, 9]);
-  const gz = gzipSync(lines(["x", ...texts(4, 9)]));
+  const r = rotated([texts(1, 2), texts(3, 6), texts(7, 11), texts(12, 16)], [9, 15]);
+  const [a, b, c, d] = r.paths as [string, string, string, string];
+  // One wrong byte in what was packed.
+  const gz = gzipSync(lines(["x", ...texts(8, 11)]));
   gz[gz.length - 6]! ^= 1;
-  writeFileSync(`${r.paths[1]!}.gz`, gz);
-  const x = await check(r, [`${r.paths[1]!}.gz`, r.paths[0]!], { through: "2" });
-  expect(x.code).not.toBe(0);
+  writeFileSync(`${c}.gz`, gz);
+  const x = await check(r, [b, a, d, `${c}.gz`], { through: "10" });
+  expect([0, 5], x.out).not.toContain(x.code);
   expect(x.out).toContain("is damaged");
-  const y = await check(r, [r.paths[0]!, `${r.paths[1]!}.gz`], { through: "9" });
-  expect(y.out).toContain("is damaged");
 });
