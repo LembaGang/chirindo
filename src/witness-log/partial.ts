@@ -367,10 +367,12 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
   // should, and for the others when they don't go together so, or with `eachAtOne`.
   const can: number[][] = [];
   const open = new Set<number>();
+  const sure = new Set<number>();
   for (const [f, g] of files.entries()) {
     const ranks = placesOf(g, 1);
     if (ranks[0].length > 0 && !eachAtOne) open.add(f);
     else placesOf(g, 0, 1).forEach((some, k) => ranks[k]!.unshift(...some));
+    if (ranks[0].length > 0) sure.add(f);
     const mine = ranks.flat();
     if (mine.length === 0) return undefined;
     can.push(mine);
@@ -387,7 +389,8 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
         return true;
       }),
     );
-  for (const f of files.keys()) {
+  // Those with a place that is surely theirs choose first.
+  for (const f of [...files.keys()].sort((a, b) => Number(sure.has(b)) - Number(sure.has(a)))) {
     if (seat(f, new Set())) continue;
     if (taken.has(0) || open.size === 0) return undefined;
     for (const o of open) can[o]!.push(...placesOf(files[o]!, 0, 1).flat());

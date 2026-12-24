@@ -1238,7 +1238,8 @@ async function apart(files: readonly NamedFile[], { order, parts, copies }: Laid
     ? { exit: EXIT.shorter, verdict: "SHORTER", first: `SHORTER: ${and(gone)} of the log ${gone.length === 1 && !gone[0]!.startsWith("entries") ? "isn't" : "aren't"} in the files you gave, by what the proof file says of where each begins.${so}${all}`, more: ["Ask for the files that are missing, and check all of them together, oldest first.", ...more] }
     : not(EXIT.unreadable, `${OUT_OF_PLACE.slice("NOT CHECKED: ".length)}${so}${copies.length > 0 ? ` ${more.join(" ")}` : ""}${all}${unlike ? rename : ""}`);
   const main = runs[0]!;
-  const others = runs.flatMap((r) => r.seen.found).filter((f) => f.exit === EXIT.changed || f.first.startsWith(`${BUT}NOT ERASED`));
+  // Whether something was erased without a word can only be told from the last files.
+  const others = runs.flatMap((r) => r.seen.found.filter((f) => (f.exit === EXIT.changed && r === runs.at(-1)) || f.first.startsWith(`${BUT}NOT ERASED`)));
   const erased = runs.flatMap((r) => r.seen.facts.erased ?? []);
   main.seen = {
     facts: { ...main.seen.facts, ...(erased.length > 0 ? { erased } : {}), uncertain: true },
@@ -1307,6 +1308,9 @@ async function aroundBroken(files: readonly NamedFile[], judged: (some: readonly
     if (place == null) {
       if (run.all.hashes.length > 0) seen.notes.push(`Nothing shows where the entries of ${names} belong, so they were not compared.`);
     } else {
+      // Both can't hold the same entries. Then what stopped the first counts, whatever part was asked for.
+      const before = main.seen.place?.at;
+      if (before !== undefined && place.at.first <= before.entries && !seen.found.some((f) => f.exit === EXIT.unreadable)) seen.found.push(stopped(files.find((f) => f.fault !== undefined)!.fault));
       runs.push(run, ...others);
       const changed = found.filter((f) => f.exit === EXIT.changed);
       if (facts.uncertain === true || place.told !== undefined) seen.found.push(...found.filter((f) => f.exit === EXIT.shorter || f.exit === EXIT.usage || f.first.startsWith(OUT_OF_PLACE)).map((f) => ({ ...f, first: f.first.replace(/^(SHORTER|NOT CHECKED):/, `$1, in ${names}:`) })));
