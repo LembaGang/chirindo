@@ -266,8 +266,8 @@ interface Checked extends Ran {
 async function check(paths: string[], flags: Record<string, string | true>): Promise<Checked> {
   let r = await cli(["check", ...paths], flags, w, signer);
   // Files in the wrong order: the order it names is the one to look at.
-  const order = /^NOT CHECKED: .* Name them oldest first, so: (.*)$/.exec(r.first)?.[1]?.split(" ");
-  if (r.code === 2 && order !== undefined) {
+  const order = r.code === 2 ? /^NOT CHECKED: .* Name them oldest first, so: (.*)$/.exec(r.first)?.[1]?.split(" ") : undefined;
+  if (order !== undefined) {
     r = await cli(["check", ...order], flags, w, signer);
     expect(r.first).not.toContain("Name them oldest first");
   }
@@ -389,7 +389,8 @@ describe("entries that contradict a receipt that the witness lists", () => {
         expect([10, 11], why).toContain(r.code);
         const both = await cli(["keepers", ...r.order], { id: t.l.id }, w, signer);
         expect(both.code, why).toBeGreaterThan(0);
-        if (flags["offline"] === undefined && through === undefined && before.length === 0) expect(both, why).toMatchObject({ code: r.code, first: expect.stringMatching(/^(CHANGED|SHORTER)/) });
+        // In another order than the one that was given a changed log can read another way.
+        if (flags["offline"] === undefined && through === undefined && before.length === 0 && r.order === paths) expect(both, why).toMatchObject({ code: r.code, first: expect.stringMatching(/^(CHANGED|SHORTER)/) });
       } else if (j.silent.length > 0 && lines.length >= Number(t.rs.at(-1)!["count"]) && (j.later > Number(t.rs.at(-1)!["count"]))) {
         seen.silent++;
         // A false key makes entries read as changed, and that comes to the same.

@@ -1239,7 +1239,7 @@ async function apart(files: readonly NamedFile[], { order, parts, copies }: Laid
     : not(EXIT.unreadable, `${OUT_OF_PLACE.slice("NOT CHECKED: ".length)}${so}${copies.length > 0 ? ` ${more.join(" ")}` : ""}${all}${unlike ? rename : ""}`);
   const main = runs[0]!;
   // Whether something was erased without a word can only be told from the last files.
-  const others = runs.flatMap((r) => r.seen.found.filter((f) => (f.exit === EXIT.changed && r === runs.at(-1)) || f.first.startsWith(`${BUT}NOT ERASED`)));
+  const others = runs.flatMap((r) => r.seen.found.filter((f) => (f.exit === EXIT.changed && r === runs.at(-1)) || (f.exit === EXIT.unreadable && !found.some((o) => o.first === f.first)) || f.first.startsWith(`${BUT}NOT ERASED`)));
   const erased = runs.flatMap((r) => r.seen.facts.erased ?? []);
   main.seen = {
     facts: { ...main.seen.facts, ...(erased.length > 0 ? { erased } : {}), uncertain: true },
