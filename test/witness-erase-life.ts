@@ -316,7 +316,9 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
       if (process.env["SAY"] && r.code) console.log(seed, r.text.slice(0, 500), JSON.stringify(how), did.join("; "));
       if (/it isn't certain which files belong to it|Run once with every older file/.test(r.text)) {
         count(r.text.includes("leaves") ? "asked for older files, older private folder" : `asked which files are its own, ${how.by} copy ${how.copy}`);
-        const w = await cli([l.path, ...l.files().slice(0, -1).flatMap((f) => ["--rotated", f])]); // the truth
+        // The command that names the most files is the true one here: all of them are the log's.
+        const [longest] = [...r.text.matchAll(/(?: --rotated \S+)+/g)].map(([m]) => m.trim().split(" ")).sort((a, b) => b.length - a.length);
+        const w = await cli([l.path, ...(longest?.[1]?.startsWith("/") === true ? longest : l.files().slice(0, -1).flatMap((f) => ["--rotated", f]))]);
         if (w.code !== 0) throw new Error(`told which files are its own: ${w.code} ${w.text.slice(0, 600)}`);
         r = await cli(again(l));
       }
