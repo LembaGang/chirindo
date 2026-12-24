@@ -3,7 +3,7 @@
 // a date behind it or before its ending, compressed or not. So may another log's name
 // look: a name alone never makes a file part of a log.
 
-import { appendFileSync, closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, type BigIntStats } from "node:fs";
+import { closeSync, createReadStream, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync, type BigIntStats } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, createGunzip, gunzipSync } from "node:zlib";
 import { fromLaterVersion, readErased, readNotice, type Announced, type Erased } from "./erased.js";
@@ -329,54 +329,6 @@ export function withEntries(all: Buffer, put: ReadonlyMap<number, string>): { by
   return { bytes: Buffer.concat([...parts, all.subarray(done)]), was };
 }
 
-// While an erasure puts another file in the place of a log's current one, a second name
-// keeps the old one: `.agent.log.<bytes read>.erasing-from`. Lines that another program
-// added to it meanwhile then go on in the new file, all of them, also those that are the same
-// as others. The name says from which byte they are being added, so that a run after a
-// stopped one knows which are there.
-export const asideName = (file: string, read: number, at?: number): string =>
-  join(dirname(file), `.${basename(file)}.${read}${at === undefined ? "" : `-${at}`}.erasing-from`);
-const ASIDE = /^\.(.+)\.(\d+)(?:-(\d+))?\.erasing-from$/;
-
-// `aside` is null on a disk without second names. Returns when nothing is missing any more.
-export function endAside(file: string, late: Buffer, aside: { path: string; read: number; at?: number } | null): void {
-  if (aside?.at !== undefined) addLate(file, late, aside.at);
-  else if (late.length > 0) {
-    if (aside !== null) {
-      const path = asideName(file, aside.read, statSync(file).size);
-      renameSync(aside.path, path);
-      aside = { ...aside, path };
-    }
-    appendFileSync(file, late, { flush: true });
-  }
-  if (aside !== null) rmSync(aside.path);
-}
-
-// The rest of lines that a stopped run began to add at byte `at`. A full disk can have cut
-// them short.
-export function addLate(file: string, late: Buffer, at: number): void {
-  const since = Buffer.concat([Buffer.from("\n"), readFileSync(file).subarray(at)]);
-  if (late.length === 0 || since.includes(Buffer.concat([Buffer.from("\n"), late]))) return;
-  let had = Math.min(late.length, since.length - 1);
-  while (!since.subarray(since.length - had - 1).equals(Buffer.concat([Buffer.from("\n"), late.subarray(0, had)])) && had > 0) had--;
-  appendFileSync(file, late.subarray(had), { flush: true });
-}
-
-// The same after an erasure that was stopped in between.
-export function takeLate(log: string): void {
-  if (!existsSync(log)) return;
-  const file = realpathSync(log);
-  for (const name of readdirSync(dirname(file))) {
-    const [, of, read, at] = ASIDE.exec(name) ?? [];
-    if (of !== basename(file)) continue;
-    const path = join(dirname(file), name);
-    const { ino } = statSync(path, { bigint: true });
-    // Under another name it was not replaced, and nothing can be missing.
-    if (statSync(file, { bigint: true }).ino === ino || rotatedFiles(log).some((f) => f.ino === ino)) rmSync(path);
-    else endAside(file, readFileSync(path).subarray(Number(read)), { path, read: Number(read), ...(at === undefined ? {} : { at: Number(at) }) });
-  }
-}
-
 // The entries of a file that begins with exactly these, kept as they are for the log's
 // entries from `first` on; or null.
 export function* startsWith(path: string, seg: HashList, first: number, logId: string): Work<Entries | null> {
@@ -473,6 +425,9 @@ export function byName(log: string, paths: readonly string[]): string[] | null {
   if (new Set(named.map((f) => f.name?.how)).size > 1 || named[0]?.name == null) return null;
   return named.sort((a, b) => b.name!.number - a.name!.number || (a.name!.date < b.name!.date ? -1 : 1)).map((f) => f.path);
 }
+
+// Whether a name could be that of one of the log's older files.
+export const hasOlderName = (log: string, name: string): boolean => readName(log, name) !== null;
 
 // Whether rotation would give the log's files this name.
 export const isRotatedName = (log: string, path: string): boolean => dirname(resolve(log)) === dirname(resolve(path)) && readName(log, basename(path))?.how.startsWith("behind") === true;

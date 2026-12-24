@@ -52,6 +52,9 @@ const timeKept = (f: Rotated): boolean => !f.path.endsWith(".gz") || f.id.endsWi
 // Whether the first is the newer one by its name and by its time.
 export const wrongWay = (a: Rotated, b: Rotated): boolean => later(a, b) && a.mtime > latest(b);
 
+// Whether their names say the first is the newer one and their times surely the other.
+export const contrary = (a: Rotated, b: Rotated): boolean => later(a, b) && b.mtime > latest(a);
+
 const each = (l: HashList, to: (h: string) => void): void => {
   for (let i = 0; i < l.length; i++) to(l.at(i).toString("latin1"));
 };

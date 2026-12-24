@@ -2,7 +2,7 @@
 // (docs/spec/witness-log-1.md section 7). Every step can be repeated: what a stopped run
 // has done already is found and kept.
 
-import { existsSync, readdirSync, readFileSync, statSync, truncateSync } from "node:fs";
+import { existsSync, readFileSync, statSync, truncateSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { collectReceiptsFromWitness, type WitnessReceipt } from "../witness.js";
 import { checkFiles, flagsFor } from "./check.js";
@@ -17,6 +17,7 @@ import { EXIT, WitnessLogError, chooseWitness, hasState, loadIdentity, mustAgree
 import { atOnce } from "./store.js";
 import { olderFiles } from "./older.js";
 import type { LogHeader } from "./seal.js";
+import { writerOf } from "./writers.js";
 import { predecessorLine, readPredecessor, readSuccessor, successorLine, type Predecessor } from "./successor.js";
 
 export interface Succeed {
@@ -188,34 +189,4 @@ export async function nobodyWrites(path: string, why = "or make it write to the 
   const { size } = statSync(path);
   await new Promise((r) => setTimeout(r, QUIET_MS));
   if (statSync(path).size !== size) throw new WitnessLogError(EXIT.usage, `NOT DONE: something is writing to ${quoted(path)} at this moment. Stop it first.`);
-}
-
-// Which process has this file open for writing, as far as that can be seen.
-export function writerOf(path: string): string | null {
-  const st = statSync(path);
-  let pids: string[];
-  try {
-    pids = readdirSync("/proc").filter((p) => /^\d+$/.test(p) && Number(p) !== process.pid);
-  } catch {
-    return null;
-  }
-  for (const pid of pids) {
-    let fds: string[];
-    try {
-      fds = readdirSync(`/proc/${pid}/fd`);
-    } catch {
-      continue; // gone, or not ours to look at
-    }
-    for (const fd of fds) {
-      try {
-        const f = statSync(`/proc/${pid}/fd/${fd}`);
-        if (f.ino !== st.ino || f.dev !== st.dev) continue;
-        const flags = Number.parseInt(/^flags:\s*(\d+)/m.exec(readFileSync(`/proc/${pid}/fdinfo/${fd}`, "utf8"))?.[1] ?? "0", 8);
-        if ((flags & 3) !== 0) return pid;
-      } catch {
-        /* closed meanwhile */
-      }
-    }
-  }
-  return null;
 }

@@ -3,7 +3,7 @@
 
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -80,30 +80,34 @@ async function finished(gone: number[], more: string[]): Promise<void> {
   expect(await run(["check", ...partsOf()])).toMatchObject({ code: 12, text: expect.stringContaining(`${gone.length === 1 ? "entry" : "entries"} ${gone.join(", ")}`) });
   expect(readdirSync(dir).filter((f) => f.startsWith("."))).toEqual([".witness"]);
 }
-const replacing = (file: string) => (what: string, [, to]: unknown[]): boolean => what === "renameSync" && to === file;
+// A file is replaced in two steps: it is moved to a name beside it, and the new one gets its name.
+const moving = (file: string) => (what: string, [from, to]: unknown[]): boolean => what === "renameSync" && String(from).endsWith(file) && String(to).endsWith(".erasing-from") && !String(from).endsWith(".erasing-from");
+const naming = (file: string) => (what: string, [, to]: unknown[]): boolean => what === "linkSync" && String(to).endsWith(file);
+const times = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
 
-it.each([0, 1, 2, 3, 4, 5])("lines that another program adds just before the file is replaced stay, stopped %i writes later or not at all", async (k) => {
-  const isIt = replacing(log);
+it.each([moving, naming].flatMap((at) => times(9).map((k) => [at === moving ? "moved aside" : "given its name", k, at] as const)))("lines that another program adds just before the file is %s stay, stopped %i writes later or not at all", async (_, k, at) => {
+  const isIt = at(log);
   const late = ['{"late":1}', '{"late":1}', '{"late":2}']; // two that say the same
   let left = Infinity;
+  let once = true;
   disk.before = (what, args) => {
     if (left-- <= 0) throw new Error("power cut");
-    if (isIt(what, args)) appendFileSync(log, late.join("\n") + "\n");
+    if (once && isIt(what, args)) appendFileSync(log, late.join("\n") + "\n"), (once = false);
   };
   disk.after = (what, args) => void (isIt(what, args) && (left = k));
   const first = await erase(6);
-  if (k < 2) expect(first).toMatchObject({ code: 4, text: expect.stringMatching(/^BEGUN, NOT FINISHED: power cut\. When that is put right, run the same again/) });
+  if (k < 3) expect(first).toMatchObject({ code: 4, text: expect.stringMatching(/^BEGUN, NOT FINISHED: power cut\. When that is put right, run the same again/) });
   rmSync(join(stateDirFor(log), "lock"), { force: true });
   appendFileSync(log, '{"later":1}\n');
   await finished([6], [...late, '{"later":1}']);
 });
 
-it.each([0, 1, 2, 3, 4, 5, 9])("the same lines added before and after the file is replaced are all kept, stopped %i writes later or not at all", async (k) => {
-  const isIt = replacing(log);
+it.each([0, 1, 2, 3, 4, 5, 6, 7, 9])("the same lines added before and after the file is replaced are all kept, stopped %i writes later or not at all", async (k) => {
+  const isIt = naming(log);
   let left = Infinity;
   disk.before = (what, args) => {
     if (left-- <= 0) throw new Error("power cut");
-    if (isIt(what, args)) appendFileSync(log, "alive\nalive\n");
+    if (moving(log)(what, args)) appendFileSync(log, "alive\nalive\n");
   };
   disk.after = (what, args) => {
     if (!isIt(what, args)) return;
@@ -118,7 +122,7 @@ it.each([0, 1, 2, 3, 4, 5, 9])("the same lines added before and after the file i
 it("so they do when the disk is full in the middle of them", async () => {
   const late = ['{"late":1}', '{"late":2}'];
   disk.before = (what, args) => {
-    if (replacing(log)(what, args)) appendFileSync(log, late.join("\n") + "\n");
+    if (moving(log)(what, args)) appendFileSync(log, late.join("\n") + "\n");
     if (what === "appendFileSync" && args[0] === log) {
       appendFileSync(log, (args[1] as Buffer).subarray(0, 4));
       throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
@@ -128,20 +132,22 @@ it("so they do when the disk is full in the middle of them", async () => {
   await finished([6], late);
 });
 
+// A file that has no name at this moment isn't moved.
 const rotate = (): string[] => {
-  if (existsSync(`${log}.2`)) renameSync(`${log}.2`, `${log}.3`);
-  renameSync(`${log}.1`, `${log}.2`);
-  renameSync(log, `${log}.1`);
+  for (const [a, b] of [[".2", ".3"], [".1", ".2"], ["", ".1"]] as const) if (existsSync(log + a)) renameSync(log + a, log + b);
   const fresh = Array.from({ length: 6 }, (_, i) => `{"fresh":${i}}`);
   writeFileSync(log, fresh.join("\n") + "\n");
   return fresh;
 };
 it.each([
   ["before the older file is read", (what: string, [to]: unknown[]) => what === "writeSync" && typeof to === "number"], // the notice
-  ["before the older file is replaced", replacing("a.log.1")],
-  ["before the oldest of three files is replaced", replacing("a.log.2")],
-  ["before the newest file is read", (what: string, [to]: unknown[]) => what === "renameSync" && basename(String(to)) === ".a.log.1.erasing"],
-  ["before the newest file is linked", (what: string) => what === "linkSync"],
+  ["before the older file is moved aside", moving("a.log.1")],
+  ["while the older file has no name", naming("a.log.1")],
+  ["before the oldest of three files is moved aside", moving("a.log.2")],
+  ["while the oldest of three files has no name", naming("a.log.2")],
+  ["before the newest file is read", (what: string, [to]: unknown[]) => what === "rmSync" && String(to).endsWith(".a.log.1.erasing")],
+  ["before the newest file is moved aside", moving("a.log")],
+  ["while the newest file has no name", naming("a.log")],
   ["after the newest file was replaced", (what: string, [to]: unknown[]) => what === "rmSync" && String(to).endsWith(".erasing-from")],
 ])("the log is rotated %s: no entry goes to another's place, and the same command finishes it", async (when, at) => {
   let fresh: string[] | null = null;
@@ -153,13 +159,13 @@ it.each([
     await run([log]);
     more = [entry(9)];
   }
-  disk.before = (what, [a, b]) => {
-    const args = when.endsWith("replaced") && when.startsWith("before") ? [a, basename(String(b))] : [a, b];
+  disk.before = (what, args) => {
     if (fresh === null && existsSync(join(stateDirFor(log), "erasing.json")) && at(what, args)) fresh = rotate();
   };
   const r = await erase(3, 6);
   expect(fresh, "rotated").not.toBeNull();
-  expect(r).toMatchObject({ code: 4, text: expect.stringMatching(/^BEGUN, NOT FINISHED: .*: the log is being rotated\./m) });
+  // While the newest has no name nothing can rotate it: what came then goes behind it.
+  if (!when.startsWith("while the newest")) expect(r).toMatchObject({ code: 4, text: expect.stringMatching(/^BEGUN, NOT FINISHED: .*: the log is being rotated\./m) });
   for (const l of [...without(3, 6), ...more, ...fresh!]) expect(all(), l).toContain(l);
   await finished([3, 6], [...more, ...fresh!]);
 });

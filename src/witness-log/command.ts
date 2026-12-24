@@ -11,6 +11,7 @@ import { compareWithBitcoin } from "./bitcoin.js";
 import { checkFiles, checkSilence, flagsFor, unusable, witnessNamed, type FilesResult } from "./check.js";
 import { erase } from "./erase.js";
 import { REASONS, keyLines, readErased } from "./erased.js";
+import { isAway } from "./exchange.js";
 import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
@@ -246,7 +247,7 @@ function plain(text: string): string {
 }
 
 // JSON that says exactly the same without holding any of them.
-function jsonText(v: unknown, indent?: number): string {
+export function jsonText(v: unknown, indent?: number): string {
   return JSON.stringify(v, null, indent).replace(ODD, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) + "\n";
 }
 
@@ -295,7 +296,7 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
   // Whatever is given is used, or it is refused.
   if ((args.passthrough ?? []).length > 0) usage(`nothing is read after --. Put ${quoted(args.passthrough![0])} before it`);
   for (const [f, v] of args.flags) {
-    if (!ALLOWED[sub]!.includes(f) && !["witness", "witness-key", "witness-name", "witness-next-key"].includes(f)) usage(`--${f} doesn't go with ${sub === "" ? "this" : `'${sub}'`}`);
+    if (!ALLOWED[sub]!.includes(f) && !["witness", "witness-key", "witness-name", "witness-next-key"].includes(f)) usage(`${/^[a-z-]+$/.test(f) ? `--${f}` : quoted(`--${f}`)} doesn't go with ${sub === "" ? "this" : `'${sub}'`}`);
     const all = args.multi?.get(f) ?? [];
     if (BOOLEAN.includes(f) && v !== true) usage(`--${f} takes no value`);
     if (!BOOLEAN.includes(f) && !(sub === "id" && f === "reading-key") && (v === true || v === "" || all.includes(""))) usage(`--${f} takes a value`);
@@ -524,7 +525,7 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
   for (let looks = 0; ; looks++) {
     // Between two files of a rotation the program that writes the log makes the next one:
     // made here, it could belong to the wrong user.
-    const there = existsSync(path);
+    const there = existsSync(path) || isAway(path);
     if (!there && !missing) io.err(`${quoted(path)} isn't there at the moment. Waiting for it.\n`);
     missing = !there;
     const lock = there ? tryLock(stateDirFor(path)) : null;
