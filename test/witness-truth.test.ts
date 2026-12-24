@@ -401,7 +401,8 @@ describe("entries that contradict a receipt that the witness lists", () => {
         if (j.covered > 0) expect(r.code, why).toBe(10);
       } else if (j.erased.length > 0 && j.covered > 0) {
         seen.erased++;
-        expect([10, 11, 12], why).toContain(r.code);
+        // Without the witness's list an erasure is no more than the answer that it wasn't asked.
+        expect(mute.endsWith("checkpoints") && flags["offline"] === undefined ? [3, 10, 11, 12] : [10, 11, 12], why).toContain(r.code);
         if (r.code === 12 && r.first.startsWith("ERASED:")) for (const n of j.erased) expect((r.json["erased"] as { entry: number }[]).some((e) => e.entry === n), why).toBe(true);
       }
       if (r.json["first"] === 1 && j.covered > 0 && j.empty.length > 0 && !mute.endsWith("checkpoints")) {
@@ -468,8 +469,8 @@ describe("an honest log", () => {
       // With nothing that shows where they belong, a missing file is the first cause named.
       else if (news.code === 10) expect(news.first).toContain("first ask whether you have all the files");
       const newest = await check(paths.slice(k), proof);
-      // The same lines once more are the same entries.
-      const again = t.lines.slice(before).every((x, i) => x === t.lines[i]);
+      // The same lines once more are the same entries, also in the order that the check gives.
+      const again = newest.order.flatMap((p) => readFileSync(p, "utf8").split("\n").filter((x) => x !== "")).slice(0, Math.max(top, 1)).every((x, i) => x === t.lines[i]);
       if (top > before && !again) expect([11, 12], `newer ${k} alone ${why(newest)}`).toContain(newest.code);
       for (const r of [olds, alone]) datesHold(t, t.lines.slice(0, before), r);
       for (const r of [news, newest]) datesHold(t, t.lines.slice(before), r);
@@ -483,4 +484,3 @@ describe("an honest log", () => {
     if (SEEDS >= 60) for (const [what, n] of Object.entries(seen)) expect(n, what).toBeGreaterThan(0);
   }, LONG);
 });
-void jsonl;

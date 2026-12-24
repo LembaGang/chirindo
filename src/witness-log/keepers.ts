@@ -13,7 +13,7 @@ import { createHash, verify as cryptoVerify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { witnessPubFromRaw } from "../witness.js";
 import { checkFiles, spans, type CheckRequest, type FilesResult } from "./check.js";
-import { EntrySplitter, piecesOf } from "./files.js";
+import { EntrySplitter, limitsOf, piecesOf } from "./files.js";
 import { readOts } from "./ots.js";
 import { countOf } from "./receipt.js";
 import { conclude, quoted, refused, type Finding } from "./say.js";
@@ -318,7 +318,12 @@ async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult
   const read: ReturnType<typeof readEntry>[] = [];
   for (const [i, path] of q.paths.entries()) {
     const s = new EntrySplitter();
-    for await (const c of piecesOf(path, q.noLimits !== true)) for (const e of s.push(c)) read.push(readEntry(e));
+    const before = read.length;
+    const fits = limitsOf(path, q.noLimits !== true);
+    for await (const c of piecesOf(path, q.noLimits !== true)) {
+      for (const e of s.push(c)) read.push(readEntry(e));
+      fits(read.length - before, s.waiting);
+    }
     if (i < q.paths.length - 1 || w.coveredThrough === read.length + 1) for (const e of s.end()) read.push(readEntry(e));
   }
   for (const r of read) for (const p of r.held) take(p);

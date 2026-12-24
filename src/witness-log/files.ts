@@ -278,16 +278,24 @@ export async function* piecesOf(path: string, limits: boolean): AsyncGenerator<B
   }
 }
 
+// Throws when a stranger's file holds more entries, or a longer one, than is read.
+export function limitsOf(path: string, limits: boolean): (entries: number, waiting: number) => void {
+  // Text that differs from line to line takes more than a byte an entry, packed.
+  const most = limits && path.endsWith(".gz") ? 1_000_000 + (statSync(path, { throwIfNoEntry: false })?.size ?? 0) : Infinity;
+  return (entries, waiting) => {
+    if (entries > most) throw new TooMuch(`${quoted(path)} unpacks to more than ${most} entries, too many for a file of its size`);
+    if (limits && waiting > MAX_ENTRY) throw new TooMuch(`${quoted(path)} has a line of more than 64 MB`);
+  };
+}
+
 // The same as entriesOf for whoever checks such a file. What stops it is part of the answer.
 export async function readGiven(path: string, closed: boolean, limits: boolean): Promise<FileEntries> {
   const r = new Reading();
   try {
-    // Text that differs from line to line takes more than a byte an entry, packed.
-    const most = limits && path.endsWith(".gz") ? 1_000_000 + (statSync(path, { throwIfNoEntry: false })?.size ?? 0) : Infinity;
+    const fits = limitsOf(path, limits);
     for await (const c of piecesOf(path, limits)) {
       r.push(c);
-      if (r.count > most) throw new TooMuch(`${quoted(path)} unpacks to more than ${most} entries, too many for a file of its size`);
-      if (limits && r.waiting > MAX_ENTRY) throw new TooMuch(`${quoted(path)} has a line of more than 64 MB`);
+      fits(r.count, r.waiting);
     }
   } catch (e) {
     return { ...r.end(false), unfinished: Buffer.alloc(0), fault: cantRead(path, e) };
