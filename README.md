@@ -80,7 +80,7 @@ three minutes when the log is busy. There are [daily limits](#running-it). Needs
    chirindo witness verify r1.json
    ```
 
-`chirindo` stands for `npx -y @headlessoracle/chirindo`, or install it with `npm install -g @headlessoracle/chirindo`.
+`chirindo` stands for `npx -y @headlessoracle/chirindo`, or install it with `npm install -g @headlessoracle/chirindo`. Tested on Linux.
 
 | You have | Do this |
 |---|---|
@@ -122,6 +122,8 @@ file and a restart to go on. The message also names the way on [in a new log](#w
 
 See that a rotation or clean-up rule such as `agent.log*` leaves `agent.log.witness` alone.
 
+All these files stay with the user they belong to, and keep their modes, whoever runs a command, root with `sudo` for example. A user who may not write them is told whose they are, and nothing is changed.
+
 If the private folder is lost, the log ends there: the program says so and starts no other record. `chirindo witness
 successor --lost-key agent.log agent-2.log` goes on in a new log that names the old one, and what the old one has can
 still be checked. With a [recovery key](#the-recovery-key) you can also show that the new log is yours. If both are lost, a new record begins. The program then says `NEW RECORD.`, and that nothing vouches for what was
@@ -137,7 +139,7 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 2, 4, 
 | 0 | fine: every entry given is covered by a receipt and unchanged, and the witness signed for no more |
 | 2 | usage: something given that can't be used as it is, or the files named in the wrong order |
 | 3 | the witness (or with `--bitcoin` a block explorer) wasn't reached, or didn't say whether its signing key was replaced |
-| 4 | a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, what entry 1 says of an earlier log is false, or `--before` names a log that this one doesn't go on from |
+| 4 | a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, a Bitcoin block doesn't fit the receipt (`--bitcoin`), what entry 1 says of an earlier log is false, or `--before` names a log that this one doesn't go on from |
 | 5 | unchanged as far as compared, but some entries have no receipt yet, nothing confirms the earlier log that entry 1 names, or an entry that the log says was erased is still there |
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | `--offline`: fine, but the witness wasn't asked |
@@ -154,16 +156,18 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 2, 4, 
   off look the same, and so does a log whose key somebody else has used: ask the owner for the rest. `--through 3` looks at entries 1 to 3 alone, if that is what you want to know.
 - **NOT COVERED**: `UNCHANGED through entry 3 of 60. 57 entries NOT COVERED: nobody outside vouches for them.`
 - **Only the newer files of a rotated log**: `SHORTER: entries 501 to 900 are unchanged. Entries 1 to 500 are not in the files you gave.` Name all of its
-  files, oldest first; what `evidence` prints does. `--from 501` looks from entry 501 on, if that is what you want to know.
+  files, oldest first; what `evidence` prints does. If you have no more than those, `--from 501` doesn't count it that entries 1 to 500 are missing. Entries that you do give are
+  compared all the same, also ones before 501.
 - **First seen together**: entries that got their receipt together could have been changed until then. The largest such group is named, and the one that waited
   longest after the receipt before it.
 - **ERASED** counts and names the entries whose content the log's owner took out, and says when that was announced, if a receipt shows it. The content can have gone later than
   the announcement. `UNCHANGED, but NOT ERASED AS ANNOUNCED` (exit 5) means that it is still there.
-- **NOT CHECKED** is never a verdict on the log. Whatever couldn't be read or asked, the rest is compared all the same, and a change that this shows comes first.
+- **NOT CHECKED** gives no verdict on the entries that weren't compared. Read the line all the same: whatever couldn't be read or asked, the rest is compared, and a change that this shows comes
+  first. `NOT CHECKED: A FALSE CLAIM` means that entry 1 says that this log goes on from another one, and that the witness or the other log says otherwise: the owner has to explain it.
 
 What was handed over with the log can make the answer worse, or name a cause, and not better. `check` asks Headless Oracle's witness, or the
 one that you name yourself, and never one that a file beside the log names. With `--id` the private folder isn't read at all. Names, entries and
-other text from outside stand in quotes. A file so large that a check would take very long (a proof file over 256 MB, a packed log over 1 GB, a line over 64 MB)
+other text from outside stand in quotes. A file so large that a check would take very long (a proof file over 256 MB, over a million lines or with a line over 1 MB; a log that unpacks to more than 1 GB; an entry over 64 MB)
 is compared up to that limit and reads NOT CHECKED. If you expect it: `--no-limits`. `evidence` tells the log's owner when that is needed.
 
 `--json` gives the same as fields.
@@ -222,7 +226,7 @@ still be checked. This lets you remove the content; whether that is enough where
 the other entries but how many there are, and the number means that a missing entry leaves a visible hole. With `--sealed`
 the entry and its salt are left out: then nobody can tell from the file, or confirm a guess at, what the entry says, and `verify`
 answers SEALED (exit 5). To show the entry later, hand over a receipt that isn't sealed. `verify` asks the witness only whether its signing key was
-replaced since; `--offline` asks nobody and ends with 7.
+replaced since; `--offline` asks nobody, and ends with 7 and not 0 when all is fine.
 
 ### What is sent to the witness
 
@@ -254,6 +258,12 @@ first entry in the new one that names the old. The new log has to be a file that
 agent-2.log --before agent.log` follows the two; what is wrong with the old log counts in full. The link reads NOT CONFIRMED (exit 5) unless the old log was
 closed with its recovery key: whoever had a copy of the log's own key could have closed it too. An entry added after the end reads CHANGED. If the old log was rotated, name each
 of its files with `--before`, oldest first.
+
+From the moment you run it no command, and no program that uses this package, writes to the old log any more: `record` answers `CLOSED` and `NOT RECORDED`. If it doesn't get through, because the witness can't be reached for example, run the same
+command again: it goes on where it stopped. A line that some other program added behind the end gets no receipt. It is named, with what to do about it.
+
+**After a lost or a stolen key** (`--lost-key`, `--overtaken`) a check with `--before` never ends with 0, also when the recovery key confirms the new log: the old log's own key is gone or in two hands, so its last line can't have a receipt. It ends
+with 5 or 6. Whether the new log is the right one is in the line `Confirmed by the old log's last entry`.
 
 <a id="the-recovery-key"></a>**The recovery key.** Whoever gets a copy of the folder `.witness/` has the log's key. They can't change what has a receipt, but they can get ahead of
 you, or end the log and point to one of their own. So a check takes a new log for the old one's successor only when the old log's **recovery key** says so. `--recovery-key <file>`
@@ -290,8 +300,8 @@ chirindo witness check agent.log --id <log ID> --offline --bitcoin
 ```
 
 `--offline` never happens by itself, because it is weaker: it goes by the receipts in the
-file, so a newer one that the owner left out would not show, nor that the witness's key was replaced since. That is why it exits 7, and not
-0, when it finds no fault: a script that takes 7 for a yes has decided to rely on the owner's file. While the witness can be reached,
+file, so a newer one that the owner left out would not show, nor that the witness's key was replaced since. That is why it never ends with
+0. When it finds no fault it ends with 7, or with `--bitcoin` with 8 when the file holds no Bitcoin proof for its newest receipt and that one is more than 48 hours old: a script that takes these for a yes has decided to rely on the owner's file. While the witness can be reached,
 check with it.
 
 **What it doesn't show.** An action, or a whole run, that was never written to the log: compare the number of entries or runs
@@ -314,8 +324,8 @@ place; after three waits in a row, or one of more than two minutes, a command gi
 
 **How many receipts.** Any number of entries is free: a receipt covers everything written until then. One
 log asks for at most 40 receipts at once and then one every three minutes. Headless Oracle's witness
-gives each log an allowance of its own for that, 600 new receipts a day, without an account. There are also limits for logs that are new that
-day and a safety limit for all free callers together. A log
+gives each log an allowance of its own for that, 600 new receipts a day, without an account. All logs behind one network address share 1,200 a day. There are also limits for logs that are new that
+day and a safety limit for all free callers together, 5,000 a day. A log
 that is busier still gets every entry covered, but an entry can wait up to three minutes, and
 `require` refuses in the meantime. `record` doesn't hold the agent up for that: it answers at once that the entry is in the log and that the next receipt covers it (exit 5).
 Somebody has to ask for that one: a later `record`, or a `--follow` that runs beside it. `record` leaves nothing running, so if neither comes, run `chirindo witness agent.log` a few minutes later. The addresses of one network share a limit too (IPv6), and logs that the witness has known for a week or more keep a part of the day's total. When a limit is used up, the program says which, until when, and that the entry is safe in the log: the next receipt
@@ -339,6 +349,9 @@ two look the same, it stops, sends nothing, and prints the command for each way 
 that is true. `--rotated <file>` names an older file, once for each, oldest first; one that is on record already changes nothing. Files kept elsewhere or under
 other names are given the same way. Of packed files only gzip's (`.gz`) are read.
 A check of the whole log needs all its files, oldest first.
+
+A file that is there, can hold entries that aren't on record and wasn't named is refused with its name. If a rotation made no new file and the program hasn't written since, `chirindo witness agent.log`, `erase` and `successor` make an empty
+one, for the same user and with the same mode as the last.
 
 **Don't rotate by copying and emptying** (`copytruncate`). Lines written between the copy and the emptying are lost, and no program can tell. When nothing watched the
 log at that moment, entries can also be missing from the record, sometimes without a word, and a check of the honest log then reads CHANGED. The program asks, or says that it took a file for a copy, where it can
@@ -862,7 +875,7 @@ Limits, as the spec states them (all best effort):
 
 | | anonymous (no key) | Evidence plan key |
 |---|---|---|
-| new checkpoints per UTC day | 600 for each log key, then 429 `quota_exceeded`; and 5,000 over all anonymous callers together, then 503 `witness_unavailable` (before spec 0.7: 2,000 shared by all) | `evidence_starter` 1,000, `evidence` 3,000, then 429 `quota_exceeded` with `Retry-After` to 00:00 UTC |
+| new checkpoints per UTC day | 600 for each log key and 1,200 for each client address, then 429 `quota_exceeded`; and 5,000 over all anonymous callers together, then 503 `witness_unavailable` (before spec 0.7: 2,000 shared by all) | `evidence_starter` 1,000, `evidence` 3,000, then 429 `quota_exceeded` with `Retry-After` to 00:00 UTC |
 | requests per minute | about 60 per client address, POST and GET counted separately | about 600 per client address and about 600 per account |
 
 Only a POST that stores a new checkpoint counts; repeating an already-stored

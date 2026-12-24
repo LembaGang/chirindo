@@ -35,7 +35,7 @@ export const EXIT_TABLE = `Exit codes, for every command. When several apply, th
    0  fine: every entry given is covered by a receipt and unchanged, and the witness signed for no more
    2  usage: something given that can't be used as it is, or the files named in the wrong order
    3  the witness (or with --bitcoin a block explorer) wasn't reached, or didn't say whether its signing key was replaced
-   4  a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, what entry 1 says of an earlier log is false, or --before names a log that this one doesn't go on from
+   4  a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, a Bitcoin block doesn't fit the receipt (--bitcoin), what entry 1 says of an earlier log is false, or --before names a log that this one doesn't go on from
    5  unchanged as far as compared, but some entries have no receipt yet, nothing confirms the earlier log that entry 1 names, or an entry that the log says was erased is still there
    6  the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for
    7  --offline: fine, but the witness wasn't asked
@@ -92,6 +92,7 @@ ${RECOVERY_HELP}`,
 
 Adds one entry to the log, waits for its receipt and prints both as JSON. The log is made if it isn't there. The entry is JSON, kept as given, or plain text; - reads it from standard input. A time and a random value are added.
 Exit 5: the entry is in the log and has no receipt yet. Don't record it again; the next receipt covers it. A later record asks for that one, or a --follow that runs beside it. If neither comes, run chirindo witness <log> a few minutes later. A log gets 40 receipts at once and then one every three minutes: in between this answer comes at once.
+NOT RECORDED in an answer: the entry isn't in the log.
 
   --id, --log-name, --recovery-key   as for chirindo witness <log>`,
   receipt: `chirindo witness receipt <log> <number>
@@ -110,10 +111,10 @@ The log's proof file (<log>.witness) is found beside the last file.
   --receipts <file>      the proof file, when it is somewhere else
   --reading-key <key>    the file that id --reading-key printed, or the reading key itself; for a log with a recovery key that needs the proof file too
   --before <older log>   a log that this one goes on from, with its proof file beside it; once for each file, a rotated log's oldest first. What is wrong with it counts in full. One that this log doesn't go on from ends in exit 4
-  --from <number>        when you have only the newer files: look from this entry on, and don't count it that the ones before aren't given
+  --from <number>        when you have only the newer files: don't count it that entries before this one aren't given. Those that you do give are compared all the same
   --through <number>     look only at the entries up to this one, and don't count it when the witness signed for more
-  --offline              don't ask the witness: go by the proof file alone
-  --no-limits            read files of any size. Without it one that would take too long is compared up to a limit, since it may be a stranger's
+  --offline              don't ask the witness: go by the proof file alone. Never ends with 0: with 7 when all is fine, or 8 when with --bitcoin a proof is overdue
+  --no-limits            read files of any size. Without it one that would take too long is compared up to a limit, since it may be a stranger's: a proof file of 256 MB, a million lines or 1 MB in one line, a log that unpacks to 1 GB, an entry of 64 MB
   --max-age <24h>        QUIET (exit 9) when the newest receipt is older than that: minutes (90m), hours (24h) or days (7d). With --id and no log it asks the witness for the newest receipt alone, and says how many entries that one covers and when it came: what a timer needs
   --bitcoin              also compare the Bitcoin block with two block explorers
   --json                 the answer as JSON
@@ -130,7 +131,7 @@ Checks one entry's receipt without the log. - reads it from standard input. It a
 
   --entry <line or file>   the entry itself, a file with it, or the log
   --receipts <file>        the log's proof file, for key changes of a witness that can't be asked
-  --offline                ask nobody (exit 7 when all is fine)
+  --offline                ask nobody (exit 7 when all is fine, or 8 when with --bitcoin a proof is overdue)
   --no-limits              as for check
   --bitcoin                also compare the Bitcoin block with two block explorers
   --json                   the answer as JSON`,
@@ -142,7 +143,8 @@ Ends a log and goes on in a new one. The last entry of the old log names the new
   --overtaken             the witness signed for something else than this file says (FORKED, CHANGED, SHORTER): the new log goes on from the last receipt that still fits
   --recovery-key <file>   the old log's recovery key. It signs the end of the old log, and only that lets a check confirm the new one. The new log gets the same key. When the old log has none, the new one gets a new key in this file, which must be somewhere else
 
-Without a recovery key a check can't tell the owner from somebody who has a copy of the old log's key, and says so.`,
+Without a recovery key a check can't tell the owner from somebody who has a copy of the old log's key, and says so. After --lost-key and --overtaken a check with --before never ends with 0, also with one: the old log's last line can't have a receipt then.
+From the moment you run this nothing more is written to the old log by this package. If it doesn't get through, run the same command again: it goes on where it stopped.`,
   erase: `chirindo witness erase <log> <number>...
 
 Takes what these entries said out of the log's files, and out of everything beside them that a guess could be tested with. Each entry's line then says that it was erased, signed with the log's key, and a new entry of the log announces it. A check names every erased entry and exits 12. All the others can still be checked.
@@ -513,6 +515,14 @@ async function printId(path: string, key: "covered" | "whole" | undefined, { nam
 
 const TAKE_OVER_MS = 1_000;
 
+function attempt<T>(f: () => T): T | Error {
+  try {
+    return f();
+  } catch (e) {
+    return e as Error;
+  }
+}
+
 async function follow(path: string, older: readonly string[], witness: WitnessOptions, naming: Naming, io: WitnessCliIo): Promise<number> {
   needKey(stateDirFor(path), witness);
   if (!existsSync(path) && !hasState(stateDirFor(path))) {
@@ -532,11 +542,13 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
     const there = existsSync(path) || isAway(path);
     if (!there && !missing) io.err(`${quoted(path)} isn't there at the moment. Waiting for it.\n`);
     missing = !there;
-    const lock = there ? tryLock(stateDirFor(path)) : null;
+    // A full disk can show here too: then it waits, like one that it meets later.
+    const lock = attempt(() => (there ? tryLock(stateDirFor(path)) : null));
     if (there && lock === null && looks === 0 && hasState(stateDirFor(path))) mustAgree(stateDirFor(path), { witness, ...naming });
     if (there && lock === null && older.length > 0) throw new WitnessLogError(EXIT.usage, "NOT DONE: another process gets this log's receipts, so --rotated can't be used. Stop that one first.");
     if (lock !== null) {
       try {
+        if (lock instanceof Error) throw lock;
         return await watch(path, older, witness, naming, lock, () => stop, io);
       } catch (e) {
         ran ||= e instanceof Reopen;
@@ -730,7 +742,7 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   io.err(
     `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? ": run this again tomorrow" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
       `Hand over together: ${[...files, itself ? `${path}.witness` : out].map(inCommand).join(", ")}, and the log ID.${!known ? " Older files of the log are missing in this list: name them first." : gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them too, oldest first.` : ""}\n` +
-      `Whoever has them checks with: chirindo witness check ${files.map(inCommand).join(" ")} ${idFlag(logId)}${itself ? "" : ` --receipts ${inCommand(out)}`} --bitcoin${flagsFor(witness)}\nWithout the witness: add --offline (exit 7: no fault found).\n` +
+      `Whoever has them checks with: chirindo witness check ${files.map(inCommand).join(" ")} ${idFlag(logId)}${itself ? "" : ` --receipts ${inCommand(out)}`} --bitcoin${flagsFor(witness)}\nWithout the witness: add --offline (exit 7: no fault found; exit 8: none either, but no Bitcoin proof yet after 48 hours).\n` +
       large.map((l) => (l === null ? "" : `${l.what}. A check stops there unless whoever checks adds --no-limits: tell them so.\n`)).join(""),
   );
   return EXIT.ok;

@@ -12,7 +12,9 @@ vi.mock("node:fs", async (original) => {
   const real = { appendFileSync: fs["appendFileSync"], writeSync: fs["writeSync"], writeFileSync: fs["writeFileSync"], truncateSync: fs["truncateSync"] };
   for (const name of ["writeFileSync", "writeSync", "appendFileSync", "truncateSync"] as const) {
     fs[name] = (...a: unknown[]) => {
-      if (disk.full === null || !disk.full(name, a)) return real[name](...a);
+      // CHANGED: files beside the log are written through an open one now, so it is known by its path all the same.
+      const at = name === "writeFileSync" && typeof a[0] === "number" ? [fs["readlinkSync"](`/proc/self/fd/${a[0]}`), ...a.slice(1)] : a;
+      if (disk.full === null || !disk.full(name, at)) return real[name](...a);
       // What still fits is written, as a real disk does it.
       if (name === "appendFileSync") real.appendFileSync(a[0], String(a[1]).slice(0, 700));
       throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
