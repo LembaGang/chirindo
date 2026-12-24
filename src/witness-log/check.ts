@@ -396,8 +396,9 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
   const entries = Math.min(end, upTo);
   // Where the comparison had to stop, though there are more entries, and why.
   const later = got.later !== undefined && got.later <= upTo ? got.later : undefined;
-  // A file that isn't whole and isn't the log's beginning: only a note says which part it is.
-  const unreadable = upTo > end || first > 1 ? cut : undefined;
+  // Behind the part that was asked for, a file that isn't whole still counts when it isn't the log's
+  // beginning, since only a note says which part it is, or when something doesn't fit.
+  const unreadable = upTo > end || first > 1 || got.misfit !== undefined ? cut : undefined;
   const stops = later !== undefined || unreadable !== undefined;
   const until = later === undefined ? entries : later - 1;
   const damaged = cut !== undefined && got.misfit !== undefined && countOf(got.misfit) > first - 1 + (o.sure ?? Infinity);

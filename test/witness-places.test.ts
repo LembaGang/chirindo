@@ -325,3 +325,15 @@ it("an announcement in a file that was named too early is found all the same", a
   const x = await cli(["check", c, b, a], { id: l.id, receipts: `${c}.witness` }, w, signer);
   expect(x, x.out).toMatchObject({ code: 2, first: expect.stringContaining(`oldest first, so: ${a} ${b} ${c}`) });
 });
+
+it("a damaged file is named beside a change that it could explain, whatever part is asked for", async () => {
+  const r = rotated([texts(1, 2), texts(3, 9)], [2, 9]);
+  const gz = gzipSync(lines(["x", ...texts(4, 9)]));
+  gz[gz.length - 6]! ^= 1;
+  writeFileSync(`${r.paths[1]!}.gz`, gz);
+  const x = await check(r, [`${r.paths[1]!}.gz`, r.paths[0]!], { through: "2" });
+  expect(x.code).not.toBe(0);
+  expect(x.out).toContain("is damaged");
+  const y = await check(r, [r.paths[0]!, `${r.paths[1]!}.gz`], { through: "9" });
+  expect(y.out).toContain("is damaged");
+});
