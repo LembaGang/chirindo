@@ -218,7 +218,8 @@ function addLines(d: Dice, t: Truth, lines: string[]): void {
       const rows = [row(t, m, m <= t.l.tree.size && d.often(0.7) ? undefined : sha256("no such leaf"), "retention"), ...(d.often(0.2) ? [row(t, m, sha256("and another"))] : [])];
       const other = new SealedLog();
       // Signed for another log, or with another key, it is text.
-      lines.push(d.often(0.8) ? announce(t, rows) : noticeLine(d.often(0.5) ? other.header : t.l.header, rows, d.often(0.5) ? t.l.key : other.key));
+      const [header, key] = d.often(0.8) ? [t.l.header, t.l.key] : [d.often(0.5) ? other.header : t.l.header, d.often(0.5) ? t.l.key : other.key];
+      lines.push(header === t.l.header && key === t.l.key ? announce(t, rows) : noticeLine(header, rows, key));
     } else if (roll < 0.8) lines.push(successorLine(t.l.header, n, new SealedLog().id, t.l.key));
     else lines.push(`more ${n}`);
   }
