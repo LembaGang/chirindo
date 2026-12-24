@@ -65,6 +65,10 @@ export class HashList {
     return Buffer.from(this.buf.subarray(i * HASH, (i + 1) * HASH));
   }
 
+  has(i: number, h: Buffer): boolean {
+    return h.compare(this.buf, i * HASH, (i + 1) * HASH) === 0;
+  }
+
   slice(from: number, to = this.length): HashList {
     return new HashList(this.buf.subarray(from * HASH, to * HASH));
   }

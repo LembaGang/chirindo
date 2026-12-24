@@ -9,7 +9,6 @@ export function olderFiles(path: string): string[] {
   const dir = stateDirFor(path);
   if (!hasState(dir)) return [];
   const id = loadIdentity(dir);
-  const { logId } = id;
   const { start, starts } = readPlace(dir, id);
   const all = starts.length === 0 ? [] : rotatedFiles(path).sort(byAge).map((f) => ({ path: f.path, hashes: readable(f.path) }));
   const out: string[] = [];
@@ -18,7 +17,7 @@ export function olderFiles(path: string): string[] {
     const from = starts[i]!;
     const want = keptContents(dir, from, starts[i + 1] ?? start);
     let at = all.length - 1;
-    while (at >= 0 && !(all[at]!.hashes.length === want.length && all[at]!.hashes.kept(from + 1, logId).bytes.equals(want.bytes))) at--;
+    while (at >= 0 && !(all[at]!.hashes.length === want.length && all[at]!.hashes.kept(from + 1, id.erased).bytes.equals(want.bytes))) at--;
     if (at >= 0) out.unshift(relative(process.cwd(), all.splice(at, 1)[0]!.path));
   }
   return out;

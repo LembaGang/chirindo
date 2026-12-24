@@ -6,9 +6,9 @@
 import { closeSync, createReadStream, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync, type BigIntStats } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, createGunzip, gunzipSync } from "node:zlib";
-import { fromLaterVersion, readErased, readNotice, type Announced, type Erased } from "./erased.js";
+import { fromLaterVersion, isFiller, readNotice, saysErased, type Erased } from "./erased.js";
 import { quoted } from "./say.js";
-import { NONE, type Leaves } from "./seal.js";
+import type { Leaves } from "./seal.js";
 import { EXIT, WitnessLogError } from "./state.js";
 import { atOnce, type Work } from "./store.js";
 import { SUCCESSOR_TYPE } from "./successor.js";
@@ -32,6 +32,10 @@ export const unknownKind = (entry: number): string =>
 // Splits bytes into entries as section 1 of the spec says.
 export class EntrySplitter {
   private carry: Buffer[] = [];
+  private line = 0;
+
+  // `places`: gets where each entry begins and how long it is, one after the other.
+  constructor(private readonly places?: number[]) {}
 
   push(chunk: Buffer): Buffer[] {
     const out: Buffer[] = [];
@@ -39,7 +43,11 @@ export class EntrySplitter {
     for (let nl = chunk.indexOf(10); nl >= 0; nl = chunk.indexOf(10, at)) {
       const e = this.join(chunk.subarray(at, nl));
       const end = e.length > 0 && e[e.length - 1] === 13 ? e.length - 1 : e.length;
-      if (end > 0) out.push(e.subarray(0, end));
+      if (end > 0) {
+        out.push(e.subarray(0, end));
+        this.places?.push(this.line, end);
+      }
+      this.line += e.length + 1;
       at = nl + 1;
     }
     if (at < chunk.length) this.carry.push(Buffer.from(chunk.subarray(at)));
@@ -69,23 +77,29 @@ export class EntrySplitter {
     const e = this.unfinished;
     this.carry = [];
     const n = e.length > 0 && e[e.length - 1] === 13 ? e.length - 1 : e.length;
+    if (n > 0) this.places?.push(this.line, n);
     return n > 0 ? [e.subarray(0, n)] : [];
   }
 }
 
 interface OwnLine {
   at: number;
-  erased: Erased | null;
-  notice: Announced[] | null;
+  notice: Erased[] | null;
   // The number that a line of a kind unknown here is signed for.
   later: number | null;
 }
 
-// Entries by their hashes, and the text of those that may be lines of the package's own:
-// what these mean depends on the number that they stand at.
+// An erased entry, and the entry that announces it.
+export type Announced = Erased & { by: number };
+
+// Entries by their hashes, the places of those that look like erased ones, and the text of those
+// that may be lines of the package's own: what these mean depends on the number that they stand at.
 export class Entries extends HashList {
   private readonly own: { at: number; line: Buffer }[] = [];
-  private read: { logId: string; lines: OwnLine[] } | undefined;
+  private readonly fillers: number[] = [];
+  private readonly inWords: number[] = []; // those of them that can hardly be a program's own line
+  private places: Set<number> | undefined;
+  private read: { logId: string; lines: OwnLine[]; rows: Map<number, (Erased & { at: number })[]> } | undefined;
 
   static of(lines: readonly Buffer[]): Entries {
     const out = new Entries();
@@ -95,71 +109,83 @@ export class Entries extends HashList {
 
   take(lines: readonly Buffer[]): void {
     for (const e of lines) {
-      if (e.includes('"witness.')) this.own.push({ at: this.length, line: Buffer.from(e) });
+      if (isFiller(e)) {
+        this.fillers.push(this.length);
+        if (saysErased(e)) this.inWords.push(this.length);
+      } else if (e.includes('"witness.')) this.own.push({ at: this.length, line: Buffer.from(e) });
       this.push(contentHash(e));
     }
   }
 
   append(o: Entries): void {
     for (const { at, line } of o.own) this.own.push({ at: this.length + at, line });
+    for (const at of o.fillers) this.fillers.push(this.length + at);
+    for (const at of o.inWords) this.inWords.push(this.length + at);
     this.push(o.bytes);
   }
 
   override slice(from: number, to = this.length): Entries {
     const out = new Entries(super.slice(from, to).bytes);
     for (const { at, line } of this.own) if (at >= from && at < to) out.own.push({ at: at - from, line });
+    for (const at of this.fillers) if (at >= from && at < to) out.fillers.push(at - from);
+    for (const at of this.inWords) if (at >= from && at < to) out.inWords.push(at - from);
     return out;
   }
 
   // What each of those lines says for this log. Read once: a check asks for every place that
   // the files may begin at.
-  private lines(logId: string): OwnLine[] {
+  private lines(logId: string): NonNullable<Entries["read"]> {
     if (this.read?.logId !== logId || this.read.lines.length !== this.own.length) {
-      const one = ({ at, line }: { at: number; line: Buffer }): OwnLine => {
-        const erased = readErased(line, logId);
-        const notice = erased === null ? readNotice(line, logId) : null;
-        return { at, erased, notice, later: erased === null && notice === null ? fromLaterVersion(line, logId) : null };
-      };
-      this.read = { logId, lines: this.own.map(one) };
+      const lines = this.own.map(({ at, line }): OwnLine => {
+        const notice = readNotice(line, logId);
+        return { at, notice, later: notice === null ? fromLaterVersion(line, logId) : null };
+      });
+      const rows = new Map<number, (Erased & { at: number })[]>();
+      for (const { at, notice } of lines) for (const e of notice ?? []) rows.set(e.entry, [...(rows.get(e.entry) ?? []), { ...e, at }]);
+      this.read = { logId, lines, rows };
     }
-    return this.read.lines;
+    return this.read;
   }
 
-  // Lines among these that say that an entry was erased, wherever they stand.
-  erasedLines(logId: string): Erased[] {
-    return this.lines(logId).flatMap(({ erased }) => (erased === null ? [] : [erased]));
+  // The first line at its own number that this version can't read, when the first of these is
+  // entry `first` of the log.
+  later(first: number, logId: string): number | undefined {
+    return this.own.length === 0 ? undefined : this.lines(logId).lines.find(({ at, later }) => later === first + at)?.later ?? undefined;
   }
 
-  // The erased entries among these, when the first is entry `first` of the log, and the first
-  // line at its own number that this version can't read.
-  marks(first: number, logId: string): { erased: Map<number, Erased>; later?: number } {
-    const erased = new Map<number, Erased>();
-    let later: number | undefined;
-    for (const { at, erased: e, later: n } of this.lines(logId)) {
-      if (e?.entry === first + at) erased.set(e.entry, e);
-      else if (n === first + at) later ??= n;
+  // The erased entries among these: what stands there is the filler, and a notice names it, one of
+  // `told` or one that comes after it here.
+  erased(first: number, logId: string, told?: ReadonlyMap<number, Erased>): Map<number, Erased> {
+    const out = new Map<number, Erased>();
+    const { rows } = this.lines(logId);
+    if (rows.size === 0 && (told?.size ?? 0) === 0) return out;
+    for (const at of this.fillers) {
+      const n = first + at;
+      const e = told?.get(n) ?? rows.get(n)?.find((r) => first + r.at > n);
+      if (e !== undefined) out.set(n, e);
     }
-    return { erased, ...(later === undefined ? {} : { later }) };
+    return out;
   }
 
-  // The same for a writer, who can't go on behind such a line.
-  erased(first: number, logId: string): Map<number, Erased> {
-    const { erased, later } = this.marks(first, logId);
-    if (later !== undefined) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${unknownKind(later)} Update the package.`);
-    return erased;
+  // What the notices among these name, each with the number of the entry that does so.
+  notices(first: number, logId: string): Announced[] {
+    return this.lines(logId).lines.flatMap(({ at, notice }) => (notice ?? []).map((e) => ({ ...e, by: first + at })));
   }
 
-  // The erasures announced among these, each with the number of the entry that does so.
-  notices(first: number, logId: string): (Announced & { by: number })[] {
-    return this.lines(logId).flatMap(({ at, notice }) => (notice ?? []).map((a) => ({ ...a, by: first + at })));
+  // The entries that say that they were erased and are none of these.
+  unannounced(first: number, erased: ReadonlyMap<number, unknown>): number[] {
+    return this.inWords.map((at) => first + at).filter((n) => !erased.has(n));
   }
 
-  // As they are kept beside the log: an erased entry by the leaf that it states.
-  kept(first: number, logId: string, gone: Leaves = this.own.length === 0 ? NONE : this.erased(first, logId)): HashList {
-    if (gone.size === 0) return this;
-    const out = Buffer.from(this.bytes);
-    for (const [n, { leaf }] of gone) leaf.copy(out, (n - first) * HASH);
-    return new HashList(out);
+  isFiller(at: number): boolean {
+    return (this.places ??= new Set(this.fillers)).has(at);
+  }
+
+  // As they are kept beside the log: an erased entry by the leaf that `gone` has for it.
+  kept(first: number, gone: Leaves): HashList {
+    let out: Buffer | undefined;
+    for (const at of gone.size === 0 ? [] : this.fillers) gone.get(first + at)?.leaf.copy((out ??= Buffer.from(this.bytes)), at * HASH);
+    return out === undefined ? this : new HashList(out);
   }
 }
 
@@ -318,6 +344,44 @@ export function readable(path: string): Entries {
   }
 }
 
+export interface Looked {
+  id: string;
+  ino: number;
+  hashes: Entries;
+  // Some of the entries: where they stand, in a packed file in what it says, and their bytes.
+  places: { at: number; text: Buffer }[];
+  // What a packed file says.
+  plain?: Buffer;
+}
+
+// Reads a file and tells where the entries stand that `which` picks. Null when it can't be read.
+export function lookInto(path: string, which: (e: Entries) => readonly number[]): Looked | null {
+  let fd = -1;
+  try {
+    fd = openSync(path, "r");
+    const st = fstatSync(fd, { bigint: true });
+    if (!st.isFile() || OTHERWISE.test(path)) return null;
+    const plain = path.endsWith(".gz") ? gunzipSync(readFileSync(fd), { maxOutputLength: MAX_UNPACKED }) : undefined;
+    const spots: number[] = [];
+    const s = new EntrySplitter(spots);
+    const hashes = new Entries();
+    for (const c of plain === undefined ? chunksOf(fd) : [plain]) hashes.take(s.push(c));
+    hashes.take(s.end());
+    const places = which(hashes).map((i) => {
+      const [at, length] = [spots[2 * i]!, spots[2 * i + 1]!];
+      const text = Buffer.alloc(length);
+      if (plain === undefined) readSync(fd, text, 0, length, at);
+      else plain.copy(text, 0, at, at + length);
+      return { at, text };
+    });
+    return { id: fileId(st), ino: Number(st.ino), hashes, places, ...(plain === undefined ? {} : { plain }) };
+  } catch {
+    return null;
+  } finally {
+    if (fd >= 0) closeSync(fd);
+  }
+}
+
 // The bytes of the first entry with this hash in these files, or null.
 export function findEntry(paths: readonly string[], hash: Buffer): Buffer | null {
   const is = (e: Buffer): boolean => contentHash(e).equals(hash);
@@ -346,43 +410,19 @@ export function findEntry(paths: readonly string[], hash: Buffer): Buffer | null
   return null;
 }
 
-// The bytes of a file with other text in place of some entries, by their place from 0, and
-// what those said. Not one byte beside them changes.
-export function withEntries(all: Buffer, put: ReadonlyMap<number, string>): { bytes: Buffer; was: Map<number, Buffer> } {
-  const parts: Buffer[] = [];
-  const was = new Map<number, Buffer>();
-  let done = 0;
-  for (let at = 0, i = 0; at < all.length; ) {
-    const nl = all.indexOf(10, at);
-    let end = nl < 0 ? all.length : nl;
-    if (end > at && all[end - 1] === 13) end--;
-    if (end > at) {
-      const text = put.get(i++);
-      if (text !== undefined) {
-        was.set(i - 1, all.subarray(at, end));
-        parts.push(all.subarray(done, at), Buffer.from(text));
-        done = end;
-      }
-    }
-    at = nl < 0 ? all.length : nl + 1;
-  }
-  return { bytes: Buffer.concat([...parts, all.subarray(done)]), was };
-}
-
-// The entries of a file that begins with exactly these, kept as they are for the log's
-// entries from `first` on; or null.
-export function* startsWith(path: string, seg: HashList, first: number, logId: string): Work<Entries | null> {
+// The entries of a file that begins with exactly these, once they are as they are kept; or null.
+export function* startsWith(path: string, seg: HashList, kept: (e: Entries) => HashList): Work<Entries | null> {
   try {
-    if (seg.length > 0 && !beginsLike(path, seg, first, logId)) return null;
+    if (seg.length > 0 && !beginsLike(path, seg, kept)) return null;
     const { hashes } = yield* entriesOf(path, true);
-    return hashes.kept(first, logId).sameUpTo(seg) === seg.length ? hashes : null;
+    return kept(hashes).sameUpTo(seg) === seg.length ? hashes : null;
   } catch {
     return null; // can't be read, or is still being compressed
   }
 }
 
 // A look at the first part only: most files beside a log differ from the first line on.
-function beginsLike(path: string, seg: HashList, first: number, logId: string): boolean {
+function beginsLike(path: string, seg: HashList, kept: (e: Entries) => HashList): boolean {
   const fd = openSync(path, "r");
   let part: Buffer;
   try {
@@ -392,7 +432,7 @@ function beginsLike(path: string, seg: HashList, first: number, logId: string): 
     closeSync(fd);
   }
   if (path.endsWith(".gz")) part = gunzipSync(part, { finishFlush: zlib.Z_SYNC_FLUSH, maxOutputLength: MAX_UNPACKED });
-  const some = Entries.of(new EntrySplitter().push(part)).kept(first, logId);
+  const some = kept(Entries.of(new EntrySplitter().push(part)));
   return some.sameUpTo(seg) === Math.min(some.length, seg.length);
 }
 

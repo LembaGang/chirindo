@@ -1,23 +1,21 @@
 // `chirindo witness erase`: takes the content of entries out of a log, so that the rest can
-// still be checked (docs/spec/witness-log-1.md section 8). In this order, each step such
-// that a run that was stopped can be repeated: what is to be done is noted in the private
-// folder, a new entry of the log announces it, the log's files get the lines that take the
-// entries' place, and then the keys and hashes with which a guess could be tested go.
+// still be checked (docs/spec/witness-log-1.md section 8.1). In this order, each step such that a
+// run that was stopped can be repeated: what is to be done is noted in the private folder, a new
+// entry of the log announces it, the entries are written over in every file of the log that still
+// has them, and then the keys and hashes with which a guess could be tested go.
 
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, openSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { gunzipSync, gzipSync } from "node:zlib";
 import { spans } from "./check.js";
-import { erasedLine, hashOfLine, readNotice, type Erased } from "./erased.js";
-import { exchange, settle, stillWritten } from "./exchange.js";
-import { fileId, readable, rotatedFiles, withEntries } from "./files.js";
-import { LogWriter, ONCE_MS, Pump, explain, sentence, type Part } from "./log.js";
-import { byAge, contrary } from "./rotation.js";
-import { EXIT, SECRET_ENV, WitnessLogError, hasState, loadIdentity, readErasing, stateDirFor, takeLock, writeErasing } from "./state.js";
+import { filler, firstFrom, readNotice, type Erased } from "./erased.js";
+import { fileId, hasOlderName, lookInto, readable, rotatedFiles, type Looked } from "./files.js";
+import { LogWriter, ONCE_MS, Pump, explain, sentence, type Fit } from "./log.js";
+import { finishWriting, overwrite } from "./overwrite.js";
+import { proofFileFor } from "./prooffile.js";
 import { inCommand, quoted } from "./say.js";
-import { nobodyWrites } from "./succeed.js";
+import { EXIT, SECRET_ENV, WitnessLogError, hasState, realPath, stateDirFor, takeLock } from "./state.js";
 import { readPredecessor, readSuccessor } from "./successor.js";
-import { contentHash } from "./tree.js";
+import { copierOf } from "./writers.js";
 
 export interface Erase {
   path: string;
@@ -31,17 +29,15 @@ export interface Erase {
   notice(text: string): void;
 }
 
-const LATE_MS = 100;
-const MAX_LATE_WAITS = 50;
+const COPY_MS = 600_000; // as long as a packer may need
+const READ_MS = 1_000;
+const SETTLE_MS = 300;
 
-interface Target {
-  file: string;
-  from: number;
-  to: number;
+// One of the log's files, and what has to go from it.
+interface Found extends Looked, Fit {
+  path: string;
   current: boolean;
-  entries: number[];
-  // Which file that was when its entries were looked at.
-  id?: string;
+  entries: number[]; // the number of each of `places`
 }
 
 const refuse = (why: string): never => {
@@ -51,105 +47,102 @@ const refuse = (why: string): never => {
 export async function erase(o: Erase): Promise<number> {
   const { path } = o;
   const dir = stateDirFor(path);
+  const again = (n: readonly number[]): string => `chirindo witness erase ${inCommand(path)} ${n.join(" ")}`;
   if (!hasState(dir)) refuse(`${quoted(path)} has no private folder here. Only whoever holds the log's key can erase an entry so that the rest still checks.`);
-  const { header, logId } = loadIdentity(dir);
   const lock = await takeLock(dir, 1_000).catch((e) => {
     if (e instanceof WitnessLogError) return null;
     throw e;
   });
   if (lock === null) return refuse(`another process gets this log's receipts (witness --follow, or a service that uses this package). Stop it, erase, and start it again.`);
-
-  const chosen = new Set(o.entries);
-  const announced = new Set<string>();
-  let wanted: Map<number, Erased>;
-  let begun: number[];
   try {
-    settle(path, o.older);
-    // Lines that are in the log's files already: a run that was stopped, or one on another
-    // machine. They are taken over as they are.
-    wanted = new Map(readErasing(dir, logId).map((e) => [e.entry, e]));
-    begun = [...wanted.keys()];
-    for (const f of [path, ...rotatedFiles(path).map((r) => r.path), ...o.older]) {
-      const entries = readable(f);
-      for (const e of entries.erasedLines(logId)) if (chosen.has(e.entry)) wanted.set(e.entry, e);
-      for (const a of entries.notices(1, logId)) announced.add(a.lineSha256);
-    }
-    const other = [...wanted.values(), ...loadIdentity(dir).erased.values()].find((e) => chosen.has(e.entry) && o.reason !== undefined && e.reason !== o.reason);
-    if (other !== undefined) refuse(`entry ${other.entry} was erased ${other.reason === undefined ? "without a reason" : `with the reason ${other.reason}`}, and that stands in its line for good. Leave out --reason for it.`);
-    if (o.yes && wanted.size > begun.length) writeErasing(dir, [...wanted.values()]);
+    finishWriting(dir, [path, ...rotatedFiles(path).map((f) => f.path), ...o.older]);
   } catch (e) {
     lock.release();
     throw e;
   }
 
-  const log = await LogWriter.open({ path, lock, ending: true, onNotice: (t) => (t.startsWith("An erasure") ? undefined : o.notice(t)) });
+  const log = await LogWriter.open({ path, lock, ending: true, erasing: o.entries, onNotice: o.notice });
   try {
-    const { erased } = log.identity;
-    const all = [...new Set([...begun, ...o.entries])].sort((a, b) => a - b);
-    const named = new Set(all);
+    const { logId, begun } = log;
+    const { header, erased } = log.identity;
+    const all = [...new Set([...begun.keys(), ...o.entries])].sort((a, b) => a - b);
     const last = all.at(-1)!;
     if (last > log.tree.size) refuse(`this log has ${log.tree.size} entries, and no entry ${last}.`);
     if (last > log.covered) throw new WitnessLogError(EXIT.waiting, `NOT DONE: entry ${last} has no receipt yet, so nothing outside shows that it ever stood there. Get one first: chirindo witness ${inCommand(path)}`);
-    const targets = targetsFor(log, all.filter((n) => !erased.has(n)), o.older);
-    const idle = o.older.find((f) => !existsSync(f) || (!targets.some((t) => realpathSync(t.file) === realpathSync(f)) && !readable(f).erasedLines(logId).some((e) => named.has(e.entry))));
-    if (idle !== undefined) refuse(existsSync(idle) ? `${quoted(idle)} holds none of ${spans(all)}. Leave it out.` : `there is no file ${quoted(idle)}.`);
-    const shown: string[] = [];
-    for (const t of targets) {
-      const fd = openSync(t.file, "r");
-      try {
-        for (const [n, line] of read(t, fd).was) {
-          const own = control(line, n);
-          if (own !== null) refuse(`entry ${n} is ${own}. It holds nothing about anybody, and without it the log can't be checked as it should.`);
-          const e = wanted.get(n);
-          shown.push(e?.line === line.toString("utf8") ? `${n} (already gone from ${quoted(t.file)})` : `${n} in ${quoted(t.file)}: ${quoted(line.toString("utf8"))}`);
-        }
-      } finally {
-        closeSync(fd);
-      }
+    // What was erased before goes too, where it is back.
+    const toGo = new Set([...all, ...erased.keys()]);
+    const wanted = [...toGo].sort((a, b) => a - b);
+    const gone = new Map(all.filter((n) => !erased.has(n)).map((n) => [n, log.tree.contents(n - 1, n).at(0)]));
+    let found = filesOf(log, wanted, toGo);
+
+    // Whatever is wrong is said before anything is done.
+    for (const n of gone.keys()) {
+      const at = log.fileOf(n);
+      if (at === null) refuse(`it isn't known any more which file held entry ${n}: the log was rotated more than 1,000 times since.`);
+      if (!begun.has(n) && !found.some((f) => f.whole && f.starts.includes(at!.from))) refuse(`the file with entry ${n} (entries ${at!.from + 1} to ${at!.to}) isn't beside the log. Name it: --rotated <file>. A compressed one has to end in .gz.`);
     }
-    // What isn't part of the log is its owner's business, but they have to know.
-    const copies = copiesOf(log, targets);
-    const others = copies.length === 0 ? "" : `${copies.map(quoted).join(", ")} ${copies.length === 1 ? "isn't a file of this log and has" : "aren't files of this log and have"} some of this content too. Delete ${copies.length === 1 ? "it" : "them"} yourself.`;
+    const idle = o.older.find((f) => !found.some((x) => x.id === idOf(f) && x.starts.some((s) => all.some((n) => n > s && n <= s + x.hashes.length))));
+    if (idle !== undefined) refuse(existsSync(idle) ? `${quoted(idle)} holds none of ${spans(all)}. Leave it out.` : `there is no file ${quoted(idle)}.`);
+    // Notices of an erasure that this folder knows nothing of: it was put back, or it was done elsewhere.
+    const told = found.flatMap((f) => f.hashes.notices(1, logId)).filter((e) => gone.has(e.entry) && !begun.has(e.entry) && e.leaf.equals(log.tree.leaf(e.entry - 1)));
+    const known = [...new Map([...told.reverse(), ...begun.values()].map((e) => [e.entry, e])).values()];
+    const other = [...known, ...o.entries.flatMap((n) => erased.get(n) ?? [])].find((e) => o.reason !== undefined && e.reason !== o.reason && o.entries.includes(e.entry));
+    if (other !== undefined) refuse(`entry ${other.entry} was erased ${other.reason === undefined ? "without a reason" : `with the reason ${other.reason}`}, and that stands in the log for good. Leave out --reason for it.`);
+    const shown: [number, string][] = [];
+    for (const f of found) {
+      f.places.forEach(({ text }, i) => {
+        const n = f.entries[i]!;
+        const own = readSuccessor(text, n, header) !== null ? "the line that ends this log" : n === 1 && readPredecessor(text) !== null ? "the line that says which log this one goes on from" : readNotice(text, logId) !== null ? "a line that announces erasures" : null;
+        if (own !== null) refuse(`entry ${n} is ${own}. It holds nothing about anybody, and without it the log can't be checked as it should.`);
+        shown.push([n, `${n} in ${quoted(f.path)}: ${quoted(text.toString("utf8"))}`]);
+      });
+      if (f.places.length > 0) mustBeWritable(f.path);
+    }
+    for (const f of [path, proofFileFor(path), dirname(realPath(proofFileFor(path)))]) if (existsSync(f)) mustBeWritable(f);
+    const others = copiesOf(log, found, [...gone.values()]);
+    const back = found.filter((f) => f.entries.some((n) => erased.has(n))).map((f) => quoted(f.path));
+    const nothing = gone.size === 0 && begun.size === 0 && back.length === 0;
     if (!o.yes) {
-      o.say(targets.length === 0 ? `ALREADY ERASED: ${spans(all)}.` : `NOTHING ERASED YET. This would go, for good:\n${shown.map((l) => `  ${l}`).join("\n")}\n${others === "" ? "" : `${others}\n`}To do it, run the same again with --yes.`);
-      return targets.length === 0 ? EXIT.ok : EXIT.usage;
+      o.say(nothing ? `ALREADY ERASED: ${spans(all)}.` : [`NOTHING ERASED YET. This would go, for good:`, ...shown.sort(([a], [b]) => a - b).map(([, l]) => `  ${l}`), ...others, "To do it, run the same again with --yes."].join("\n"));
+      return nothing ? EXIT.ok : EXIT.usage;
     }
 
-    const gone = targets.flatMap((t) => t.entries).map((n): Erased => wanted.get(n) ?? erasedLine(header, n, log.tree.leaf(n - 1), o.reason, log.identity.privateKey));
     let by: number[] = [];
-    const links: string[] = [];
-    if (gone.length > 0) {
-      await Promise.all(targets.map((t) => nobodyWrites(t.file, "erase, and start it again")));
-      const lines = new Map(gone.map((e) => [e.entry, e.line]));
+    if (!nothing) {
       try {
-        by = log.beginErasure(gone, gone.filter((e) => !announced.has(hashOfLine(e))));
-        for (const t of targets) {
-          if (statSync(t.file).nlink > 1) links.push(t.file);
-          await putInto(t, lines);
-        }
-        const newest = targets.find((t) => t.current);
-        if (newest !== undefined && idOf(newest.file) !== newest.id) throw moved(newest);
-        // A packer or a rotation can have brought one back meanwhile, as it was.
-        const back = targetsFor(log, [...new Set(targets.flatMap((t) => (t.current ? [] : t.entries)))].sort((a, b) => a - b), o.older).find((t) => says(log, t));
-        if (back !== undefined) throw moved(back);
-        log.endErasure(newest !== undefined);
+        const named = new Set(known.map((e) => e.entry));
+        const fresh = [...gone.keys()].filter((n) => !named.has(n)).map((entry) => ({ entry, leaf: log.tree.leaf(entry - 1), ...(o.reason === undefined ? {} : { reason: o.reason }) }));
+        by = log.beginErasure(fresh, known);
+        // A packer that had read a file before still brings back what it said.
+        const inodes = new Set<number>();
+        do {
+          for (const f of found) {
+            inodes.add(f.ino);
+            if (f.places.length > 0) writeOver(dir, f);
+          }
+          await nobodyCopies(inodes);
+          found = filesOf(log, wanted, toGo);
+        } while (found.some((f) => f.places.length > 0));
+        log.endErasure();
       } catch (e) {
-        // While the files are being exchanged nothing says that the log was changed: the next run
-        // compares it anew.
-        const { exit = EXIT.unreadable, message } = [EXIT.changed, EXIT.shorter].includes((e as WitnessLogError).exit as 10) ? moved({ file: path }) : (e as Partial<WitnessLogError> & Error);
-        throw new WitnessLogError(exit, `BEGUN, NOT FINISHED: ${message.includes("\n") || message.includes("run this again: ") ? `${message}\n` : `${message.replace(/\.$/, "")}. `}When that is put right, run the same again: it goes on where it stopped.`);
+        // A log that is rotated at this moment can look changed: the next run compares it anew.
+        const { exit = EXIT.unreadable, message } = e as Partial<WitnessLogError> & Error;
+        const rotated = exit === EXIT.changed || exit === EXIT.shorter;
+        throw new WitnessLogError(rotated ? EXIT.unreadable : exit, `BEGUN, NOT FINISHED: ${rotated ? "the log is being rotated. " : `${sentence(message.replace(/^NOT DONE: /, ""))}${message.includes("\n") ? "\n" : " "}`}When that is put right, run the same again: it goes on where it stopped.`);
       }
-    } else writeErasing(dir, []);
+    }
 
     const pump = new Pump(log);
     const covered = await pump.close(ONCE_MS);
+    const lost = [...begun.keys()].filter((n) => !found.some((f) => f.starts.some((s) => n > s && n <= s + f.hashes.length)));
     o.say(
       [
-        `${gone.length === 0 ? "ALREADY ERASED" : "ERASED"}: ${spans(all)}.${by.length === 0 ? "" : ` ${by.length === 1 ? "Entry" : "Entries"} ${spans(by).replace(/^entr(y|ies) /, "")} of the log ${by.length === 1 ? "announces" : "announce"} it.`}`,
+        `${nothing ? "ALREADY ERASED" : "ERASED"}: ${spans(all)}.${by.length === 0 ? "" : ` ${by.length === 1 ? "Entry" : "Entries"} ${spans(by).replace(/^entr(y|ies) /, "")} of the log ${by.length === 1 ? "announces" : "announce"} it.`}`,
+        ...(back.length === 0 ? [] : [`What was erased before had come back in ${back.join(", ")}, and is gone from there again.`]),
+        ...(lost.length === 0 ? [] : [`The file with ${spans(lost)} isn't beside the log any more. If there is one somewhere, it still says what stood there: name it with --rotated.`]),
         "A check of the log now begins with ERASED, names each erased entry and ends with exit 12. Every other entry can be checked as before.",
-        "Still there: this content in backups and copies, the private folder's and the proof file's too, in receipts you gave out for these entries, and in what the disk keeps of deleted files. Whoever has an older proof file can still test guesses.",
-        ...(links.length > 0 ? [`${links.map(quoted).join(", ")} had a second name (a hard link), and the content is still under that one.`] : []),
-        ...(others === "" ? [] : [others]),
+        "Still there: how long each entry was, this content in backups and copies, the private folder's and the proof file's too, in receipts you gave out for these entries, and in what the disk keeps of what it held before. Whoever has an older proof file can still test guesses.",
+        ...others,
         ...(log.identity.secretName === undefined ? [] : [`This log's keys come from ${SECRET_ENV}. Whoever has that secret can make the erased keys again and test guesses at what was erased. To end that too, keep the private folder, stop using the secret and destroy it.`]),
       ].join("\n"),
     );
@@ -160,128 +153,134 @@ export async function erase(o: Erase): Promise<number> {
     log.close();
   }
 
-  // A file as it would be with these lines in it, and what stands in their place now. Only
-  // while it is the file it was: names go to other files when a log is rotated.
-  function read(t: Target, fd: number, lines?: ReadonlyMap<number, string>): { was: Map<number, Buffer>; bytes: Buffer; size: number } {
-    const id = fileId(fstatSync(fd, { bigint: true }));
-    const raw = readFileSync(fd);
-    const { was, bytes } = withEntries(t.file.endsWith(".gz") ? gunzipSync(raw) : raw, new Map(t.entries.map((n) => [n - t.from - 1, lines?.get(n) ?? ""])));
-    const now = new Map([...was].map(([i, line]) => [t.from + 1 + i, line]));
-    const stands = (n: number): boolean => {
-      const line = now.get(n);
-      return line !== undefined && (contentHash(line).equals(log.tree.contents(n - 1, n).at(0)) || wanted.get(n)?.line === line.toString("utf8"));
-    };
-    if ((t.id ??= id) !== id || !t.entries.every(stands)) throw moved(t);
-    return { was: now, bytes, size: raw.length };
+  // The log's files, whatever they are called at this moment, each with what still has to go from it.
+  function filesOf(log: LogWriter, wanted: readonly number[], toGo: ReadonlySet<number>): Found[] {
+    for (let tries = 1; ; tries++) {
+      const list = listOf();
+      const found = [...list].flatMap(([id, file]) => {
+        const f = whatIn(log, wanted, file);
+        return f?.id === id ? [f] : [];
+      });
+      const now = listOf();
+      if ([...now].some(([id, file]) => list.get(id) !== file) && tries < 50) continue; // rotated meanwhile
+      for (const f of found) mustBeSure(log, f, found, toGo);
+      return found;
+    }
   }
 
-  // Puts the lines into one file. What another program adds to the current one meanwhile, by
-  // opening it for one line at a time, is taken over, by the next run if this one is stopped.
-  async function putInto(t: Target, lines: ReadonlyMap<number, string>): Promise<void> {
-    const file = realpathSync(t.file);
-    const fd = openSync(file, "r"); // while it is open its number can't be given to another file
+  // Each once, whatever other names it has. A file with a private folder of its own is another log.
+  function listOf(): Map<string, string> {
+    const beside = rotatedFiles(path).map((f) => f.path).filter((f) => !hasState(stateDirFor(f)));
+    const out = new Map<string, string>();
+    for (const f of [path, ...beside, ...o.older.map((x) => resolve(x))]) {
+      const id = idOf(f);
+      if (id !== undefined && !out.has(id)) out.set(id, f);
+    }
+    return out;
+  }
+
+  function whatIn(log: LogWriter, wanted: readonly number[], file: string): Found | null {
+    let fit: Fit | null = null;
+    let entries: number[] = [];
+    const looked = lookInto(file, (e) => {
+      fit = log.fitOf(e);
+      // Of parts that say the same any one tells the places, once all of them are to be erased.
+      const at = new Set(fit?.starts.flatMap((s) => {
+        const out: number[] = [];
+        for (let i = firstFrom(wanted, s + 1); wanted[i]! <= s + e.length; i++) if (!e.isFiller(wanted[i]! - s - 1)) out.push(wanted[i]! - s - 1);
+        return out;
+      }));
+      const places = [...at].sort((a, b) => a - b);
+      entries = places.map((i) => i + 1 + (fit?.starts[0] ?? 0));
+      return places;
+    });
+    return looked === null || fit === null ? null : { ...looked, ...(fit as Fit), path: file, current: looked.id === idOf(path), entries };
+  }
+
+  // Nothing is written over in a file that could be another one than it seems.
+  function mustBeSure(log: LogWriter, f: Found, found: readonly Found[], toGo: ReadonlySet<number>): void {
+    if (f.places.length === 0) return;
+    const [first = 0, ...more] = f.starts;
+    const each = f.entries.flatMap((n) => [n, ...more.map((s) => n - first + s)]).sort((a, b) => a - b);
+    const { erased } = log.identity;
+    if (more.length > 0 && !each.every((n) => toGo.has(n))) {
+      if (f.whole) refuse(`the parts of the log that begin with ${spans(f.starts.map((s) => s + 1))} say exactly the same, so it isn't certain which one ${quoted(f.path)} is. Erase it in all of them: ${again([...new Set([...o.entries, ...each])].sort((a, b) => a - b))}`);
+      Object.assign(f, { places: [], entries: [] }); // it is told as a copy
+    }
+    // What an erased entry said isn't known here any more, so only the others can tell the file.
+    if (f.sure || o.older.some((x) => idOf(x) === f.id)) return;
+    const alone = !found.some((x) => x.sure && x.whole && x.starts.includes(first));
+    const seen = Array.from({ length: Math.min(f.hashes.length, log.tree.size - first) }, (_, i) => first + 1 + i).some((n) => !erased.has(n));
+    if (!alone || !seen) refuse(`${quoted(f.path)} has something in the place of ${spans(f.entries)}, which ${f.entries.length === 1 ? "was" : "were"} erased before. If it is an older copy of the log's file, erase it there too: ${again(o.entries)} --rotated ${inCommand(f.path)}. If it isn't, move it to another folder.`);
+  }
+
+  // Waits while another process copies or packs one of these files, and a moment for one that only
+  // reads one: it may be about to.
+  async function nobodyCopies(inodes: ReadonlySet<number>): Promise<void> {
+    const from = Date.now();
+    for (let told = false; ; ) {
+      await new Promise((r) => setTimeout(r, SETTLE_MS));
+      const by = copierOf(inodes, (f) => (/\.(gz|bz2|xz|zst)\b/.test(basename(f)) && basename(f).startsWith(basename(path)) ? "packed" : hasOlderName(path, basename(f)) ? "copy" : null));
+      const waited = Date.now() - from;
+      if (by === null || (!by.copies && waited > READ_MS)) return;
+      if (waited > COPY_MS) throw new WitnessLogError(EXIT.waiting, `process ${by.pid} is still copying or packing one of the log's files. Let it end.`);
+      if (!told && waited > READ_MS) {
+        told = true;
+        o.notice(`Process ${by.pid} is copying or packing one of the log's files. Waiting for it, since its copy can still hold what is erased.`);
+      }
+    }
+  }
+}
+
+const idOf = (file: string): string | undefined => {
+  const st = statSync(file, { bigint: true, throwIfNoEntry: false });
+  return st === undefined ? undefined : fileId(st);
+};
+
+function writeOver(dir: string, f: Found): void {
+  let plain: Buffer | undefined;
+  if (f.plain !== undefined) {
+    plain = Buffer.from(f.plain);
+    for (const { at, text } of f.places) filler(text.length).copy(plain, at);
+  }
+  try {
+    overwrite(dir, f.path, f.id, f.places, !f.current, plain);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; // renamed just now
+  }
+}
+
+function mustBeWritable(f: string): void {
+  try {
+    if (statSync(f).isFile()) closeSync(openSync(f, "r+"));
+    else accessSync(f, constants.W_OK);
+  } catch (e) {
+    const { uid } = statSync(f);
+    let owner = String(uid);
     try {
-      const { was, bytes, size } = read(t, fd, lines);
-      if ([...was].every(([n, line]) => lines.get(n) === line.toString("utf8"))) return; // a stopped run did it
-      const now = exchange(path, file, t.id!, size, file.endsWith(".gz") ? gzipSync(bytes) : bytes, o.older);
-      if (now === null) throw moved(t);
-      t.id = now;
-      let waits = 0;
-      if (t.current) do await new Promise((r) => setTimeout(r, LATE_MS));
-      while (stillWritten(path, file, o.older) && ++waits < MAX_LATE_WAITS);
-    } finally {
-      closeSync(fd);
+      owner = new RegExp(`^([^:\n]*):[^:]*:${uid}:`, "m").exec(readFileSync("/etc/passwd", "utf8"))?.[1] ?? owner;
+    } catch {
+      /* the number will do */
     }
-    settle(path, o.older);
-  }
-
-  // The package's own lines that a check needs.
-  function control(line: Buffer, n: number): string | null {
-    if (readSuccessor(line, n, header) !== null) return "the line that ends this log";
-    if (n === 1 && readPredecessor(line) !== null) return "the line that says which log this one goes on from";
-    return readNotice(line, logId) === null ? null : "a line that announces erasures";
+    refuse(`${quoted(f)} can't be written here (${(e as NodeJS.ErrnoException).code}). It belongs to ${quoted(owner)}: run this as that user, or make it writable. Nothing was changed.`);
   }
 }
 
-const moved = (t: Pick<Target, "file">): WitnessLogError => new WitnessLogError(EXIT.unreadable, `${quoted(t.file)} isn't the file any more that it was a moment ago: the log is being rotated.`);
-const idOf = (file: string): string => fileId(statSync(file, { bigint: true }));
-
-// The older files that are there, each once whatever it is called, and the parts of the log that
-// each one's entries fit.
-interface Fit {
-  file: string;
-  parts: Part[];
-}
-function fitting(log: LogWriter, older: readonly string[]): Fit[] {
-  const all = [...older.map((f) => resolve(f)), ...rotatedFiles(log.path).map((f) => f.path)].filter((f) => existsSync(f));
-  return [...new Map(all.map((f) => [realpathSync(f), f])).values()].map((file) => ({ file, parts: log.partsIn(file) })).filter((f) => f.parts.length > 0);
-}
-
-// The files that hold these entries, each one's copies too: whatever stands beside the log
-// and has the same entries.
-function targetsFor(log: LogWriter, entries: readonly number[], older: readonly string[]): Target[] {
-  const out: Target[] = [];
-  const fits = fitting(log, older);
-  const chosen = new Set(entries);
-  for (let i = 0; i < entries.length; ) {
-    const n = entries[i]!;
-    const at = log.fileOf(n);
-    if (at === null) return refuse(`it isn't known any more which file held entry ${n}: the log was rotated more than 50 times since.`);
-    const mine: number[] = [];
-    while (i < entries.length && entries[i]! <= at.to) mine.push(entries[i++]!);
-    if (at.current) {
-      out.push({ file: log.path, from: at.from, to: at.to, current: true, entries: mine });
-      continue;
-    }
-    const parts = log.alike(at);
-    if (parts.length > 1) {
-      const all = [...new Set(mine.flatMap((x) => parts.map((p) => x - at.from + p.from)))].sort((a, b) => a - b);
-      const other = all.find((x) => !chosen.has(x));
-      if (other !== undefined) refuse(`the file with ${spans(mine)} and the one with entry ${other} say exactly the same, so it isn't certain which is which. Erase it in both: chirindo witness erase ${inCommand(log.path)} ${all.join(" ")}`);
-    }
-    const files = parts.length > 1 ? oneOfSeveral(log, at.from, parts, fits, older) : fits.filter((f) => f.parts.some((p) => p.from === at.from)).map((f) => f.file);
-    if (files.length === 0) return refuse(`the file with entry ${n} (entries ${at.from + 1} to ${at.to}) isn't beside the log. Name it: --rotated <file>. A compressed one has to end in .gz.`);
-    for (const file of files) out.push({ file, from: at.from, to: at.to, current: false, entries: [...mine] });
-  }
-  return out;
-}
-
-// The files with one of several parts that say exactly the same: the oldest file has the first of
-// them. A packed file and the one that it was made from count as one.
-function oneOfSeveral(log: LogWriter, from: number, parts: readonly { from: number }[], fits: readonly Fit[], older: readonly string[]): string[] {
-  const plain = (f: string): string => f.replace(/\.gz$/, "");
-  const of = fits.filter((f) => f.parts.some((p) => parts.some((q) => q.from === p.from)));
-  // Which one it is stands in a file already when a run was stopped.
-  const known = new Map(of.flatMap((f) => f.parts.filter((p) => p.sure).map((p) => [plain(f.file), p.from])));
-  const left = parts.filter((p) => ![...known.values()].includes(p.from));
-  const open = [...new Set(of.map((f) => plain(f.file)))].filter((f) => !known.has(f));
-  const named = [...new Set(older.map((f) => plain(resolve(f))))].filter((f) => open.includes(f));
-  const beside = open.map((f) => rotatedFiles(log.path).find((b) => plain(b.path) === f)).filter((b) => b !== undefined).sort(byAge);
-  const byName = beside.length === open.length && beside.every((a) => a.name.how === beside[0]!.name.how && beside.every((b) => !contrary(a, b)));
-  const order = named.length === open.length ? named : byName ? beside.map((b) => plain(b.path)) : null;
-  if (order === null || order.length !== left.length) {
-    return refuse(`${parts.length} parts of the log say exactly the same, those that begin with ${spans(parts.map((p) => p.from + 1))}, and so ${open.length === 1 ? "does 1 file" : `do ${open.length} files`}${open.length > 0 ? `: ${open.map((f) => quoted(basename(f))).join(", ")}` : ""}. ${open.length === left.length ? "Which of them is older isn't certain. Name them all, the oldest first, once for each: --rotated <file>" : "Each part needs its own file beside the log, or named with --rotated, and no other file may say the same."}`);
-  }
-  order.forEach((f, i) => known.set(f, left[i]!.from));
-  return of.map((f) => f.file).filter((f) => known.get(plain(f)) === from);
-}
-
-// Whether a file still has the text of an entry that was to go from it.
-function says(log: LogWriter, t: Target): boolean {
-  const now = readable(t.file);
-  return t.entries.some((n) => now.length >= n - t.from && now.at(n - t.from - 1).equals(log.tree.contents(n - 1, n).at(0)));
-}
-
-// Files beside the log that are no part of it and have some of this content all the same: a
-// backup, or what a copy that was stopped has left.
-function copiesOf(log: LogWriter, targets: readonly Target[]): string[] {
-  const gone = new Set(targets.flatMap((t) => t.entries).map((n) => log.tree.contents(n - 1, n).at(0).toString("hex")));
+// Files beside the log that are no part of it and have some of this content all the same, and
+// packed ones that can't be looked into. They are their owner's business, but they have to know.
+function copiesOf(log: LogWriter, found: readonly Found[], gone: readonly Buffer[]): string[] {
   const dir = dirname(resolve(log.path));
   const name = basename(log.path);
-  const like = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.startsWith(name) && e.name !== name && e.name !== `${name}.witness`).map((e) => join(dir, e.name));
-  const others = [...new Set([...like, ...rotatedFiles(log.path).map((f) => f.path)])].filter((f) => log.partsIn(f).length === 0);
-  return others.filter((f) => {
+  const like = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.startsWith(name) && e.name !== `${name}.witness`).map((e) => join(dir, e.name));
+  const others = [...new Set([...like, ...rotatedFiles(log.path).map((f) => f.path)])].filter((f) => !found.some((x) => x.id === idOf(f) && (x.whole || x.places.length > 0)));
+  const has = new Set(gone.map((h) => h.toString("hex")));
+  const held = others.filter((f) => {
     const all = readable(f);
-    return Array.from({ length: all.length }, (_, i) => i).some((i) => gone.has(all.at(i).toString("hex")));
+    return Array.from({ length: all.length }, (_, i) => i).some((i) => has.has(all.at(i).toString("hex")));
   });
+  const packed = others.filter((f) => /\.(bz2|xz|zst)$/.test(f));
+  return [
+    ...(held.length === 0 ? [] : [`${held.map(quoted).join(", ")} ${held.length === 1 ? "isn't a file of this log and has" : "aren't files of this log and have"} some of this content too. Delete ${held.length === 1 ? "it" : "them"} yourself.`]),
+    ...(packed.length === 0 ? [] : [`${packed.map(quoted).join(", ")} can't be looked into here: only gzip's packed files are. Unpack ${packed.length === 1 ? "it" : "them"}, or see for yourself.`]),
+  ];
 }

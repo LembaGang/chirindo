@@ -8,7 +8,7 @@ import { createHash, type Hash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { findDuplicateMember } from "../vendor/recorder/index.js";
 import type { WitnessReceipt } from "../witness.js";
-import { ERASED_TYPE, keyLines, readErased, type Erased } from "./erased.js";
+import { NOTICE_TYPE, addTo, firstFrom, inOrder, keyLines, readNotice, type Erased } from "./erased.js";
 import { TooMuch, chunksOf } from "./files.js";
 import { FILE_TYPE, readFileLine, type FileStart } from "./partial.js";
 import { countOf } from "./receipt.js";
@@ -37,9 +37,9 @@ export interface Evidence {
   statements: Strings[];
   files: FileStart[];
   keys: SaltNode[];
-  // Entries whose key gave way to the owner's line that they were erased.
+  // The entries that the copies of notices name, which stand where a key was.
   erased: Map<number, Erased>;
-  // The last entry that the keys and those lines reach.
+  // The last entry that the keys and those copies reach.
   keysThrough: number;
 }
 
@@ -151,13 +151,9 @@ export function readEvidence(path: string, given: boolean, limits = true, bad: O
         }
         out.keysThrough = Math.max(out.keysThrough, Number(v["through"]));
         break;
-      case ERASED_TYPE: {
-        const e = out.header === undefined ? null : readErased(Buffer.from(text), logIdOf(out.header));
-        if (e === null) break;
-        out.erased.set(e.entry, e);
-        out.keysThrough = Math.max(out.keysThrough, e.entry);
+      case NOTICE_TYPE:
+        if (out.header !== undefined) addTo(out.erased, readNotice(Buffer.from(text), logIdOf(out.header)) ?? []);
         break;
-      }
       case HANDOVER:
         out.handovers.push(v);
         break;
@@ -179,6 +175,7 @@ export function readEvidence(path: string, given: boolean, limits = true, bad: O
       bad(e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} can't be read (${quoted((e as Error).message)}).`));
     }
   }
+  while (out.erased.has(out.keysThrough + 1)) out.keysThrough++;
   return out;
 }
 
@@ -223,6 +220,7 @@ export class ProofFile {
   private readonly noted = new Set<number>();
   private readonly statements = new Set<unknown>();
   private keysThrough = 0;
+  private readonly told = new Set<string>(); // the notices
   private hash: Hash;
   private bytes: number;
   private torn = false; // half a write may stand at the end
@@ -259,15 +257,17 @@ export class ProofFile {
     const { header, salts, erased, privateKey } = this.id;
     if (erased.size === 0) return;
     let some = false;
+    const gone = inOrder(erased);
     const text = readFileSync(this.path, "utf8")
       .split("\n")
       .map((l) => {
         if (!l.startsWith(KEY_LINE)) return l;
         const [, from, through] = KEY_RANGE.exec(l)!.map(Number) as [number, number, number];
-        if (![...erased.keys()].some((n) => n >= from && n <= through)) return l;
+        if (!(gone[firstFrom(gone, from)]! <= through)) return l;
         some = true;
-        return keyLines(header, salts, erased, from, through, privateKey).join("\n");
+        return keyLines(header, salts, erased, from, through, privateKey, this.told, gone);
       })
+      .flat()
       .join("\n");
     if (!some) return;
     writeOver(this.path, Buffer.from(text));
@@ -292,12 +292,13 @@ export class ProofFile {
       const type = isObject(v) ? v["type"] : undefined;
       if (type === RECEIPT) this.receipts.push(v as WitnessReceipt);
       else if (type === ANCHOR_PROOF) this.proofs.push(v);
-      else if (type === ERASED_TYPE) this.keysThrough = Math.max(this.keysThrough, Number(v["entry"]));
+      else if (type === NOTICE_TYPE) this.told.add(l);
       else if (type === HANDOVER) this.handovers.push(v);
       else if (type === FILE_TYPE) this.noted.add(Number(v["first"]));
       else if (type === ANCHOR) this.statements.add(v["signature"]);
       else if (type === undefined) throw new WitnessLogError(EXIT.unreadable, `${quoted(this.path)} line ${i + 1} is not JSON of the kind this file holds.`);
     });
+    while (this.told.has(this.id.erased.get(this.keysThrough + 1)?.line ?? "")) this.keysThrough++;
   }
 
   // All of it or nothing: half a line would spoil the file for whoever reads it.
@@ -342,10 +343,18 @@ export class ProofFile {
   addReceipt(r: WitnessReceipt): void {
     const through = countOf(r);
     const { header, salts, erased, privateKey } = this.id;
-    const keys = keyLines(header, salts, erased, this.keysThrough + 1, through, privateKey).map((l) => l + "\n").join("");
+    const keys = this.keysThrough >= through ? "" : keyLines(header, salts, erased, this.keysThrough + 1, through, privateKey, this.told).map((l) => l + "\n").join("");
     this.write(keys + row({ type: r["type"], ...r })); // `type` first, as lastReceipts looks for it
     this.keysThrough = Math.max(this.keysThrough, through);
     this.receipts.push(r);
+  }
+
+  // A copy of a notice, before the first of its entries is written over: whoever has only older files
+  // of the log needs it.
+  addNotice(line: string): void {
+    if (this.told.has(line)) return;
+    this.write(line + "\n");
+    this.told.add(line);
   }
 
   addProof(p: Row): void {

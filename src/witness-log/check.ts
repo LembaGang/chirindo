@@ -12,8 +12,8 @@ import { basename, dirname, relative, resolve } from "node:path";
 import { NoList, receiptPages, type WitnessReceipt } from "../witness.js";
 import { batchWarning, batchesAfter, twoAmong } from "./batches.js";
 import { OVERDUE_MS, compareWithBitcoin } from "./bitcoin.js";
-import { hashOfLine, type Erased } from "./erased.js";
-import { Entries, byName, readGiven, unknownKind, type FileEntries } from "./files.js";
+import { addTo, type Erased } from "./erased.js";
+import { Entries, byName, readGiven, unknownKind, type Announced, type FileEntries } from "./files.js";
 import { judgeReceipts, type InBatch, type Judged } from "./handover.js";
 import { oneHistory, type History } from "./history.js";
 import { KnownWitness, keyUnknown } from "./known.js";
@@ -46,7 +46,7 @@ export interface CheckInput {
   newestFrom?: number | undefined;
   // Receipts the log's owner kept. One the witness doesn't list is reported.
   kept?: readonly WitnessReceipt[];
-  // Entries whose key the owner's proof file, or the log's own folder, says was erased.
+  // The entries that notices in the owner's proof file, or in the log's own folder, name.
   erased?: ReadonlyMap<number, Erased>;
   // The owner's own hashes of the entries: they let the check name the one that changed.
   known?: HashList;
@@ -150,8 +150,10 @@ export interface ErasedFact {
   // The entry that announces it. The two times, of the last receipt without that entry and of
   // the first with it, are there only when it was itself compared with a receipt and fits.
   notice?: { entry: number; after?: string; by?: string };
-  // No receipt covers the erased line itself.
+  // No receipt covers what stands in its place, or none does without its notice: then nothing shows
+  // that anything else ever stood there.
   uncovered?: true;
+  unseen?: true;
 }
 
 type Found = Finding<Verdict>;
@@ -273,10 +275,11 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   // When something is wrong, an erased entry may stand elsewhere than at its own number, and is
   // named all the same.
   const name = (): void => {
-    const signed = [...new Map(o.entries.erasedLines(logId).map((e) => [e.entry, fact(e)])).values()].sort((a, b) => a.entry - b.entry);
+    const here = new Set((facts.announcedNotErased ?? []).map((e) => e.entry));
+    const signed = [...addTo(addTo(new Map<number, Erased>(), o.entries.notices(1, logId)), o.erased?.values() ?? []).values()].filter((e) => !here.has(e.entry)).sort((a, b) => a.entry - b.entry);
     if (signed.length === 0) return;
-    facts.erased = signed;
-    notes.push(`ERASED with this log's key, and named here whatever else is wrong: ${spans(signed.map((e) => e.entry), true)}.`);
+    facts.erased = signed.map(fact);
+    notes.push(`ANNOUNCED AS ERASED with this log's key, and named here whatever else is wrong: ${spans(signed.map((e) => e.entry), true)}.`);
   };
   // Without its answer, the witness is as good as gone.
   const offline = o.offline === true || trouble !== undefined;
@@ -394,7 +397,7 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   const missing = first > from;
   const older = missing ? ` ${Range(from, first - 1)} ${from === first - 1 ? "is" : "are"} not in the files you gave.` : "";
   const where = got.told === undefined ? [] : [`The proof file says that the first entry given is number ${got.told}. Nothing signed shows that. If it is so, ${range(1, got.told - 1)} ${got.told === 2 ? "is" : "are"} in older files: ask for those.${got.against?.misfit === undefined ? "" : ` But then something in ${range(got.against.through + 1, countOf(got.against.misfit))} was changed, removed, added or moved after ${got.against.misfit["received_at"]}.`}`];
-  const { gone, still, away, silent } = announcements(o.entries, logId, { first, end, until, through }, all.filter((r) => countOf(r) <= through && !got.voided.has(r)), top);
+  const { gone, still, away, silent } = announcements(o.entries, logId, o.erased, { first, end, until, through }, all.filter((r) => countOf(r) <= through && !got.voided.has(r)), top);
   if (still.length > 0) facts.announcedNotErased = still;
   if (away.length > 0) facts.announcedNotGiven = away;
   const taken = gone.filter((e) => e.entry <= through).map((e) => e.entry);
@@ -430,7 +433,11 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
     const from = Math.max(through + 1, 1);
     // With the reading key itself the ID tells a wrong key; keys for some entries are only signed.
     const signedKey = salts.whole === undefined;
-    const instead = [...(o.erased?.keys() ?? [])].filter((e) => got.leaves.has(e) && !gone.some((g) => g.entry === e));
+    const erased = new Set(gone.map((e) => e.entry));
+    const instead = [...(o.erased?.keys() ?? [])].filter((e) => got.leaves.has(e) && !erased.has(e));
+    const inside = (e: number): boolean => e >= from && e <= n;
+    const like = o.entries.unannounced(first, got.leaves).filter(inside);
+    const halfway = still.map((e) => e.entry).filter(inside);
     // Whether a file that is missing or in the wrong place would look the same: the proof file
     // knows of more files than were given, or another one begins where the entries go wrong.
     const seam = exact === undefined && (new Set((o.files ?? []).map((f) => f.first)).size > (o.seams ?? []).length || (o.seams ?? []).some((b) => b + first - 1 >= through && b + first - 1 < n));
@@ -445,7 +452,9 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
         `Whoever holds a receipt for ${from === n ? "that entry" : "one of those entries"}, with the entry in it, can show what it said: chirindo witness verify <receipt>.`,
         ...(through < first && exact === undefined && !seam ? ["The same shows when an older file of the log is missing or the files are out of order."] : []),
         ...(older === "" ? where : [older.trim()]),
-        ...(instead.length > 0 ? [`${Spans(instead)} ${instead.length === 1 ? "was" : "were"} erased by the log's owner, and the files given have something else there. Either they are older than that, or a line was put in its place.`] : []),
+        ...(instead.length > 0 ? [`${Spans(instead)} ${instead.length === 1 ? "was" : "were"} erased by the log's owner, and the files given have something else there. Either they are older than that, or a line was put in its place. If this is your own log, erase the same again.`] : []),
+        ...(like.length > 0 ? [`${Spans(like)} ${like.length === 1 ? "looks like an erased one" : "look like erased ones"}, and neither the files given nor the proof file have a notice for ${like.length === 1 ? "it" : "them"}. If newer files of the log are missing here, ask for those, and for the proof file as it is now.`] : []),
+        ...(halfway.length > 0 ? [`${Spans(halfway)} ${halfway.length === 1 ? "is" : "are"} announced as erased. An erasure that was stopped in the middle of a line looks the same: the owner erases the same again, and then this fits.`] : []),
       ],
     });
   }
@@ -703,12 +712,12 @@ const fact = (e: Erased): ErasedFact => ({ entry: e.entry, ...(e.reason === unde
 // `silent`: those that the witness signed for and that nothing announces. `still` and `away`:
 // what is announced and has its content, or isn't among the files. `counted`: the receipts that
 // the entries fit, by their count.
-function announcements(entries: Entries, logId: string, at: { first: number; end: number; until: number; through: number }, counted: readonly WitnessReceipt[], top: number) {
+function announcements(entries: Entries, logId: string, told: ReadonlyMap<number, Erased> | undefined, at: { first: number; end: number; until: number; through: number }, counted: readonly WitnessReceipt[], top: number) {
   const { first, end, until, through } = at;
-  const { erased } = entries.marks(first, logId);
+  const erased = entries.erased(first, logId, told);
   const notices = entries.notices(first, logId);
-  const dated = (by: number): NonNullable<ErasedFact["notice"]> => {
-    if (by > through) return { entry: by };
+  const dated = (by: number, entry: number): Pick<ErasedFact, "notice" | "unseen"> => {
+    if (by > through) return { notice: { entry: by } };
     let [lo, hi] = [0, counted.length];
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
@@ -716,17 +725,17 @@ function announcements(entries: Entries, logId: string, at: { first: number; end
       else hi = mid;
     }
     const [after, seen] = [counted[lo - 1]?.["received_at"], counted[lo]?.["received_at"]];
-    return { entry: by, ...(after === undefined ? {} : { after }), ...(seen === undefined ? {} : { by: seen }) };
+    const before = lo === 0 ? 0 : countOf(counted[lo - 1]!);
+    return { notice: { entry: by, ...(after === undefined ? {} : { after }), ...(seen === undefined ? {} : { by: seen }) }, ...(entry <= before ? {} : { unseen: true as const }) };
   };
-  const byLine = new Map<string, number>();
-  for (const n of notices) if (n.by > n.entry && !byLine.has(n.lineSha256)) byLine.set(n.lineSha256, n.by);
-  const gone = [...erased.values()].filter((e) => e.entry <= until).map((e): ErasedFact => {
-    const by = byLine.get(hashOfLine(e));
-    return { ...fact(e), ...(by === undefined || by <= e.entry ? {} : { notice: dated(by) }), ...(e.entry > top ? { uncovered: true as const } : {}) };
+  const by = addTo(new Map<number, Announced>(), notices.filter((n) => n.by > n.entry && erased.get(n.entry)?.leaf.equals(n.leaf) === true));
+  const gone = [...erased.values()].filter((e) => e.entry <= until).sort((a, b) => a.entry - b.entry).map((e): ErasedFact => {
+    const n = by.get(e.entry);
+    return { ...fact(e), ...(n === undefined ? {} : dated(n.by, e.entry)), ...(e.entry > top ? { uncovered: true as const } : {}) };
   });
   // Until a receipt fits, nothing shows which numbers the entries have.
   const rest = new Map<number, ErasedFact>();
-  if (through >= first) for (const n of notices) if (n.by <= until && !erased.has(n.entry) && !rest.has(n.entry)) rest.set(n.entry, { entry: n.entry, notice: dated(n.by) });
+  if (through >= first) for (const n of notices) if (n.by <= until && !erased.has(n.entry) && !rest.has(n.entry)) rest.set(n.entry, { entry: n.entry, notice: dated(n.by, 0).notice! });
   const here = (e: ErasedFact): boolean => e.entry >= first && e.entry <= end;
   return { gone, silent: gone.filter((e) => e.notice === undefined && e.uncovered !== true).map((e) => e.entry), still: [...rest.values()].filter(here), away: [...rest.values()].filter((e) => !here(e)) };
 }
@@ -734,19 +743,19 @@ function announcements(entries: Entries, logId: string, at: { first: number; end
 function announced(gone: readonly ErasedFact[], top: number): string[] {
   const groups = new Map<string, ErasedFact[]>();
   for (const e of gone) {
-    const key = `${e.uncovered} ${e.notice?.entry} ${e.reason}`;
+    const key = `${e.uncovered} ${e.unseen} ${e.notice?.entry} ${e.reason}`;
     const same = groups.get(key);
     if (same === undefined) groups.set(key, [e]);
     else same.push(e);
   }
   return [...groups.values()].map((g) => {
-    const { notice: n, reason, uncovered } = g[0]!;
+    const { notice: n, reason, uncovered, unseen } = g[0]!;
     const how = uncovered === true ? "no receipt covers what stands there now or what stood there before"
       : n === undefined ? "nothing in the files given announces it. Ask for the log's newer files"
       : n.by !== undefined ? `announced in entry ${n.entry}, which was on record by ${n.by}${n.after === undefined ? "" : ` and not yet at ${n.after}`}. That dates the announcement: the content can have gone at any time after it`
       : n.entry > top ? `announced in entry ${n.entry}, which has no receipt yet, so nobody outside can say when`
       : `entry ${n.entry} of the files says so, and that entry wasn't compared with a receipt, so nothing here shows when`;
-    return `${Spans(g.map((e) => e.entry))} erased${reason === undefined ? "" : ` (${reason})`}: ${how}.`;
+    return `${Spans(g.map((e) => e.entry))} erased${reason === undefined ? "" : ` (${reason})`}: ${how}.${unseen === true ? " The first receipt for it came with the announcement or after it, so nothing shows that anything else ever stood there." : ""}`;
   });
 }
 
@@ -776,19 +785,19 @@ interface Compared {
 // where a rotated log's file is noted to begin. That note is the owner's word: it counts
 // only when an entry given here then fits a receipt.
 function compare(o: CheckInput, salts: SaltSource, all: readonly WitnessReceipt[], history: History, logId: string): Compared {
-  // An erased entry's leaf is the one its line states. Where the owner's own records say
+  // An erased entry's leaf is the one that its notice states. Where the owner's own records say
   // that an entry was erased and the file has anything else, that can fit no receipt.
   const known = new Map<number, Leaves>();
   const leaves = (first: number): Leaves => {
     if (known.has(first)) return known.get(first)!;
-    const out = new Map<number, { leaf: Buffer }>(o.entries.marks(first, logId).erased);
+    const out = new Map<number, { leaf: Buffer }>(o.entries.erased(first, logId, o.erased));
     for (const n of o.erased?.keys() ?? []) if (!out.has(n) && n >= first && n < first + o.entries.length && salts.salt(n) === null) out.set(n, { leaf: o.entries.at(n - first) });
     known.set(first, out);
     return out;
   };
   const laters = new Map<number, number | undefined>();
   const later = (first: number): number | undefined => {
-    if (!laters.has(first)) laters.set(first, o.entries.marks(first, logId).later);
+    if (!laters.has(first)) laters.set(first, o.entries.later(first, logId));
     return laters.get(first);
   };
   const tree = new LogTree();
@@ -802,7 +811,7 @@ function compare(o: CheckInput, salts: SaltSource, all: readonly WitnessReceipt[
   const longer = o.entries.slice(0);
   longer.take([tail]);
   const t = new LogTree();
-  if (openTail && top === entries + 1 && noKey === undefined && atOnce(sealInto(t, longer, salts, longer.marks(1, logId).erased)) === null) {
+  if (openTail && top === entries + 1 && noKey === undefined && atOnce(sealInto(t, longer, salts, longer.erased(1, logId, o.erased))) === null) {
     if (all.some((r) => countOf(r) === top && r["last_entry_hash"] === tagged(t.root()))) {
       tree.add(t.leaf(entries));
       entries++;
@@ -990,7 +999,7 @@ function readBeside(q: CheckRequest, home: string, last?: Beside): Beside {
     faults.found.push({ ...same[0]!, more: same.length > 1 ? [`${same.length - 1} more of this kind.`] : [] });
   }
   if (faults.found.length > 0) faults.facts.incomplete = true;
-  return { id, read, ev, own, header, erased: own?.erased ?? erased, salts, faults };
+  return { id, read, ev, own, header, erased: addTo(new Map(own?.erased), erased.values()), salts, faults };
 }
 
 // A program may be writing the log while it is checked. An entry is on disk before its
@@ -1005,7 +1014,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
   const home = (q.receipts !== undefined ? q.paths.find((p) => proofFileFor(p) === resolve(q.receipts!)) : hasEvidence(log) ? log : q.paths.find((p) => hasEvidence(p) && (q.id === undefined || idBeside(p) === q.id))) ?? log;
   const dir = stateDirFor(home);
   let beside = readBeside(q, home);
-  const { id } = beside;
+  const { id, read } = beside;
   const logId = `${id.kid}/${id.sessionId}`;
   visited.add(logId);
   const witness = q.chosen === undefined ? witnessNamed(q.witness, beside.own?.witness) : new KnownWitness(q.chosen);
@@ -1057,15 +1066,17 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     seen.found.unshift(...faults.found);
     if (conflict !== null) seen.found.push(stopped(conflict));
     if (conflict !== null || faults.found.length > 0) seen.facts.incomplete = true;
-    if (again || order !== null || q.offline === true || !seen.found.some((f) => (f.exit === EXIT.shorter && seen.facts.witnessed! > seen.facts.entries) || (f.exit === EXIT.readingKey && salts !== null))) break;
+    // An erasure that is under way at this moment takes the keys after the content.
+    const erasing = beside.read !== read || seen.facts.announcedNotErased !== undefined;
+    if (again || order !== null || !seen.found.some((f) => f.exit === EXIT.changed && erasing) && (q.offline === true || !seen.found.some((f) => (f.exit === EXIT.shorter && seen.facts.witnessed! > seen.facts.entries) || (f.exit === EXIT.readingKey && salts !== null)))) break;
     await new Promise((r) => setTimeout(r, SETTLE_MS));
   }
   const { own, header } = beside;
   const { facts, found, notes } = seen;
   if (own !== undefined) {
     await part(seen, () => {
-      const begun = readErasing(dir, logId).map((e) => e.entry);
-      const odd = (facts.erased ?? []).map((e) => e.entry).filter((n) => !own.erased.has(n) && !begun.includes(n));
+      const begun = readErasing(dir, logId);
+      const odd = (facts.erased ?? []).map((e) => e.entry).filter((n) => !own.erased.has(n) && !begun.has(n));
       if (odd.length > 0) notes.push(`This log's own folder, ${quoted(relative(process.cwd(), dir) || dir)}, knows nothing of erasing ${spans(odd, true)}. If you didn't do it on another machine, somebody else has this log's key.`);
     });
     await part(seen, () => {
@@ -1159,7 +1170,7 @@ function closingOf(files: readonly FileEntries[], header: LogHeader, through: nu
   const logId = logIdOf(header);
   const all = new Entries();
   for (const f of files) all.append(f.hashes);
-  const upTo = Math.min(facts.first - 1 + all.length, through, (all.marks(facts.first, logId).later ?? Infinity) - 1);
+  const upTo = Math.min(facts.first - 1 + all.length, through, (all.later(facts.first, logId) ?? Infinity) - 1);
   let at = facts.first - 1;
   let closing: Closing | undefined;
   for (const f of files) {
@@ -1303,7 +1314,7 @@ function firstDifference(o: CheckInput, known: HashList, logId: string, r: Witne
   const erased = new Map([...(o.erased ?? [])].map(([i]) => [i, { leaf: known.at(i - 1) }]));
   atOnce(sealInto(t, known.slice(0, n), o.salts!, erased));
   if (tagged(t.root()) !== r["last_entry_hash"]) return undefined;
-  const same = known.slice(0, n).sameUpTo(o.entries.kept(1, logId, o.entries.marks(1, logId).erased));
+  const same = known.slice(0, n).sameUpTo(o.entries.kept(1, o.entries.erased(1, logId, o.erased)));
   return same < n ? same + 1 : undefined;
 }
 

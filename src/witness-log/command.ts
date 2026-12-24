@@ -10,8 +10,7 @@ import { batchesAfter, checkBatches, keptStatements } from "./batches.js";
 import { compareWithBitcoin } from "./bitcoin.js";
 import { checkFiles, checkSilence, flagsFor, unusable, witnessNamed, type FilesResult } from "./check.js";
 import { erase } from "./erase.js";
-import { REASONS, keyLines, readErased } from "./erased.js";
-import { isAway } from "./exchange.js";
+import { REASONS, keyLines, readNotice } from "./erased.js";
 import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
@@ -527,7 +526,7 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
   for (let looks = 0; ; looks++) {
     // Between two files of a rotation the program that writes the log makes the next one:
     // made here, it could belong to the wrong user.
-    const there = existsSync(path) || isAway(path);
+    const there = existsSync(path);
     if (!there && !missing) io.err(`${quoted(path)} isn't there at the moment. Waiting for it.\n`);
     missing = !there;
     const lock = there ? tryLock(stateDirFor(path)) : null;
@@ -815,17 +814,19 @@ async function batches(path: string | undefined, json: boolean, w: WitnessOption
 // log by what the receipt says of it (entry numbers run on across a log's files). Null when
 // the log says that its owner erased that entry.
 async function entryFrom(given: string, doc: { leaf_hash?: unknown; salt?: unknown; log_id?: unknown } | null, limits: boolean): Promise<Buffer | null> {
-  const isErased = (l: Buffer): boolean => typeof doc?.log_id === "string" && tagged(readErased(l, doc.log_id)?.leaf ?? Buffer.alloc(0)) === doc.leaf_hash;
+  const logId = typeof doc?.log_id === "string" ? doc.log_id : "";
+  const isErased = (l: Buffer): boolean => readNotice(l, logId)?.some((e) => tagged(e.leaf) === doc?.leaf_hash) === true;
   if (!existsSync(given)) {
     if (/^\s*[{["]/.test(given)) return isErased(Buffer.from(given)) ? null : Buffer.from(given, "utf8");
     throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(given)}. --entry takes the entry's own line, a file with it, or the log.`);
   }
   const { hashes, first } = await readLog(given, true, limits);
-  if (typeof doc?.log_id === "string" && hashes.erasedLines(doc.log_id).some((e) => tagged(e.leaf) === doc.leaf_hash)) return null;
-  if (hashes.length === 1) return first!;
+  const announced = hashes.notices(1, logId).some((e) => tagged(e.leaf) === doc?.leaf_hash);
+  if (hashes.length === 1 && !announced) return first!;
   const salt = typeof doc?.salt === "string" && /^[0-9a-f]{64}$/.test(doc.salt) ? Buffer.from(doc.salt, "hex") : undefined;
+  if (salt !== undefined) for (let i = 0; i < hashes.length; i++) if (tagged(sealedLeaf(salt, hashes.at(i))) === doc?.leaf_hash) return entryAt(given, i, limits);
+  if (announced) return null;
   if (salt === undefined) throw new WitnessLogError(EXIT.waiting, `NOT COMPARED: the receipt is sealed, so it can't be told which of the ${hashes.length} entries in ${quoted(given)} it is for. Ask for one that isn't, or check the whole log: chirindo witness check.`);
-  for (let i = 0; i < hashes.length; i++) if (tagged(sealedLeaf(salt, hashes.at(i))) === doc?.leaf_hash) return entryAt(given, i, limits);
   throw new WitnessLogError(EXIT.unreadable, `NOT FOUND: none of the ${hashes.length} entries in ${quoted(given)} is the one this receipt is for. It was changed or removed there, or it is in another of the log's files.`);
 }
 
