@@ -45,15 +45,15 @@ export function noticeLine(h: LogHeader, erased: readonly Omit<Erased, "line">[]
 export function readNotice(line: Buffer, logId: string): Erased[] | null {
   const v = readLine(line, NOTICE_TYPE);
   const rows = v?.["erased"];
-  if (v === null || v["log_id"] !== logId || !Array.isArray(rows) || rows.length > NOTICE_ENTRIES || !signedBy(v, logId)) return null;
-  const text = line.toString("utf8");
+  if (v === null || v["log_id"] !== logId || !Array.isArray(rows) || rows.length === 0 || rows.length > NOTICE_ENTRIES || !allStrings({ ...v, erased: "" })) return null;
   const out: Erased[] = [];
+  const text = line.toString("utf8");
   for (const x of rows as unknown[]) {
     const leaf = allStrings(x) ? untag(x["leaf_hash"]) : null;
     if (!allStrings(x) || leaf === null || !(decimal(x["entry"], EVERY) >= 1) || !(x["reason"] === undefined || REASON.test(x["reason"]))) return null;
     out.push({ entry: Number(x["entry"]), leaf, ...(x["reason"] === undefined ? {} : { reason: x["reason"] }), line: text });
   }
-  return out;
+  return jcs(v) === text && signedBy(v, logId) ? out : null;
 }
 
 function signedBy(v: Record<string, unknown>, logId: string): boolean {

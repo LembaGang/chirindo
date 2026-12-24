@@ -275,7 +275,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
 // `erase` looks for a while whether somebody still writes. Here nobody does.
 export function hurry(): () => void {
   const real = globalThis.setTimeout;
-  const quick = ((f: () => void, ms?: number, ...a: unknown[]) => real(f, ms === 1_500 || ms === 100 ? 1 : ms, ...(a as []))) as typeof setTimeout;
+  const quick = ((f: () => void, ms?: number, ...a: unknown[]) => real(f, ms === 300 || ms === 100 ? 1 : ms, ...(a as []))) as typeof setTimeout;
   globalThis.setTimeout = Object.assign(quick, real);
   return () => void (globalThis.setTimeout = real);
 }

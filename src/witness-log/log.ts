@@ -101,7 +101,7 @@ const STAYS_MS = 10_000;
 export const POLL_MS = 200;
 // After a rename, programs go on writing to the old file until they reopen the log.
 // The new file's entries wait until the old one has been quiet for this long.
-const ROTATE_GRACE_MS = 5_000;
+export const ROTATE_GRACE_MS = 5_000;
 const WATCH_OLD_MS = 600_000;
 const TAIL = 64;
 export const MAX_ENTRY = 1 << 20;
@@ -962,6 +962,11 @@ export class LogWriter {
     const starts = [...this.place.starts, this.place.start];
     const i = starts.filter((s) => s < entry).length - 1;
     return i < 0 ? null : { from: starts[i]!, to: starts[i + 1] ?? this.tree.size, current: i === starts.length - 1 };
+  }
+
+  // Whether another file is at the log's path, and the one before it may still be written to.
+  get rotating(): boolean {
+    return this.next.length > 0;
   }
 
   // Takes in what was added since the last call, through a rotation too. Throws

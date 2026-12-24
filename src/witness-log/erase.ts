@@ -9,11 +9,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import { spans } from "./check.js";
 import { filler, firstFrom, readNotice, type Erased } from "./erased.js";
 import { fileId, hasOlderName, lookInto, readable, rotatedFiles, type Looked } from "./files.js";
-import { LogWriter, ONCE_MS, Pump, explain, sentence, type Fit } from "./log.js";
+import { LogWriter, ONCE_MS, Pump, ROTATE_GRACE_MS, explain, sentence, type Fit } from "./log.js";
 import { finishWriting, overwrite } from "./overwrite.js";
 import { proofFileFor } from "./prooffile.js";
 import { inCommand, quoted } from "./say.js";
-import { EXIT, SECRET_ENV, WitnessLogError, hasState, realPath, stateDirFor, takeLock } from "./state.js";
+import { EXIT, SECRET_ENV, WitnessLogError, hasState, loadIdentity, readPlace, realPath, stateDirFor, takeLock } from "./state.js";
 import { readPredecessor, readSuccessor } from "./successor.js";
 import { copierOf } from "./writers.js";
 
@@ -32,6 +32,7 @@ export interface Erase {
 const COPY_MS = 600_000; // as long as a packer may need
 const READ_MS = 1_000;
 const SETTLE_MS = 300;
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 // One of the log's files, and what has to go from it.
 interface Found extends Looked, Fit {
@@ -56,6 +57,10 @@ export async function erase(o: Erase): Promise<number> {
   if (lock === null) return refuse(`another process gets this log's receipts (witness --follow, or a service that uses this package). Stop it, erase, and start it again.`);
   try {
     finishWriting(dir, [path, ...rotatedFiles(path).map((f) => f.path), ...o.older]);
+    // Rotated a moment ago: its program may still write to the file before.
+    const st = statSync(path, { bigint: true, throwIfNoEntry: false });
+    const since = Date.now() - Number(st?.birthtimeMs ?? 0);
+    if (st !== undefined && since < ROTATE_GRACE_MS && readPlace(dir, loadIdentity(dir)).file !== fileId(st)) await sleep(ROTATE_GRACE_MS - Math.max(0, since));
   } catch (e) {
     lock.release();
     throw e;
@@ -110,6 +115,7 @@ export async function erase(o: Erase): Promise<number> {
     let by: number[] = [];
     if (!nothing) {
       try {
+        for (const until = Date.now() + ROTATE_GRACE_MS + 1_000; log.readNew(), log.rotating && Date.now() < until; ) await sleep(SETTLE_MS);
         const named = new Set(known.map((e) => e.entry));
         const fresh = [...gone.keys()].filter((n) => !named.has(n)).map((entry) => ({ entry, leaf: log.tree.leaf(entry - 1), ...(o.reason === undefined ? {} : { reason: o.reason }) }));
         by = log.beginErasure(fresh, known);
@@ -226,7 +232,7 @@ export async function erase(o: Erase): Promise<number> {
   async function nobodyCopies(inodes: ReadonlySet<number>): Promise<void> {
     const from = Date.now();
     for (let told = false; ; ) {
-      await new Promise((r) => setTimeout(r, SETTLE_MS));
+      await sleep(SETTLE_MS);
       const by = copierOf(inodes, (f) => (/\.(gz|bz2|xz|zst)\b/.test(basename(f)) && basename(f).startsWith(basename(path)) ? "packed" : hasOlderName(path, basename(f)) ? "copy" : null));
       const waited = Date.now() - from;
       if (by === null || (!by.copies && waited > READ_MS)) return;

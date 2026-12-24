@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { jcs } from "../src/vendor/recorder/index.js";
-import { erasedLine, noticeLine, type Erased } from "../src/witness-log/erased.js";
+import { addTo, filler, noticeLine, type Erased } from "../src/witness-log/erased.js";
 import { makeHandover } from "../src/witness-log/handover.js";
 import { fileLine } from "../src/witness-log/partial.js";
 import { buildActionReceipt } from "../src/witness-log/receipt.js";
@@ -15,7 +15,7 @@ import { parseLogId } from "../src/witness-log/state.js";
 import { predecessorLine, successorLine } from "../src/witness-log/successor.js";
 import type { WitnessReceipt } from "../src/witness.js";
 import { SealedLog, WITNESS, newKey, receipt, type Signer } from "./witness-sealed-helpers.js";
-import { cli, proofRows, put, textOf, world, type World } from "./witness-world.js";
+import { announce, cli, proofRows, put, textOf, world, type World } from "./witness-world.js";
 
 let root: string;
 let w: World;
@@ -54,23 +54,27 @@ const json = async (path: string | string[], flags: Record<string, string | true
 class Taken {
   readonly l = new SealedLog();
   readonly lines: string[] = [];
+  readonly said = new Map<number, Erased>();
   readonly gone = new Map<number, Erased>();
   add(...texts: string[]): this {
     this.l.add(...texts);
     this.lines.push(...texts);
     return this;
   }
-  line(n: number, reason?: string): Erased {
-    return erasedLine(this.l.header, n, this.l.tree.leaf(n - 1), reason, this.l.key);
+  notice(n: number): string {
+    return noticeLine(this.l.header, [{ entry: n, leaf: this.l.tree.leaf(n - 1) }], this.l.key);
   }
   // An entry of the log that says that these were erased.
   announce(...n: number[]): this {
-    return this.add(noticeLine(this.l.header, n.map((x) => this.line(x)), this.l.key));
+    addTo(this.said, announce(this.l, n).values());
+    this.lines.push(this.l.entries.at(-1)!.toString());
+    return this;
   }
+  // When no entry says so, there is a notice in the proof file alone.
   take(...n: number[]): this {
     for (const x of n) {
-      this.gone.set(x, this.line(x));
-      this.lines[x - 1] = this.line(x).line;
+      this.gone.set(x, this.said.get(x) ?? { entry: x, leaf: this.l.tree.leaf(x - 1), line: this.notice(x) });
+      this.lines[x - 1] = filler(this.l.entries[x - 1]!.length).toString();
     }
     return this;
   }
@@ -175,7 +179,7 @@ describe("what an announced erasure shows", () => {
     // The receipt after it is for something else than what stands here as entry 5.
     const u = new Taken().add(...letters(4)).add("what the witness saw", "entry 6").take(3);
     const us = seen(u.l, 4, 6);
-    u.lines[4] = noticeLine(u.l.header, [u.line(3)], u.l.key);
+    u.lines[4] = u.notice(3);
     const c = await json(u.put(us), { id: u.l.id });
     expect(c).toMatchObject({ exit: 10, coveredThrough: 4 });
     expect(c["text"]).not.toContain("on record by " + String(us[1]!["received_at"]));
@@ -215,12 +219,14 @@ describe("what an announced erasure shows", () => {
     expect(await check(u.put(seen(u.l, 4)), { id: u.l.id })).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: entry 2 was taken out after .*, and no later entry of the log announces it\./) });
   });
 
-  it("an erased line that no receipt covers shows nothing of what stood there, and is told so", async () => {
-    const t = new Taken().add(...letters(3)).take(3);
+  it("an erased entry that no receipt covers shows nothing of what stood there, and is told so; without a notice it is an entry like any other", async () => {
+    const t = new Taken().add(...letters(3)).announce(3).take(3);
     const r = await check(t.put(seen(t.l, 2)), { id: t.l.id });
     expect(r.first).toMatch(/^ERASED: entry 3 says that it was erased, and no receipt covers it: nothing shows that anything stood there\./);
     expect(r.out).not.toContain("that some entry stood there by then can");
     expect(r.code).toBe(12);
+    const u = new Taken().add(...letters(3)).take(3);
+    expect(await check(u.put(seen(u.l, 2)), { id: u.l.id })).toMatchObject({ code: 5, first: expect.stringMatching(/^UNCHANGED through entry 2 of 3\. 1 entry NOT COVERED/) });
   });
 
   it("every erased entry is named, however many groups they make, also when something else is wrong", async () => {
