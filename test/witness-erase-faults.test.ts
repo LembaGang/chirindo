@@ -1,0 +1,102 @@
+// Faults that running the command for real found in the first way of erasing, which put a new file
+// in the old one's place. Nothing here depends on what stands in an erased entry's place.
+
+import { spawn } from "node:child_process";
+import { appendFileSync, copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { runWitnessCli } from "../src/witness-log/command.js";
+import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
+
+let root: string;
+let w: FakeWitness;
+let dir: string;
+let log: string;
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "wq-"));
+  w = await startFakeWitness();
+});
+afterAll(() => {
+  w.close();
+  rmSync(root, { recursive: true, force: true });
+});
+beforeEach(() => {
+  dir = mkdtempSync(join(root, "t-"));
+  log = join(dir, "agent.log");
+});
+
+async function run(positional: string[], flags: Record<string, string | true> = {}): Promise<{ code: number; text: string }> {
+  let text = "";
+  const say = (t: string): void => void (text += t);
+  const own = positional[0] === "erase" ? {} : { witness: w.url, "witness-key": w.opts.key };
+  const code = await runWitnessCli({ positional, flags: new Map<string, string | true>(Object.entries({ ...own, ...flags })) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
+  return { code, text };
+}
+const erase = (...n: number[]) => run(["erase", log, ...n.map(String)], { yes: true });
+const text = (f: string): string => (f.endsWith(".gz") ? gunzipSync(readFileSync(f)) : readFileSync(f)).toString();
+const holding = (what: string): string[] => readdirSync(dir).filter((f) => f.startsWith("agent") && text(join(dir, f)).includes(what));
+
+// agent.log.1 has entries 1 to 3, agent.log the fourth.
+async function twoFiles(): Promise<void> {
+  writeFileSync(log, "one\nJane Doe\nthree\n");
+  expect((await run([log])).code).toBe(0);
+  renameSync(log, `${log}.1`);
+  writeFileSync(log, "four\n");
+  expect((await run([log])).code).toBe(0);
+}
+
+it.skipIf(process.platform !== "linux")("a packer that had read the older file already doesn't bring the text back", async () => {
+  await twoFiles();
+  const packer = spawn(process.execPath, ["-e", `
+    const fs = require("fs"), [f] = process.argv.slice(1), all = fs.readFileSync(f), from = fs.openSync(f), to = fs.openSync(f + ".gz", "w");
+    fs.utimesSync(f + ".gz", fs.statSync(f).atime, fs.statSync(f).mtime);
+    console.log("read");
+    setTimeout(() => { fs.writeSync(to, require("zlib").gzipSync(all)); fs.utimesSync(f + ".gz", fs.statSync(f).atime, fs.statSync(f).mtime); fs.unlinkSync(f); }, 2500);`, `${log}.1`], { stdio: ["ignore", "pipe", "inherit"] });
+  await new Promise((r) => packer.stdout.once("data", r));
+  expect((await erase(2)).code).toBe(0);
+  if (packer.exitCode === null) await new Promise((r) => packer.on("exit", r));
+  expect(existsSync(`${log}.1`)).toBe(false);
+  expect(holding("Jane Doe")).toEqual([]);
+  expect((await run(["check", `${log}.1.gz`, log])).code).toBe(12);
+}, 30_000);
+
+it("text that a backup brought back is found and goes with the same command", async () => {
+  await twoFiles();
+  const backup = text(`${log}.1`);
+  expect((await erase(2)).code).toBe(0);
+  rmSync(`${log}.1`);
+  writeFileSync(`${log}.1.gz`, gzipSync(backup));
+  expect((await erase(2)).code).toBe(0);
+  expect(holding("Jane Doe")).toEqual([]);
+  expect((await run(["check", `${log}.1.gz`, log])).code).toBe(12);
+});
+
+it("the files stay the same files: a program that has one open, a second name and the older one's time", async () => {
+  await twoFiles();
+  writeFileSync(log, "", { flag: "a" });
+  linkSync(`${log}.1`, join(dir, "second"));
+  const before = [log, `${log}.1`].map((f) => statSync(f));
+  expect((await erase(2, 4)).code).toBe(0);
+  const after = [log, `${log}.1`].map((f) => statSync(f));
+  expect(after.map((s) => s.ino)).toEqual(before.map((s) => s.ino));
+  expect(after[1]!.mtimeMs).toBeCloseTo(before[1]!.mtimeMs, 0);
+  expect(readFileSync(join(dir, "second"), "utf8")).not.toContain("Jane Doe");
+});
+
+it("while the newest file is still empty, an entry of an older one is found, and what came back too", async () => {
+  await twoFiles();
+  renameSync(`${log}.1`, `${log}.2`);
+  renameSync(log, `${log}.1`);
+  writeFileSync(log, "");
+  expect((await run([log])).code).toBe(0);
+  copyFileSync(`${log}.2`, join(dir, "backup"));
+  expect((await erase(2)).code).toBe(0);
+  copyFileSync(join(dir, "backup"), `${log}.2`);
+  expect((await erase(2)).code).toBe(0);
+  expect(holding("Jane Doe")).toEqual([]);
+  appendFileSync(log, "five\n");
+  expect((await run([log])).code).toBe(0);
+  expect((await run(["check", `${log}.2`, `${log}.1`, log])).code).toBe(12);
+});
