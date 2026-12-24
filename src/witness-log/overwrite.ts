@@ -139,40 +139,76 @@ function putBack(path: string, repacked: string): boolean {
   }
 }
 
-// Finishes what a stopped run was writing, when one of these is that file.
+// Where a line is half written over, in the file or in what a copy of it says.
+function halfDone(w: Writing, read: (at: number, length: number) => Buffer): Place[] {
+  return (w.lines ?? []).flatMap(([at, length, ...hashes]) => {
+    const now = partsOf(at, read(at, length));
+    const wanted = partsOf(at, filler(length));
+    const gone = (b: Buffer, i: number): boolean => b.equals(wanted[i]!);
+    return now.length === hashes.length && now.some(gone) && now.every((b, i) => gone(b, i) || hashOf(b) === hashes[i]) ? [{ at, text: Buffer.concat(now) }] : [];
+  });
+}
+
+// Finishes what a stopped run was writing, in these files, and in what was copied or packed from
+// them since.
 export function finishWriting(dir: string, paths: readonly string[]): void {
   if (!existsSync(join(dir, NOTE))) return;
   const w = JSON.parse(readFileSync(join(dir, NOTE), "utf8")) as Writing;
-  const path = paths.find((p) => {
+  const idOf = (p: string): string | undefined => {
     const st = statSync(p, { bigint: true, throwIfNoEntry: false });
-    return st !== undefined && fileId(st) === w.id;
-  });
-  if (path === undefined) {
-    if (w.packed !== true) return;
-    if (paths.some((p) => putBack(p, join(dir, REPACKED)))) return dropNote(dir);
-    throw new WitnessLogError(EXIT.usage, `NOT DONE: an erasure was stopped while it wrote one of this log's packed files, and that one isn't beside the log any more. All it says is in ${quoted(join(dir, REPACKED))}, packed with gzip. Bring the file back, or name it: --rotated <file>.`);
-  }
-  let fd: number;
-  try {
-    fd = openSync(path, "r+");
-  } catch (e) {
-    throw new WitnessLogError(EXIT.usage, `NOT DONE: an erasure was stopped while it wrote ${quoted(path)}, and that file can't be written here (${(e as NodeJS.ErrnoException).code}). Run the same erasure again as a user who may.`);
-  }
-  try {
-    if (w.packed === true) {
-      if (bytesAt(fd, 0, 1)[0] === 0) putPacked(fd, readFileSync(join(dir, REPACKED)));
-    } else {
-      for (const [at, length, ...hashes] of w.lines ?? []) {
-        const empty = filler(length);
-        const now = partsOf(at, bytesAt(fd, at, length));
-        const wanted = partsOf(at, empty);
-        const gone = (b: Buffer, i: number): boolean => b.equals(wanted[i]!);
-        if (now.length === hashes.length && now.some(gone) && now.every((b, i) => gone(b, i) || hashOf(b) === hashes[i])) writeAll(fd, empty, at);
+    return st?.isFile() === true ? fileId(st) : undefined;
+  };
+  const path = paths.find((p) => idOf(p) === w.id);
+  const open = (p: string): number => {
+    try {
+      return openSync(p, "r+");
+    } catch (e) {
+      throw new WitnessLogError(EXIT.usage, `NOT DONE: an erasure was stopped while it wrote ${quoted(p)}, and that file can't be written here (${(e as NodeJS.ErrnoException).code}). Run the same erasure again as a user who may.`);
+    }
+  };
+  if (w.packed === true) {
+    if (path === undefined && !paths.some((p) => putBack(p, join(dir, REPACKED)))) throw new WitnessLogError(EXIT.usage, `NOT DONE: an erasure was stopped while it wrote one of this log's packed files, and that one isn't beside the log any more. All it says is in ${quoted(join(dir, REPACKED))}, packed with gzip. Bring the file back, or name it: --rotated <file>.`);
+    if (path !== undefined) {
+      const fd = open(path);
+      try {
+        if (bytesAt(fd, 0, 1)[0] === 0) putPacked(fd, readFileSync(join(dir, REPACKED)));
+        finish(fd, w.time);
+      } finally {
+        closeSync(fd);
       }
     }
-    finish(fd, w.time);
-  } finally {
-    closeSync(fd);
+    return dropNote(dir);
   }
-  dropNote(dir);
+  let found = false;
+  for (const p of [...paths].sort((a, b) => Number(a.endsWith(".gz")) - Number(b.endsWith(".gz")))) {
+    const id = idOf(p);
+    if (id === undefined) continue;
+    let says: Buffer | undefined;
+    let half: Place[];
+    let from = -1;
+    try {
+      from = openSync(p, "r");
+      if (p.endsWith(".gz")) says = gunzipSync(readFileSync(from));
+      half = halfDone(w, (at, length) => says?.subarray(at, at + length) ?? bytesAt(from, at, length));
+    } catch {
+      continue; // it can't be read, and that is told where it is needed
+    } finally {
+      if (from >= 0) closeSync(from);
+    }
+    if (id !== w.id && half.length === 0) continue;
+    found = true;
+    if (says !== undefined) {
+      for (const { at, text } of half) filler(text.length).copy(says, at);
+      overwrite(dir, p, id, half, true, says);
+      continue;
+    }
+    const fd = open(p);
+    try {
+      for (const { at, text } of half) writeAll(fd, filler(text.length), at);
+      finish(fd, id === w.id ? w.time : undefined);
+    } finally {
+      closeSync(fd);
+    }
+  }
+  if (found) dropNote(dir);
 }
