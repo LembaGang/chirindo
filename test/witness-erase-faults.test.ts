@@ -139,3 +139,35 @@ it("an older private folder, put back after an erasure and a rotation: the log's
   expect(await erase(2)).toMatchObject({ code: 0, text: expect.stringMatching(/^ALREADY ERASED/) });
   expect((await run(["check", `${log}.1`, log])).code).toBe(12);
 });
+
+it("the folder and the proof file from before an erasure and two rotations: what each answer says to run leads on", async () => {
+  writeFileSync(log, "one\nJane Doe\n");
+  await run([log]);
+  for (const f of [".witness", "agent.log.witness"]) cpSync(join(dir, f), join(dir, `kept${f}`), { recursive: true });
+  appendFileSync(log, "three\n");
+  await run([log]);
+  expect((await erase(2)).code).toBe(0);
+  for (const line of ["five\n", "six\n"]) {
+    if (existsSync(`${log}.1`)) renameSync(`${log}.1`, `${log}.2`);
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, line);
+    expect((await run([log])).code).toBe(0);
+  }
+  for (const f of [".witness", "agent.log.witness"]) {
+    rmSync(join(dir, f), { recursive: true });
+    renameSync(join(dir, `kept${f}`), join(dir, f));
+  }
+  const older = [`${log}.2`, `${log}.1`];
+  const named = older.map((f) => ` --rotated ${f}`).join("");
+  const follow = async (positional: string[], flags: Record<string, string | true>): Promise<{ code: number; text: string }> => {
+    let said = "";
+    const say = (t: string): void => void (said += t);
+    const code = await runWitnessCli({ positional, flags: new Map<string, string | true>(Object.entries({ ...flags, rotated: older[1]! })), multi: new Map([["rotated", older]]) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
+    return { code, text: said };
+  };
+  expect(await erase(2)).toMatchObject({ code: 2, text: expect.stringContaining(`chirindo witness ${log}${named}`) });
+  expect(await follow([log], { witness: w.url, "witness-key": w.opts.key })).toMatchObject({ code: 10, text: expect.stringContaining(`chirindo witness erase ${log} 2 --yes${named}.`) });
+  expect(await follow(["erase", log, "2"], { yes: true })).toMatchObject({ code: 0, text: expect.stringMatching(/^ERASED: entry 2\. Entry 4 of the log announces it\./m) });
+  expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("all 6 entries") });
+  expect((await run(["check", ...older, log])).code).toBe(12);
+}, 30_000);

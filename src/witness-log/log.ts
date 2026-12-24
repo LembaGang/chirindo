@@ -213,6 +213,8 @@ export interface OpenWriter {
   // To erase these: the filler may stand there already, from a run on another machine, and what was
   // erased before may be back, from a backup.
   erasing?: readonly number[] | undefined;
+  // And the older files that were named for it: they count when nothing else tells which belong to the log.
+  holding?: readonly string[] | undefined;
   onNotice?: ((text: string) => void) | undefined;
   // Make the file when it isn't there.
   make?: boolean | undefined;
@@ -277,6 +279,8 @@ export class LogWriter {
   begun: ReadonlyMap<number, Erased>;
   private asked: readonly number[] = []; // to be erased now
   private again = false; // what was erased can be back
+  private holding: readonly string[] = [];
+  tookHolding = false;
   private onRecord: Leaves | undefined;
   private recovery: string | null = null;
   kept!: ProofFile;
@@ -354,6 +358,7 @@ export class LogWriter {
       w.closedAt = readClosed(dir)?.entry || undefined;
       w.again = o.erasing !== undefined;
       w.asked = o.erasing ?? [];
+      w.holding = o.holding ?? [];
       w.recovery = created ? aboutRecovery(identity, o.recovery) : null;
       await inSlices(w.load(o.older ?? [], o.make === true, o.daily === true));
       writeStopped(dir, null);
@@ -585,6 +590,10 @@ export class LogWriter {
       if (packed !== undefined) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(relative(dirname(resolve(this.path)), packed.path))} can't be read here, and the log's entries from number ${this.place.start + 1} on may be in it. Nothing was sent. Unpack it, or pack it with gzip, and run this again.`);
       this.differs(now);
     }
+    if (more.length > 0 && this.holding.length > 0) {
+      this.tookHolding = true;
+      return yield* this.takeNamed(beside, this.holding, readings, now);
+    }
     if (more.length > 0) this.unsure(beside, readings, now);
     const copies = beside.files.filter((f) => !r.fresh.includes(f) && copied(f)).map((f) => quoted(basename(f.path)));
     if ((sameFile || r.byId) && copies.length > 0) this.onNotice(`${copies.join(", ")} came since the last run and says what the log's newest file begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
@@ -693,6 +702,8 @@ export class LogWriter {
       const ok = left === 0 ? 0 : this.same(hashes);
       if (ok < left) {
         if (ok === 0) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(f)} isn't the file that holds the log's entries from number ${this.place.start + 1} on. Nothing was sent.`);
+        const n = this.place.start + ok + 1;
+        if (hashes.isFiller(ok) && [now, ...files.map((x) => atOnce(entriesOf(x, true)).hashes)].some((e) => e.notices(1, this.logId).some((x) => x.entry === n && x.leaf.equals(this.tree.leaf(n - 1))))) this.notByUs(n, files);
         throw new WitnessLogError(EXIT.changed, `CHANGED: ${quoted(f)} should go on from entry ${this.place.start + 1}, and it differs from entry ${this.place.start + ok + 1} on. Nothing was sent.`);
       }
       if (f !== files[0]) this.endFile();
@@ -717,8 +728,8 @@ export class LogWriter {
     if (next > 1) this.onNotice(`The log was rotated${how === "" ? "" : ` (${how})`}. The same record goes on from entry ${next}. Keep the older files: whoever checks the log needs them all.${ending}`);
   }
 
-  private notByUs(n: number): never {
-    throw new WitnessLogError(EXIT.changed, `CHANGED: entry ${n} was erased, and a later entry announces it, signed with this log's key. Nothing here did that. If you did it on another machine, or put back an older ${quoted(dirname(this.dir))}, run: chirindo witness erase ${inCommand(this.path)} ${n} --yes. If you didn't, somebody else has this log's key. Nothing more is sent. ${wayOn(this.path)}`);
+  private notByUs(n: number, older: readonly string[] = []): never {
+    throw new WitnessLogError(EXIT.changed, `CHANGED: entry ${n} was erased, and a later entry announces it, signed with this log's key. Nothing here did that. If you did it on another machine, or put back an older ${quoted(dirname(this.dir))}, run: chirindo witness erase ${inCommand(this.path)} ${n} --yes${older.map((f) => ` --rotated ${inCommand(f)}`).join("")}. If you didn't, somebody else has this log's key. Nothing more is sent. ${wayOn(this.path)}`);
   }
 
   private differs(now: Entries): never {

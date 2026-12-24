@@ -69,7 +69,7 @@ export async function erase(o: Erase): Promise<number> {
     throw e;
   }
 
-  const log = await LogWriter.open({ path, lock, ending: true, erasing: o.entries, onNotice: o.notice });
+  const log = await LogWriter.open({ path, lock, ending: true, erasing: o.entries, holding: o.older, onNotice: o.notice });
   try {
     const { logId, begun } = log;
     const { header, erased } = log.identity;
@@ -89,7 +89,7 @@ export async function erase(o: Erase): Promise<number> {
       if (at === null) refuse(`it isn't known any more which file held entry ${n}: the log was rotated more than 1,000 times since.`);
       if (!begun.has(n) && !found.some((f) => f.whole && f.starts.includes(at!.from))) refuse(`the file with entry ${n} (entries ${at!.from + 1} to ${at!.to}) isn't beside the log. Name it: --rotated <file>. A compressed one has to end in .gz.`);
     }
-    const idle = o.older.find((f) => !found.some((x) => x.id === idOf(f) && x.starts.some((s) => all.some((n) => n > s && n <= s + x.hashes.length))));
+    const idle = log.tookHolding ? undefined : o.older.find((f) => !found.some((x) => x.id === idOf(f) && x.starts.some((s) => all.some((n) => n > s && n <= s + x.hashes.length))));
     if (idle !== undefined) refuse(existsSync(idle) ? `${quoted(idle)} holds none of ${spans(all)}. Leave it out.` : `there is no file ${quoted(idle)}.`);
     // Notices of an erasure that this folder knows nothing of: it was put back, or it was done elsewhere.
     const told = found.flatMap((f) => f.hashes.notices(1, logId)).filter((e) => gone.has(e.entry) && !begun.has(e.entry) && e.leaf.equals(log.tree.leaf(e.entry - 1)));
