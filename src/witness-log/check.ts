@@ -1178,8 +1178,9 @@ function* layOut(files: readonly NamedFile[], starts: readonly FileStart[], sign
     const at = lay(some.map((x) => x.given), starts, signed, through, work, eachAtOne);
     return at === undefined ? [] : [arranged(files, some.map((x, i) => ({ ...x, ...at[i]! })), copies)];
   };
-  yield* laid(all, []);
-  yield* laid(all, [], true);
+  const whole = laid(all, []);
+  yield* whole;
+  if (whole.length > 0) yield* laid(all, [], true);
   // The newest file, copied before it was rotated, beside what it became.
   const copies: Laid["copies"] = [];
   const some = all.filter(({ file, given: { hashes } }, i) => {
