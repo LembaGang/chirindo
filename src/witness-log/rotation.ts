@@ -16,6 +16,7 @@ export interface OnRecord {
   starts: readonly number[]; // where the files before it began, oldest first
   here: boolean; // not a copy made elsewhere
   written: bigint | undefined; // when the current file was written last, before it was read
+  alone: boolean; // and no older file at that same time
   contents(from: number, to: number): HashList;
 }
 
@@ -335,7 +336,7 @@ export class Beside {
     return this.on.here && this.on.written !== undefined && files.every((f, i) => {
       if (f === undefined || !timeKept(f)) return false;
       const after = latest(f) >= this.seenAt;
-      return i < n ? earliest(f) <= this.seenAt && (f.mtime !== this.on.written || files.some((g) => g !== f && g?.mtime === f.mtime)) : i === n ? this.asLast(f) || after : after;
+      return i < n ? earliest(f) <= this.seenAt && !(this.on.alone && f.mtime === this.on.written) : i === n ? this.asLast(f) || after : after;
     });
   }
 

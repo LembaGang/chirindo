@@ -524,8 +524,8 @@ export class LogWriter {
 
   private beside(files: readonly Rotated[]): Beside {
     const { size } = this.tree;
-    const { start, starts, here, written } = this.place;
-    return new Beside({ logId: this.logId, size, start, starts, here, written: written === undefined ? undefined : BigInt(written), contents: (from, to) => this.tree.contents(from, to) }, files);
+    const { start, starts, here, written, alone } = this.place;
+    return new Beside({ logId: this.logId, size, start, starts, here, written: written === undefined ? undefined : BigInt(written), alone: alone === true, contents: (from, to) => this.tree.contents(from, to) }, files);
   }
 
   // Refuses files with --rotated that can't be meant.
@@ -1130,7 +1130,9 @@ export class LogWriter {
     // Its time says up to when no file can have been missed: not while another one waits.
     const state = join(this.dir, "state.json");
     const at = this.next.length === 0 ? undefined : statSync(state, { throwIfNoEntry: false })?.mtimeMs;
-    this.place.written = String(fstatSync(this.fd, { bigint: true }).mtimeNs);
+    const { mtimeNs } = fstatSync(this.fd, { bigint: true });
+    this.place.written = String(mtimeNs);
+    this.place.alone = !rotatedFiles(this.path).some((f) => f.mtime === mtimeNs);
     writePlace(this.dir, this.identity, this.place);
     this.place.here = true;
     if (at !== undefined) utimesSync(state, (at - 1) / 1000, (at - 1) / 1000);

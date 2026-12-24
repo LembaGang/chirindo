@@ -2,7 +2,8 @@
 // with stops in between: none may read CHANGED or SHORTER, lose an entry or pass a file over
 // without a word, and what the command prints can be followed as it stands.
 
-import { appendFileSync, mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdtempSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -100,6 +101,124 @@ it("a file that goes on like an older one isn't taken for it, when that one is t
   rmSync(log);
   writeFileSync(log, "ok\nalive\n");
   expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining("agent.log.1.gz") });
+});
+
+describe("which of the files are the log's", () => {
+  const pause = (): Promise<void> => new Promise((r) => setTimeout(r, 12));
+  const start = async (...lines: string[]): Promise<string> => {
+    const log = join(mkdtempSync(join(root, "t-")), "agent.log");
+    writeFileSync(log, lines.map((l) => `${l}\n`).join(""));
+    await run([log]);
+    await pause();
+    return log;
+  };
+  const shift = (log: string): void => {
+    for (let n = 9; n > 0; n--) for (const z of ["", ".gz"]) if (existsSync(`${log}.${n}${z}`)) renameSync(`${log}.${n}${z}`, `${log}.${n + 1}${z}`);
+    renameSync(log, `${log}.1`);
+  };
+  const zip = (f: string): void => void execFileSync("gzip", [f]);
+
+  const copyOut = (log: string, to: string): void => (copyFileSync(log, to), truncateSync(log));
+  it("an empty one that came last changes nothing: the one before it is asked about", async () => {
+    const log = await start("e1");
+    appendFileSync(log, "e2\ne3\n");
+    copyOut(log, `${log}.1`);
+    await run([log]);
+    await pause();
+    appendFileSync(log, "e4\n");
+    renameSync(`${log}.1`, `${log}.2`);
+    copyOut(log, `${log}.1`);
+    shift(log);
+    writeFileSync(log, "e5\ne6\n");
+    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining("agent.log.2") });
+    expect((await run([log], {}, [`${log}.3`, `${log}.2`])).text).toContain("WITNESSED: 6 entries");
+  });
+  it("where the highest number is the newest and the log was empty when it was last seen, a file written since is asked about", async () => {
+    const log = await start();
+    appendFileSync(log, "start\n");
+    renameSync(log, `${log}.1`);
+    await pause();
+    writeFileSync(log, "");
+    await run([log]);
+    await pause();
+    renameSync(log, `${log}.2`);
+    await pause();
+    writeFileSync(log, "start\ne1\n");
+    await pause();
+    copyOut(log, `${log}.3`);
+    await pause();
+    appendFileSync(log, "start\n");
+    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.3`) });
+    expect((await run([log], {}, [`${log}.3`])).text).toContain("WITNESSED: 4 entries");
+  });
+  it("lines that begin a file again and again don't make one on record new", async () => {
+    const log = await start("start", "e0");
+    shift(log);
+    zip(`${log}.1`);
+    writeFileSync(log, "start\ne1\n");
+    await run([log]);
+    shift(log);
+    zip(`${log}.1`);
+    writeFileSync(log, "start\n");
+    await run([log]);
+    await pause();
+    rmSync(`${log}.2.gz`); // the oldest one is gone, as many programs do it
+    appendFileSync(log, "e2\n");
+    shift(log);
+    zip(`${log}.1`);
+    writeFileSync(log, "e3\n");
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 7 entries") });
+  });
+  it("in a log that says one thing only, files that are named and fit two places are refused, not guessed at", async () => {
+    let log = await start("ok");
+    for (let i = 0; i < 2; i++) {
+      shift(log);
+      writeFileSync(log, "ok\n");
+      await run([log]);
+      await pause();
+    }
+    shift(log);
+    writeFileSync(log, "late\n");
+    rmSync(`${log}.3`);
+    // Copied elsewhere, so that no time and no number of a file says anything.
+    const to = mkdtempSync(join(root, "t-"));
+    cpSync(join(log, ".."), to, { recursive: true });
+    log = join(to, "agent.log");
+    expect(await run([log], {}, [`${log}.2`, `${log}.1`])).toMatchObject({ code: 2, text: expect.stringContaining("It isn't certain whether it is that file or a later one") });
+  });
+  it("a log that was empty when it was last seen: what was written and packed since is asked about", async () => {
+    const log = await start("e1");
+    shift(log);
+    writeFileSync(log, "");
+    await run([log]);
+    await pause();
+    appendFileSync(log, "e2\n");
+    shift(log);
+    zip(`${log}.1`);
+    writeFileSync(log, "e3\n");
+    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.1.gz`) });
+    expect((await run([log], {}, [`${log}.1.gz`])).text).toContain("WITNESSED: 3 entries");
+  });
+  it("another agent's log beside an empty one isn't asked about", async () => {
+    const log = join(mkdtempSync(join(root, "t-")), "agent.log");
+    writeFileSync(log.replace("agent.log", "agent-2.log"), "x\n");
+    await pause();
+    writeFileSync(log, "");
+    await run([log]);
+    await pause();
+    writeFileSync(`${log}.new`, "a\n");
+    renameSync(`${log}.new`, log);
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 1 entry") });
+  });
+  it("named newest first at the first run: refused, since the record would begin in the wrong order for good", async () => {
+    const log = join(mkdtempSync(join(root, "t-")), "agent.log");
+    writeFileSync(`${log}.2`, "1\n2\n");
+    await pause();
+    writeFileSync(`${log}.1`, "3\n4\n");
+    writeFileSync(log, "5\n6\n");
+    expect(await run([log], {}, [`${log}.1`, `${log}.2`])).toMatchObject({ code: 2, text: expect.stringContaining("Name the oldest first. Nothing was sent.") });
+    expect((await run([log], {}, [`${log}.2`, `${log}.1`])).text).toContain("WITNESSED: 6 entries");
+  });
 });
 
 it.each([1, 2, 3, 4])("random honest logs, part %i", async (part) => {
