@@ -13,7 +13,7 @@ import { NoList, receiptPages, type WitnessReceipt } from "../witness.js";
 import { batchWarning, batchesAfter, twoAmong } from "./batches.js";
 import { OVERDUE_MS, compareWithBitcoin } from "./bitcoin.js";
 import { addTo, type Erased } from "./erased.js";
-import { Entries, TooMuch, byName, ended, hasOlderName, joined, readGiven, unknownKind, withoutCr, type Announced, type FileEntries, type Joined } from "./files.js";
+import { Broken, Entries, TooMuch, byName, ended, hasOlderName, joined, readGiven, unknownKind, withoutCr, type Announced, type FileEntries, type Joined } from "./files.js";
 import { judgeReceipts, type InBatch, type Judged } from "./handover.js";
 import { oneHistory, type History } from "./history.js";
 import { KnownWitness, keyUnknown } from "./known.js";
@@ -1130,10 +1130,11 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     seen.found.unshift(...faults.found);
     if (conflict !== null) seen.found.push(stopped(conflict));
     if (conflict !== null || faults.found.length > 0) seen.facts.incomplete = true;
-    // An erasure that is under way at this moment takes the keys after the content.
-    const erasing = beside.read !== read || seen.facts.announcedNotErased !== undefined;
+    // An erasure that is under way at this moment may have written over a part of an entry, and it
+    // takes the keys after the content. A packed file is written anew.
+    const erasing = beside.read !== read || beside.erased.size > 0 || runs[0]!.all.hashes.notices(1, logId).length > 0;
     const moving = seen.found.some((f) => (f.exit === EXIT.changed && erasing) || (q.offline !== true && ((f.exit === EXIT.shorter && seen.facts.witnessed! > seen.facts.entries) || (f.exit === EXIT.readingKey && salts !== null))));
-    if (again || !moving || seen.found.some((f) => f.exit === EXIT.usage)) break;
+    if (again || !(moving || files.some((f) => f.fault instanceof Broken)) || seen.found.some((f) => f.exit === EXIT.usage)) break;
     await new Promise((r) => setTimeout(r, SETTLE_MS));
     if (states() === was) break;
   }

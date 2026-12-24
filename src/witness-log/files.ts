@@ -364,7 +364,7 @@ function packed(path: string): void {
 }
 
 // What can't be unpacked isn't a mistake of whoever names it.
-class Broken extends WitnessLogError {
+export class Broken extends WitnessLogError {
   constructor(path: string, readonly damaged: boolean, why: string) {
     super(EXIT.unreadable, `${quoted(path)} ${why}`);
   }

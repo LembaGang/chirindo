@@ -1,7 +1,7 @@
 // One test for each small change to the checker that no other test noticed: the title says
 // what must not happen.
 
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -188,6 +188,30 @@ it("a line of the owner's proof file that is being written at this moment stops 
   const path = given(l, seen(l, [2]));
   appendFileSync(`${path}.witness`, '{"type":"witness.checkpoint/1","witn');
   expect(await cli(["check", path], { id: l.id }, w, signer)).toMatchObject({ code: 0, err: "" });
+});
+
+it("an older file that is written over while it is checked is read again, plain or packed, though it has its size and time back", async () => {
+  const said = "Jane Doe ".repeat(100);
+  const l = new SealedLog().add("a", said, "c");
+  const gone = announce(l, [2]);
+  l.add("e", "f");
+  const lines = textOf(l, gone).split(/(?<=\n)/);
+  const rs = seen(l, [3, 6]);
+  const newer = put(fresh(), "agent.log", lines.slice(3).join(""), [...proofRows(l, rs), fileLine(l.tree, 4, "agent.log")]);
+  const first = lines.slice(0, 3).join("");
+  const packed = gzipSync(first);
+  for (const [name, before, after] of [["agent.log.1", `${first.slice(0, 512)}${said.slice(510)}\nc\n`, first], ["agent.log.1.gz", Buffer.concat([Buffer.alloc(1), packed.subarray(1)]), packed]] as const) {
+    const older = join(fresh(), name);
+    writeFileSync(older, before);
+    utimesSync(older, 1e9, 1e9);
+    const { size, mtimeMs } = statSync(older);
+    setTimeout(() => {
+      writeFileSync(older, after);
+      utimesSync(older, 1e9, 1e9);
+    }, 150);
+    expect(await cli(["check", older, newer], { id: l.id }, w, signer), name).toMatchObject({ code: 12, first: expect.stringMatching(/^ERASED: /) });
+    expect(statSync(older)).toMatchObject({ size, mtimeMs });
+  }
 });
 
 it("only entries that came together are told as first seen together, not one that waited longer (f11f)", async () => {
