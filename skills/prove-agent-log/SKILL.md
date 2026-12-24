@@ -101,14 +101,14 @@ npx -y @headlessoracle/chirindo@0.8.0 witness check --id <log ID> --max-age 24h
 
 ## Take out what an entry said
 
-When a customer's name or a password has to leave the log. Do it only when the user asks for it and names the entries: there is no way back. Stop the program that writes the log and `--follow` first. The first command shows what would go, the second does it:
+When a customer's name or a password has to leave the log. Do it only when the user asks for it and names the entries: there is no way back. Stop `--follow` first; the program that writes the log can go on. The first command shows what would go, the second does it:
 
 ```
 npx -y @headlessoracle/chirindo@0.8.0 witness erase agent.log 2
 npx -y @headlessoracle/chirindo@0.8.0 witness erase agent.log 2 --yes
 ```
 
-Every other entry can still be checked, and every check from then on begins with `ERASED`. It doesn't reach copies, backups and receipts that somebody has already. If it stops halfway, run the same command again.
+Every other entry can still be checked, and every check from then on begins with `ERASED`. How long the entry was stays visible. It doesn't reach copies, backups and receipts that somebody has already. If it stops halfway, run the same command again.
 
 ## Say these limits when you report a result
 

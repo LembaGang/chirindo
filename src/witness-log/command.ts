@@ -144,15 +144,15 @@ Ends a log and goes on in a new one. The last entry of the old log names the new
 Without a recovery key a check can't tell the owner from somebody who has a copy of the old log's key, and says so.`,
   erase: `chirindo witness erase <log> <number>...
 
-Takes what these entries said out of the log's files, and out of everything beside them that a guess could be tested with. Each entry's line then says that it was erased, signed with the log's key, and a new entry of the log announces it. A check names every erased entry and exits 12. All the others can still be checked.
+Takes what these entries said out of the log's files, and out of everything beside them that a guess could be tested with. A new entry of the log announces it, signed with the log's key, and {"erased":true} and spaces stand in the place of what was erased, so how long it was stays visible. A check names every erased entry and exits 12. All the others can still be checked.
 First it shows what would go, and ends with exit 2. With --yes it can't be undone.
-Stop the program that writes the file, and witness --follow, before you run it. Older files of a rotated log are found beside it, compressed with gzip or not.
-When it is stopped, run the same again. If the log's file is missing then, it is beside its place as .<log>.<number>.erasing-from, and this command puts it back.
-It needs a user who may write the log and its folder.
+Stop witness --follow before you run it. The program that writes the log can go on. Older files of a rotated log are found beside it, compressed with gzip or not.
+When it is stopped, run the same again.
+It needs a user who may write the log's files.
 It can't reach copies, backups and receipts that somebody has already. Copies beside the log are named.
 
   --yes              do it
-  --reason <word>    ${REASONS.join(", ")}. It stands in the line for good
+  --reason <word>    ${REASONS.join(", ")}. It stands in the log for good
   --rotated <file>   an older file of the log that isn't beside it; once for each`,
   keepers: `chirindo witness keepers <log>...
 
