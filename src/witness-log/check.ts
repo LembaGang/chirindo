@@ -1173,11 +1173,12 @@ interface Laid {
 function* layOut(files: readonly NamedFile[], starts: readonly FileStart[], signed: Signed, through: number, work: Work, givenBy: (f: NamedFile) => Given): Generator<Laid> {
   const all = files.filter((f) => f.hashes.length > 0 || f.unfinished.length > 0).map((file) => ({ file, given: givenBy(file) }));
   if (all.length < 2) return;
-  const laid = (some: typeof all, copies: Laid["copies"]): Laid[] => {
-    const at = lay(some.map((x) => x.given), starts, signed, through, work);
+  const laid = (some: typeof all, copies: Laid["copies"], eachAtOne = false): Laid[] => {
+    const at = lay(some.map((x) => x.given), starts, signed, through, work, eachAtOne);
     return at === undefined ? [] : [arranged(files, some.map((x, i) => ({ ...x, ...at[i]! })), copies)];
   };
   yield* laid(all, []);
+  yield* laid(all, [], true);
   // The newest file, copied before it was rotated, beside what it became.
   const copies: Laid["copies"] = [];
   const some = all.filter(({ file, given: { hashes } }, i) => {

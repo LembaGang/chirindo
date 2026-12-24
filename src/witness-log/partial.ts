@@ -342,7 +342,7 @@ function begins(g: Given, { first, firstLeaf }: FileStart): boolean | undefined 
 // order: at entry 1, or at a start that the proof file notes and that its first entry fits. No
 // receipt speaks against any of them there, and none runs into the next one. Undefined when there
 // is no such way. `full`: it ends right where the next one begins, given or not.
-export function lay(files: readonly Given[], starts: readonly FileStart[], signed: Signed, through: number, work: Work): { at: Start; full: boolean }[] | undefined {
+export function lay(files: readonly Given[], starts: readonly FileStart[], signed: Signed, through: number, work: Work, eachAtOne = false): { at: Start; full: boolean }[] | undefined {
   const at = [...new Map([ONE, ...starts].map((s) => [s.first, s])).values()].sort((a, b) => a.first - b.first) as (Start | FileStart)[];
   const roomAt = (i: number): number => (at[i + 1]?.first ?? Infinity) - at[i]!.first;
   // First those where a receipt fits all of it, or where it leads to what is noted for the next file; last
@@ -358,18 +358,18 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
       const noted: Roots = new Map(next === undefined || g.hashes.length < room ? [] : [[next.first - 1, { root: tagged(new PartialTree(next.first - 1, next.before).root()), at: "" }]]);
       const here = noted.size === 0 ? g : { ...g, open: false };
       const r = readFrom(here, s, signed, work, noted);
-      if (!contradicted(r, through)) (r.like || (r.entries >= s.first && upTo(r, through) === r.entries) ? good : noted.size > 0 ? full : short).push(i);
+      if (!contradicted(r, through)) (r.like || upTo(r, through) === s.first - 1 + g.hashes.length ? good : noted.size > 0 ? full : short).push(i);
       else if (noted.size > 0 && !contradicted(readFrom(here, s, signed, work), through)) odd.push(i);
     });
     return [good, full, short, odd];
   };
   // Nothing notes how entry 1 looks. So it is tried only for a file that fits nowhere else as it
-  // should, and for the others when they don't go together so.
+  // should, and for the others when they don't go together so, or with `eachAtOne`.
   const can: number[][] = [];
   const open = new Set<number>();
   for (const [f, g] of files.entries()) {
     const ranks = placesOf(g, 1);
-    if (ranks[0].length > 0) open.add(f);
+    if (ranks[0].length > 0 && !eachAtOne) open.add(f);
     else placesOf(g, 0, 1).forEach((some, k) => ranks[k]!.unshift(...some));
     const mine = ranks.flat();
     if (mine.length === 0) return undefined;

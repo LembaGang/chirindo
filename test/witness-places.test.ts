@@ -291,4 +291,10 @@ it("a receipt that fits the beginning of a file at a place where another one bel
   const x = await check(r, [b, a, d, c]);
   expect(x, x.out).toMatchObject({ code: 2, first: expect.stringMatching(/^NOT CHECKED: the files look to be in the wrong order: /) });
   expect(x.first).toContain(`oldest first, so: ${a} ${b} ${c} ${d}`);
+
+  // Nor one that fits all of it but its last line, which lost its line break.
+  const s = rotated([["start", "x"], ["start", "y", "y"], ["start", "z"]], [1, 5, 6, 7]);
+  const [e, f, g] = s.paths as [string, string, string];
+  writeFileSync(e, "start\nx");
+  expect(await check(s, [f, e, g])).toMatchObject({ code: 2, first: expect.stringContaining(`oldest first, so: ${e} ${f} ${g}`) });
 });
