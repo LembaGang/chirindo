@@ -38,6 +38,14 @@ it.each<Case["hits"][number]["event"]>(["kill", "full once", "line", "rotate, wr
   }
 }, 120_000);
 
+it("stopped in the middle of a write over a long entry: the check says what it looks like, and the next command finishes it", async () => {
+  for (let at = 0; ; at++) for (const next of ["nothing", "witness", "rotate and pack"] as const) {
+    const r = await oneErasure({ where: "long lines", hits: [{ event: "kill in the write", at }], between: [next] }, w, root);
+    expect(r.wrong, `write ${at}, ${next}`).toBeNull();
+    if (!r.reached) return;
+  }
+}, 120_000);
+
 it("the older file is a link to another place", async () => {
   for (let at = 0; ; at++) {
     const r = await oneErasure({ where: "a link", hits: [{ event: "kill", at }], between: ["nothing"] }, w, root);

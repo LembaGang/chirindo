@@ -437,7 +437,7 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
     const instead = [...(o.erased?.keys() ?? [])].filter((e) => got.leaves.has(e) && !erased.has(e));
     const inside = (e: number): boolean => e >= from && e <= n;
     const like = o.entries.unannounced(first, got.leaves).filter(inside);
-    const halfway = still.map((e) => e.entry).filter(inside);
+    const halfway = [...new Set(o.entries.notices(first, logId).map((e) => e.entry))].filter((e) => inside(e) && !erased.has(e) && !instead.includes(e)).sort((a, b) => a - b);
     // Whether a file that is missing or in the wrong place would look the same: the proof file
     // knows of more files than were given, or another one begins where the entries go wrong.
     const seam = exact === undefined && (new Set((o.files ?? []).map((f) => f.first)).size > (o.seams ?? []).length || (o.seams ?? []).some((b) => b + first - 1 >= through && b + first - 1 < n));

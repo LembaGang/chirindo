@@ -181,7 +181,7 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
       // Whoever checks at this moment.
       const seen = files().map((f) => join(dir, f)).filter((f, _, l) => !(f.endsWith(".gz") && l.includes(f.slice(0, -3))));
       const { code, text } = real.existsSync(log) ? await run(["check", ...seen], { id }) : { code: 0, text: "" };
-      const half = text.includes("An erasure that is stopped while it writes a packed file") || (hit.event === "kill in the write" && text.includes("An erasure that was stopped in the middle of a line looks the same"));
+      const half = text.includes("An erasure that is stopped while it writes a packed file") || (["kill in the write", "full once"].includes(hit.event) && text.includes("An erasure that was stopped in the middle of a line looks the same"));
       if (![0, 5, 12].includes(code) && !half) return out(`a check after the stop: ${code} ${text}`, writes, reached);
       const next = c.between[k] ?? "nothing";
       if (next !== "nothing") did.push(next);
