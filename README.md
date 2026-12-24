@@ -130,7 +130,7 @@ written before. `--id <log ID>` refuses that: it goes on with this ID or not at 
 ### What a check says
 
 `check` reads the log and compares it with every receipt. A copy, the ID and the proof file are enough. These are the
-exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 3, 9, 5, 8, 7 counts, and the first line is about that one:
+exit codes of every command. When several apply, the first of 10, 11, 12, 2, 4, 6, 3, 9, 5, 8, 7 counts, and the first line is about that one:
 
 | exit | |
 |---|---|
@@ -138,7 +138,7 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 
 | 2 | usage: something given that can't be used as it is, or the files named in the wrong order |
 | 3 | the witness (or with `--bitcoin` a block explorer) wasn't reached, or didn't say whether its signing key was replaced |
 | 4 | a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, what entry 1 says of an earlier log is false, or `--before` names a log that this one doesn't go on from |
-| 5 | unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names |
+| 5 | unchanged as far as compared, but some entries have no receipt yet, nothing confirms the earlier log that entry 1 names, or an entry that the log says was erased is still there |
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | `--offline`: fine, but the witness wasn't asked |
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
@@ -148,7 +148,8 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 
 | 12 | ERASED: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
 - **CHANGED** names the first range that no longer fits: `Entries 1 to 11 fit the receipt of 09:14. Something in entries 12
-  to 13 was changed, removed, added or moved after 09:21.` Whoever holds a receipt for one of those entries can show what it said.
+  to 13 was changed, removed, added or moved after 09:21.` Whoever holds a receipt for one of those entries can show what it said. When a file of a rotated
+  log may be missing or in the wrong place, it says that first: ask for all the files before you ask for an explanation.
 - **SHORTER**: `entries 1 to 3 are unchanged, and the witness signed for 5, the last on 09:21.` An older copy and one whose end was cut
   off look the same, and so does a log whose key somebody else has used: ask the owner for the rest. `--through 3` looks at entries 1 to 3 alone, if that is what you want to know.
 - **NOT COVERED**: `UNCHANGED through entry 3 of 60. 57 entries NOT COVERED: nobody outside vouches for them.`
@@ -156,13 +157,14 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 4, 6, 
   files, oldest first; what `evidence` prints does. `--from 501` looks from entry 501 on, if that is what you want to know.
 - **First seen together**: entries that got their receipt together could have been changed until then. The largest such group is named, and the one that waited
   longest after the receipt before it.
-- **ERASED** counts and names the entries whose content the log's owner took out, and says when that came on record.
-- **NOT CHECKED** is never a verdict on the log.
+- **ERASED** counts and names the entries whose content the log's owner took out, and says when that was announced, if a receipt shows it. The content can have gone later than
+  the announcement. `UNCHANGED, but NOT ERASED AS ANNOUNCED` (exit 5) means that it is still there.
+- **NOT CHECKED** is never a verdict on the log. Whatever couldn't be read or asked, the rest is compared all the same, and a change that this shows comes first.
 
 What was handed over with the log can make the answer worse, or name a cause, and not better. `check` asks Headless Oracle's witness, or the
 one that you name yourself, and never one that a file beside the log names. With `--id` the private folder isn't read at all. Names, entries and
 other text from outside stand in quotes. A file so large that a check would take very long (a proof file over 256 MB, a packed log over 1 GB, a line over 64 MB)
-ends as NOT CHECKED. If you expect it: `--no-limits`. `evidence` tells the log's owner when that is needed.
+is compared up to that limit and reads NOT CHECKED. If you expect it: `--no-limits`. `evidence` tells the log's owner when that is needed.
 
 `--json` gives the same as fields.
 
@@ -177,7 +179,7 @@ witness, with the log ID alone:
 ```
 
 `QUIET: no new entry was put on record for 31 hours` is exit 9; exit 3 means that the witness couldn't be asked. It can't tell an agent that had nothing to do from
-one that is dead, or from a stopped `--follow`. So let something write an entry now and then, for example `chirindo witness record agent.log
+one that is dead, from a stopped `--follow`, or from one that got no receipt because a free limit was used up or it couldn't reach the witness. So let something write an entry now and then, for example `chirindo witness record agent.log
 '{"heartbeat":true}'` once a day. Without the log it asks the witness for the newest receipt alone, and says only how many
 entries that one covers and when it came. We send no alerts.
 
@@ -196,7 +198,7 @@ from the log's files, also from older ones that were rotated or gzipped, and eve
 still be checked. This lets you remove the content; whether that is enough where you are is for you to find out.
 
 - **A check never passes over it.** It begins with `ERASED: the log's owner removed what entry 12 said`, counts and names every erased entry, says between
-  which two receipts the erasure came on record, and exits 12. An erasure that no later entry announces reads CHANGED.
+  which two receipts its announcement came on record, and exits 12. An erasure that no later entry announces reads CHANGED.
 - **What it can't reach:** backups and copies of the log, of `agent.log.witness` and of the private folder; receipts for that entry that you gave out, which still
   verify and show what it said; and what the disk keeps of deleted files. Whoever has an older `agent.log.witness` can still test guesses at the entry. If you sent
   it to TrustNotch too, its proof holds a plain hash of it.
@@ -214,7 +216,7 @@ still be checked. This lets you remove the content; whether that is enough where
 `chirindo witness receipt agent.log 12 --out r12.json` holds the entry, its number, and the witness's receipt. It says nothing about
 the other entries but how many there are, and the number means that a missing entry leaves a visible hole. With `--sealed`
 the entry and its salt are left out: then nobody can tell from the file, or confirm a guess at, what the entry says, and `verify`
-answers SEALED (exit 5) until it gets the entry and its salt. `verify` asks the witness only whether its signing key was
+answers SEALED (exit 5). To show the entry later, hand over a receipt that isn't sealed. `verify` asks the witness only whether its signing key was
 replaced since; `--offline` asks nobody and ends with 7.
 
 ### What is sent to the witness

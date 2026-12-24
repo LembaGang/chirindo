@@ -35,7 +35,7 @@ export const EXIT_TABLE = `Exit codes, for every command. When several apply, th
    2  usage: something given that can't be used as it is, or the files named in the wrong order
    3  the witness (or with --bitcoin a block explorer) wasn't reached, or didn't say whether its signing key was replaced
    4  a file, a receipt or a key can't be used, a receipt is missing, the witness contradicts itself, what entry 1 says of an earlier log is false, or --before names a log that this one doesn't go on from
-   5  unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names, or an entry that the log says was erased is still there
+   5  unchanged as far as compared, but some entries have no receipt yet, nothing confirms the earlier log that entry 1 names, or an entry that the log says was erased is still there
    6  the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for
    7  --offline: fine, but the witness wasn't asked
    8  fine, but a Bitcoin proof is overdue (older than 48 hours)
@@ -111,7 +111,7 @@ The log's proof file (<log>.witness) is found beside the last file.
   --from <number>        when you have only the newer files: look from this entry on, and don't count it that the ones before aren't given
   --through <number>     look only at the entries up to this one, and don't count it when the witness signed for more
   --offline              don't ask the witness: go by the proof file alone
-  --no-limits            read files of any size. Without it a check stops at one that would take it too long, since it may be a stranger's
+  --no-limits            read files of any size. Without it one that would take too long is compared up to a limit, since it may be a stranger's
   --max-age <24h>        QUIET (exit 9) when the newest receipt is older than that: minutes (90m), hours (24h) or days (7d). With --id and no log it asks the witness for the newest receipt alone, and says how many entries that one covers and when it came: what a timer needs
   --bitcoin              also compare the Bitcoin block with two block explorers
   --json                 the answer as JSON

@@ -33,8 +33,10 @@ moved after the witness saw it. The witness never sees an entry.
   is spelled with escapes (`witness.successor\/1`).
 - **Lines of a later version.** An entry that is a JSON object with a `type` that starts with `witness.` and that isn't in this
   document, whose `log_id` is this log's, whose `entry` is its own number, and that this log's key signed (`public_key` and
-  `signature` as in section 7), was made by a later version. A verifier and a writer must stop and ask for an update: the
-  answer is "not checked", never "changed" and never "unchanged".
+  `signature` as in section 7), was made by a later version, or by somebody with the log's key. A writer must stop and ask for an update. A
+  verifier must compare every entry before it with the receipts for no more than those, and say what that gave: a change found there is "changed", and an entry missing
+  before it is "shorter". Without such a finding the answer is "not checked", never "unchanged". It says nothing about what comes after that line, and a
+  check up to an entry before it isn't about it.
 
 ## 1. Entries
 
@@ -453,7 +455,8 @@ grows, with one exception: an erasure takes keys out of it (section 8.1). It hol
 
 A reader skips a line of a type that it doesn't know. A last line without a newline may be cut off: the owner's own tool cuts it away before it
 writes the next one, a checker that finds the file beside the log skips it, and a checker that was handed the file by name says that it was cut
-short and stops. Any other line that can't be read, or that names a member twice, is an error.
+short. Any other line that can't be read, or that names a member twice, is an error: a writer stops, and a checker says so (exit 4), leaves that line out and goes
+on with all the others. Receipts are the same only when every member is: anybody can copy a signature.
 
 **Checking a log** with its files, its ID and this file:
 
@@ -471,8 +474,10 @@ short and stops. Any other line that can't be read, or that names a member twice
    owner's tool names all files in what it prints, oldest first, and says so when it can't find them. If a root doesn't fit, an entry
    after the last count that fits and up to this one was **changed**, removed, added or moved, or stood in another order. Name that range and the
    time of both receipts. Whoever holds a receipt for one of these entries, with the entry in it, can still show what it said (section 3).
+   A file of a rotated log that is missing or in the wrong place looks the same. When the proof file knows of more files than were given, or another file begins
+   where the entries stop fitting, name that cause first and ask whether all files are there, before anybody has to explain anything. The exit code stays 10: nothing signed tells the two apart.
    Files named in another order than the log's look changed or shorter. When another order of the same files fits the receipts better, and receipts vouch for
-   every one of them, the newest up to what is new in it, the answer is "not checked", exit 2, with that order.
+   every one of them, the newest up to what is new in it, the answer is "not checked", exit 2, with that order. An order that leaves something uncompared for another reason is no better fit.
 6. If the first receipt covers n entries, n > 1, say that they were first seen then and that earlier changes wouldn't show. Of the groups of two or more
    entries that one receipt was the first for, name the largest and the one that came longest after the receipt before it, each with that time: a change in
    between wouldn't show either.
@@ -486,7 +491,13 @@ section 9 describes. So:
   another witness than the pinned one is said, and nobody is asked;
 - the witness is asked before the files are read, so that a log that is being written isn't taken for a short one;
 - a statement in the proof file that doesn't apply (section 6) takes the place of none that does, however many there are;
-- if the witness doesn't say whether its key was replaced, the answer is "not checked", exit 3.
+- if the witness doesn't say whether its key was replaced, the answer is "not checked", exit 3;
+- if the witness can't be reached, or its list ends early, the receipts at hand are compared all the same. A log that contradicts one is "changed" or "shorter", with "not checked" beside it. When none does, the answer
+  is "not checked", exit 3, and nothing in it sounds like a pass, or like an erasure and no more.
+
+**Nothing ends a check early.** Once there is a log ID, whatever goes wrong with one thing that was handed over or asked for (a line of the proof file, a reading key, a file of the log,
+an older log, a key change, a batch, a Bitcoin proof, a limit) is one more finding. What the other parts show is still looked for and said, and the worst decides. Of a file that can't be read to its end
+the entries before that place are compared, and nothing is said of how many there are. Files after it are compared when a line of section 9 and a receipt show where they belong.
 
 **What an answer looks like.** Its first words are the verdict, and the first line, the exit code and the verdict in JSON are about the same finding: the
 worst one. The others follow. Any text from outside, such as a file name, an entry, a name of a witness or its error, stands in quotes on one line, with
@@ -494,11 +505,11 @@ control characters and marks that reorder text shown as escapes, and cut at 200 
 
 **Limits.** So that a small file can't stop a check: a proof file over 256 MB, over 1,000,000 lines or with a line over 1 MB; an entry over
 64 MB; a packed file that unpacks to more than 1 GB, or to more entries than 1,000,000 and one for each packed byte; and a list from the
-witness that is longer than its newest count allows. The answer is then "not checked", exit 4, with the reason. The limits on files protect whoever checks a
+witness that is longer than its newest count allows. What comes before the limit is compared; the rest is "not checked", exit 4, with the reason. The limits on files protect whoever checks a
 stranger's; only the checker's own user can lift them, and the owner's tool says when a log is over one.
 
-**Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 12, 4, 6, 3,
-9, 5, 8, 7 counts:
+**Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 12, 2, 4, 6,
+3, 9, 5, 8, 7 counts:
 
 | exit | |
 |---|---|
@@ -506,7 +517,7 @@ stranger's; only the checker's own user can lift them, and the owner's tool says
 | 2 | usage: something given that can't be used as it is, or the files named in the wrong order |
 | 3 | the witness wasn't reached, or didn't say whether its signing key was replaced |
 | 4 | a file, a receipt or a key can't be used; a receipt is missing; the witness contradicts itself; what entry 1 says of an earlier log is false; an earlier log was named that this one doesn't go on from |
-| 5 | unchanged as far as compared, but some entries have no receipt yet, or nothing confirms the earlier log that entry 1 names |
+| 5 | unchanged as far as compared, but some entries have no receipt yet, nothing confirms the earlier log that entry 1 names, or an entry that the log says was erased is still there |
 | 6 | the log's reading key is missing, isn't this log's, or ends before entries that were given and that the witness signed for |
 | 7 | offline: fine, but the witness wasn't asked |
 | 8 | fine, but a Bitcoin proof is overdue (older than 48 hours) |
@@ -522,7 +533,7 @@ Offline, the answer must say that the witness was not asked, and that newer rece
 not work offline unless told to: when the witness can't be reached, the answer is "not checked".
 
 **Silence.** A tool may be told how old the newest receipt may be, with the log or with the log ID alone (`latest=1` is enough for that). When it is older, the answer is
-"quiet". That shows that no new entry came on record since. It doesn't show why: an idle log and a program that stopped look the same, unless
+"quiet". That shows that no new entry came on record since. It doesn't show why: an idle log, a program that stopped, and one that gets no receipt because a limit is used up or it can't reach the witness look the same. The first of these is ruled out when
 something writes an entry now and then. A witness that held a receipt back would be read as silence, which is the safe side.
 When the newest receipt is dated later than the checker's own clock by more than some minutes, one of the clocks is wrong, and the answer is "not checked", exit 4.
 
@@ -552,8 +563,8 @@ Anybody whose text reaches a log can copy a line of this kind, and then it stand
   "public_key": "<the log's public key>", "signature": "<by that key>" }
 ```
 
-It gets a receipt like any entry. So the fact, and between which two receipts it came on record, rest on the witness and not on the owner's word. The
-line holds no date for that reason.
+It gets a receipt like any entry. So the announcement, and between which two receipts it came on record, rest on the witness and not on the owner's word. The
+line holds no date for that reason. **It dates the announcement and not the erasure**: the content can have gone at any time after it, and an owner can announce first and erase much later.
 
 **The keys.** In the proof file, the reading-key line that covers the entry is replaced by the lines for the entries before and after it, and the
 `witness.erased/1` line stands in between. The owner's own R is replaced by the keys beside the entry's path in the salt tree, at most 40, so that
@@ -565,11 +576,16 @@ beside and renamed, so that a reader gets the old one or the new one.
 1. use the stated leaf as said above, and give an entry erased in this way the result "erased", exit 12, never "unchanged" for the whole. An owner could
    erase what they'd rather not show, so a script must not take it for a pass;
 2. count and name the erased entries, first of all when nothing else is wrong. It has nothing to compare their number with;
-3. look for the notice: an entry with a higher number that holds the line's hash. Name it, the first receipt that covers it and the one before that. When it has
-   no receipt yet, say so. When there is none, though all entries up to the last receipt are there, the result is "changed", also when the keys for some of them are missing. When later entries are missing, say
+3. look for the notice: an entry with a higher number that holds the line's hash, the first of them if there are several. Name it, and give times only when the notice was itself compared with a receipt and
+   fits: the first receipt that covers it, and the one before that. For a notice without a receipt yet, one that comes after a change, or one behind the end that the checker asked for, say that nothing shows when. When there is
+   no notice, though all entries up to the last receipt are there and could be read, the result is "changed", also when the keys for some of them are missing. When later entries are missing or weren't looked at, the entry is still "erased": say
    that nothing in the files given announces it;
 4. when the proof file says that an entry was erased and the log given has anything else there, and no key for it is at hand, answer "changed": the log is older than
-   the erasure, or a line was put there.
+   the erasure, or a line was put there;
+5. when a notice names an entry that is here with its content, say so in the first line, "not erased as announced", exit 5: the content could still go at any time, and the notice would then look older than the erasure. When the
+   entry isn't in the files given, note that. In JSON these are `announcedNotErased` and `announcedNotGiven`;
+6. of an erased line that no receipt covers, say that nothing shows that anything stood there. Nothing has to announce it either;
+7. after a closing line (section 7), count no valid notice as going on, whatever entries it names, and look no further than the end that was asked for.
 
 **An owner's tool** must refuse an entry that has no receipt yet, the log's valid closing line, its opening line and a notice. It must not take a line of this kind as a new entry, nor
 as the place of an entry whose content it still has on record, unless its own user asked for that erasure: otherwise a thief of the key could make the owner's tool throw
@@ -580,7 +596,7 @@ What each of them can still do:
 
 | who | what |
 |---|---|
-| the owner | can erase anything, and it is named, with the receipts it falls between. Can't say that it happened earlier, can't give an entry another leaf or place, and can't erase quietly |
+| the owner | can erase anything, and it is named, with the receipts that its announcement falls between. Can announce an erasure and do it later: until then a check says that the content is still there, and after that nobody can tell. Can't make the announcement look older than it is, can't give an entry another leaf or place, and can't erase an entry that has a receipt quietly |
 | a thief of the log's key | can do what the owner can. "Erased by the log's owner" means whoever holds the key. The owner's own tool stops and says that it didn't do this |
 | somebody whose text reaches the log | nothing. A copied or made-up line is text |
 | an auditor with an older copy | has the entry, the older proof file its key: they can still show what it said |
@@ -588,7 +604,8 @@ What each of them can still do:
 | whoever has a receipt for the entry | has what is in it. It still verifies |
 | whoever has the secret of section 10 | can make R again, and with it test guesses |
 
-An erased closing line can't be told from any other erased entry: a new log that names the old one then reads "not confirmed".
+An erased closing line can't be told from any other erased entry: a new log that names the old one then reads "not confirmed", and whether the old log went on after its end isn't seen.
+Whoever has only the older files, from before an announcement that has no receipt yet, reads "changed" when the last receipt ends with those files: nobody outside knows of the announcement.
 
 ## 9. Only the newer files of a rotated log
 
@@ -612,7 +629,8 @@ with one command for each reading. A file that the owner names and that is on re
 **Use.** Try entry 1 as the start, with nothing before it, and each such line whose `first_leaf` equals the leaf of the first entry given at number
 `first`. Start the tree from `before`, add the leaves of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order,
 up to the first that doesn't fit. Several starts can fit a receipt, since files often begin with the same line. Take the lowest start that fits all of
-them; if there is none, the one under which most of the entries are unchanged. A start counts as one that fits when the receipt for `first`-1 entries fits
+them; if there is none, one that some receipt fits and none contradicts, else the one under which most of the entries are unchanged. When entry 1 is a start that no receipt contradicts, a start of such a line that one does contradict doesn't replace it: the log
+stays shorter, and the checker says what the line would mean. A start counts as one that fits when the receipt for `first`-1 entries fits
 `before`, even if the first entries given are then found changed. If that isn't entry 1, the log is shorter, exit 11: "entries 501 to 900 are unchanged. Entries 1 to 500
 are not in the files you gave." The line is unsigned, so it never makes a failure milder than that. A start counts only when a receipt fits with at least one
 entry given in it, or when it leaves fewer entries in doubt. If no start does, the answer from entry 1 stands: changed, or shorter. The checker
