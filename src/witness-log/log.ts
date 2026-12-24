@@ -503,8 +503,8 @@ export class LogWriter {
     const files = rotatedFiles(this.path).filter((f) => f.ino !== this.ino);
     const beside = this.beside(files);
     // Beside the same file, only a program that copies the log and empties it can have put a new part.
-    const copied = (f: Rotated): boolean => surelyOurs(f) && BigInt(f.id.split(".")[1]!) > since && beside.begins(f) && beside.onRecordAs(f.path) === null;
-    if (older.length === 0 && goesOn && !files.some(copied)) return yield* this.add(now.slice(same));
+    const copied = (f: Rotated): boolean => (surelyOurs(f) || beside.files.some((g) => g.name.how === f.name.how && beside.onRecordAs(g.path) !== null)) && BigInt(f.id.split(".")[1]!) >= since && beside.begins(f) && beside.isNew(f);
+    if (older.length === 0 && goesOn && !beside.files.some(copied)) return yield* this.add(now.slice(same));
     const readings = yield* beside.readings(now, sameFile, this.place.file, this.place.next, since);
     if (older.length > 0) return yield* this.takeNamed(beside, older, readings, now);
     const [r, ...more] = readings;
@@ -515,7 +515,7 @@ export class LogWriter {
     }
     if (more.length > 0) this.unsure(beside, readings, now);
     if (r.fresh.length === 0) {
-      const copies = files.filter(copied).map((f) => quoted(basename(f.path)));
+      const copies = beside.files.filter(copied).map((f) => quoted(basename(f.path)));
       if (sameFile && copies.length > 0) this.onNotice(`${copies.join(", ")} came since the last run and says what ${quoted(basename(this.path))} begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
       return yield* this.add(now.slice(same));
     }

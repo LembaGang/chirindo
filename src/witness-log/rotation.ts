@@ -181,7 +181,7 @@ export class Beside {
   }
 
   // Whether a file isn't on record, or more files say this than there are on record.
-  private isNew(f: Rotated): boolean {
+  isNew(f: Rotated): boolean {
     if (this.entries(f) === null) return false;
     const same = (a: number, b: number): boolean => this.on.contents(a, b).bytes.equals(this.entries(f)!.bytes);
     return this.onRecordAs(f.path) === null || this.files.filter((g) => this.alike([f], [g])).length > this.parts.filter((p) => p.to - p.from === this.entries(f)!.length && same(p.from, p.to)).length;

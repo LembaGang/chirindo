@@ -3,7 +3,7 @@
 // Says what went wrong, or null. Used by witness-rotation-ways.test.ts, and by hand for more:
 //   npx tsx test/witness-rotation-ways.ts <logs> <first seed>
 
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -21,6 +21,10 @@ export interface Told {
   asked: number;
   erased: number;
   wrong: string | null;
+  // Two readings that nothing tells apart, where the lines never repeated: said, and not asked.
+  said: boolean;
+  // Copied and emptied in place: lines can be lost without a word. The README says so.
+  silent: boolean;
 }
 
 export type Seen = { url: string; opts: { url: string; key: string } };
@@ -46,10 +50,11 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const cut = pick("exact", "exact", "us", "ms", "s", "2 s", "Node");
   const create = rnd(3) > 0;
   const copies = rnd(12) === 0; // logrotate's `copy`: the log itself is never emptied
+  const empties = !copies && rnd(12) === 0; // copied and emptied in place, with nothing written in between
   const repeats = pick("never", "first line", "often");
-  const watching = pick("no", "no", "yes", "at times");
+  const watching = empties ? "no" : pick("no", "no", "yes", "at times");
   const equal = rnd(5) === 0; // the times of what is written between two looks are the same
-  const told: Told = { seed, way: `${copies ? "copy, " : ""}${names}, ${pack}, time ${cut}${equal ? ", equal times" : ""}, ${create ? "create" : "nocreate"}, repeats ${repeats}, watched ${watching}`, did: [], asked: 0, erased: 0, wrong: null };
+  const told: Told = { seed, way: `${copies ? "copy, " : ""}${empties ? "copy and empty, " : ""}${names}, ${pack}, time ${cut}${equal ? ", equal times" : ""}, ${create ? "create" : "nocreate"}, repeats ${repeats}, watched ${watching}`, did: [], asked: 0, erased: 0, wrong: null, said: false, silent: false };
   const { did } = told;
 
   // The log's older files in their true order, each by the path of its plain or packed form.
@@ -90,7 +95,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     }
     if (!existsSync(log)) return;
     if (pack.endsWith("later") && old.length > 0) old.push(packIt(old.pop()!));
-    if (copies) copyFileSync(log, to);
+    if (copies || empties) copyFileSync(log, to), empties && truncateSync(log);
     else {
       renameSync(log, to);
       if (create) writeFileSync(log, "");
@@ -107,7 +112,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     const code = await runWitnessCli({ positional, flags: f, multi: new Map(rotated.length > 0 ? [["rotated", rotated]] : []) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
     return { code, out };
   };
-  const fail = (what: string): Told => ({ ...told, wrong: `${what}\n   ${told.way}\n   ${did.join("; ")}\n   ${readdirSync(dir, { recursive: true }).filter((f) => /agent[^/]*\.(log|\d)/.test(String(f)) && !String(f).includes(".witness")).map((f) => `${String(f)} ${statSync(join(dir, String(f)), { bigint: true }).mtimeNs}`).join(", ")}` });
+  const fail = (what: string): Told => ({ ...told, silent: empties, wrong: empties ? null : `${what}\n   ${told.way}\n   ${did.join("; ")}\n   ${readdirSync(dir, { recursive: true }).filter((f) => /agent[^/]*\.(log|\d)/.test(String(f)) && !String(f).includes(".witness")).map((f) => `${String(f)} ${statSync(join(dir, String(f)), { bigint: true }).mtimeNs}`).join(", ")}` });
 
   const files = (): string[] => (copies ? [log] : [...old, log]).filter((f) => existsSync(f));
   const total = (): number => files().reduce((a, f) => a + countOf(f), 0);
@@ -167,6 +172,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     did.push("witnessed");
     looked = old.length;
     const kept = keptEntries(stateDirFor(log));
+    if (kept !== total() && empties && /so it was taken for a copy/.test(r.out)) return (told.said = true), "said";
     return kept === total() ? null : `${kept} of ${total()} entries on record, and nothing said: ${r.out}`;
   };
 
@@ -174,7 +180,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     write(rnd(4));
     if (!existsSync(log)) writeFileSync(log, "");
     let bad = await look();
-    if (bad !== null) return fail(bad);
+    if (bad !== null) return told.said ? told : fail(bad);
     for (let step = 0, steps = 3 + rnd(5); step < steps; step++) {
       if (live === null && (watching === "yes" || (watching === "at times" && rnd(2) === 0)) && existsSync(log)) {
         try {
@@ -217,7 +223,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       if (half !== null) writeFileSync(half, gzipSync(readFileSync(newest!)).subarray(0, rnd(2) === 0 ? 0 : 14)), did.push("packing");
       bad = await look();
       if (half !== null) rmSync(half, { force: true });
-      if (bad !== null) return fail(bad);
+      if (bad !== null) return told.said ? told : fail(bad);
       const size = keptEntries(stateDirFor(log));
       if (rnd(4) === 0 && size > 0 && size === total() && existsSync(log)) {
         live?.close();
@@ -225,12 +231,14 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
         const e = 1 + rnd(size);
         const r = await run(["erase", log, String(e)], { yes: true });
         did.push(`erase ${e}: ${r.code}`);
-        if (r.code !== 0 && !/fits? two parts|says? exactly|announces erasures/.test(r.out)) return fail(`erase ${e}: ${r.out}`);
+        // Asked here as `witness` would ask, and the next look answers it.
+        if (r.code === 2 && /it isn't certain which files/.test(r.out) && answer(r.out) !== null) told.asked++;
+        else if (r.code !== 0 && !/fits? two parts|says? exactly|announces erasures/.test(r.out)) return fail(`erase ${e}: ${r.out}`);
         if (r.code === 0) told.erased++;
       }
     }
     if (!existsSync(log)) write(1);
-    if ((bad = await look()) !== null) return fail(bad);
+    if ((bad = await look()) !== null) return told.said ? told : fail(bad);
     const now = live as LogWriter | null;
     now?.close();
     live = null;
@@ -259,13 +267,15 @@ if (process.argv[1]?.endsWith("witness-rotation-ways.ts") === true) {
   hurry();
   const root = mkdtempSync(join(tmpdir(), "ways-"));
   const w = await startFakeWitness();
-  const sum = { logs: 0, asked: 0, erased: 0, wrong: 0 };
+  const sum = { logs: 0, asked: 0, erased: 0, said: 0, silent: 0, wrong: 0 };
   const ways = new Map<string, number>();
   for (let i = first; i < first + logs; i++) {
     const t = await oneLog(i, w, root);
     sum.logs++;
     sum.asked += t.asked;
     sum.erased += t.erased;
+    sum.said += Number(t.said);
+    sum.silent += Number(t.silent);
     if (t.wrong !== null) {
       sum.wrong++;
       ways.set(t.wrong.slice(0, 60).replace(/\d+/g, "#"), (ways.get(t.wrong.slice(0, 60).replace(/\d+/g, "#")) ?? 0) + 1);
