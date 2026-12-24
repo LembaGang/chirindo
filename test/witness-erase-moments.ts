@@ -20,7 +20,8 @@ import { startFakeWitness } from "./witness-fake.js";
 
 export const WHERE = ["current", "older", "packed", "both forms", "both files", "no line break", "a link", "long lines"] as const;
 export const EVENTS = ["kill", "kill in the write", "full from here on", "full once", "line", "rotate", "rotate, create", "rotate, write", "write, rotate, write", "pack", "rotate and pack"] as const;
-type Event = (typeof EVENTS)[number];
+// In the last one, the program still holds the file that was rotated, and writes to it a moment later.
+type Event = (typeof EVENTS)[number] | "rotate, late line";
 
 const real = { ...fs };
 const WRITES = ["writeFileSync", "appendFileSync", "renameSync", "linkSync", "rmSync", "truncateSync", "ftruncateSync", "writeSync"] as const;
@@ -110,6 +111,11 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
     if (event.startsWith("rotate")) rotate();
     if (event === "rotate, create") real.appendFileSync(log, "", { mode: 0o600 });
     if (event === "rotate, write") more();
+    if (event === "rotate, late line") {
+      const held = real.openSync(`${log}.1`, "a");
+      want.push("late");
+      setTimeout(() => (real.writeSync(held, "late\n"), real.closeSync(held)), 10);
+    }
     if (event.endsWith("pack")) packed();
   };
   const run = async (args: string[], flags: Record<string, string | true> = {}, rotated: string[] = []): Promise<{ code: number; text: string }> => {

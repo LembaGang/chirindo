@@ -997,7 +997,7 @@ export class LogWriter {
 
   // Notes what is to be erased, and announces what no entry of the log announces yet. Returns
   // the numbers of the entries that do.
-  beginErasure(fresh: readonly Omit<Erased, "line">[], known: readonly Erased[]): number[] {
+  async beginErasure(fresh: readonly Omit<Erased, "line">[], known: readonly Erased[]): Promise<number[]> {
     const { header, privateKey } = this.identity;
     const erased = [...known];
     for (let i = 0; i < fresh.length; i += NOTICE_ENTRIES) {
@@ -1008,12 +1008,26 @@ export class LogWriter {
     writeErasing(this.dir, erased);
     this.begun = new Map(erased.map((e) => [e.entry, e]));
     this.onRecord = undefined;
-    const all = this.tree.contents(0);
-    const by = [...new Set(erased.map((e) => e.line))].map((line) => {
-      const hash = contentHash(Buffer.from(line));
-      for (let i = all.length - 1; i >= 0; i--) if (all.has(i, hash)) return i + 1;
-      return this.append(Buffer.from(line));
-    });
+    const lines = [...new Set(erased.map((e) => e.line))];
+    const numbers = (): number[] => {
+      const all = this.tree.contents(0);
+      return lines.map((line) => {
+        const hash = contentHash(Buffer.from(line));
+        for (let i = all.length - 1; i >= 0; i--) if (all.has(i, hash)) return i + 1;
+        return 0;
+      });
+    };
+    let by = numbers();
+    if (by.includes(0)) {
+      lines.forEach((line, i) => void (by[i] === 0 && appendLine(this.path, Buffer.from(line))));
+      // The log may have been rotated at this very moment. What its program still writes to the file
+      // before comes first.
+      const until = Date.now() + ROTATE_GRACE_MS + 1_000;
+      while ((this.readNew(), this.rotating) && Date.now() < until) await new Promise((go) => setTimeout(go, 100));
+      if (this.rotating) this.readNew(0);
+      by = numbers();
+      if (by.includes(0)) throw new Error("the announcement was written but not found in the log afterwards");
+    }
     for (const e of erased) this.kept.addNotice(e.line);
     return by.sort((a, b) => a - b);
   }

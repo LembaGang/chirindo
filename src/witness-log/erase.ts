@@ -61,7 +61,7 @@ export async function erase(o: Erase): Promise<number> {
     const { file } = readPlace(dir, loadIdentity(dir));
     const isNew = (): boolean => {
       const st = statSync(path, { bigint: true, throwIfNoEntry: false });
-      return st !== undefined && fileId(st) !== file && Date.now() - Number(st.birthtimeMs) < ROTATE_GRACE_MS;
+      return st === undefined || (fileId(st) !== file && Date.now() - Number(st.birthtimeMs) < ROTATE_GRACE_MS);
     };
     for (let i = 0; i * SETTLE_MS < ROTATE_GRACE_MS && isNew(); i++) await sleep(SETTLE_MS);
   } catch (e) {
@@ -122,7 +122,7 @@ export async function erase(o: Erase): Promise<number> {
         for (const until = Date.now() + ROTATE_GRACE_MS + 1_000; log.readNew(), (log.rotating || !existsSync(path)) && Date.now() < until; ) await sleep(SETTLE_MS);
         const named = new Set(known.map((e) => e.entry));
         const fresh = [...gone.keys()].filter((n) => !named.has(n)).map((entry) => ({ entry, leaf: log.tree.leaf(entry - 1), ...(o.reason === undefined ? {} : { reason: o.reason }) }));
-        by = log.beginErasure(fresh, known);
+        by = await log.beginErasure(fresh, known);
         // A packer that had read a file before still brings back what it said.
         const inodes = new Set<number>();
         do {
