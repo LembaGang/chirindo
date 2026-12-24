@@ -290,8 +290,8 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
   const reached = (r: Reading): boolean => upTo(r, through) === top;
   const fit = alive.filter((r) => kept(r) > 0 || (reached(r) && r.fits.length > 0)).sort((a, b) => Number(reached(b)) - Number(reached(a)) || (reached(a) ? 0 : kept(b) - kept(a)) || a.first - b.first)[0];
   // A receipt for what came right before them shows where they belong.
-  if (fit === undefined && apart !== undefined && !alive.some((r) => r.fits.length > 0)) return null;
-  const at = fit ?? (apart === undefined && one !== undefined && alive.includes(one) ? one : likeliest(alive)!);
+  if (fit === undefined && apart !== undefined && shown.length === 0) return null;
+  const at = fit ?? (one !== undefined && alive.includes(one) && (apart === undefined || !shown.some((r) => alive.includes(r))) ? one : likeliest(alive)!);
   if (at === one || one === undefined) {
     const told = kept(at) > 0 ? undefined : (likeliest(rest.filter((r) => alive.includes(r))) ?? shown[0]);
     return { ...base, at, changed: false, ...(told === undefined ? {} : { told }) };

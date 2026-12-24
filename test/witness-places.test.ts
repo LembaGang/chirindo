@@ -1,0 +1,239 @@
+// Where the entries given begin, files that can't be read, other orders and older logs: each case
+// was once answered wrongly by the built command. The title says what holds now.
+
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { runWitnessCli } from "../src/witness-log/command.js";
+import { fileLine } from "../src/witness-log/partial.js";
+import { sealedLeaf } from "../src/witness-log/seal.js";
+import { keyHex } from "../src/witness-log/signed.js";
+import { predecessorLine, successorLine } from "../src/witness-log/successor.js";
+import { contentHash, tagged } from "../src/witness-log/tree.js";
+import type { WitnessReceipt } from "../src/witness.js";
+import { SealedLog, WITNESS, newKey, receipts, type Signer } from "./witness-sealed-helpers.js";
+import { cli, proofRows, put, world, type Ran, type World } from "./witness-world.js";
+
+let root: string;
+let w: World;
+const signer: Signer = { id: "w1", key: newKey() };
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "wl-"));
+  w = await world();
+});
+afterAll(() => {
+  w.close();
+  rmSync(root, { recursive: true, force: true });
+});
+beforeEach(() => void (w.rows = []));
+
+const lines = (x: readonly string[]): string => x.map((l) => `${l}\n`).join("");
+const texts = (a: number, b: number): string[] => Array.from({ length: b - a + 1 }, (_, i) => `refund ${a + i}`);
+
+interface Rotated {
+  l: SealedLog;
+  dir: string;
+  // The files, oldest first, and what they hold.
+  paths: string[];
+  parts: string[][];
+}
+// A log in these files, with receipts for so many entries, and its proof file as its owner has it.
+function rotated(parts: string[][], counts: readonly number[], more: (l: SealedLog) => object[] = () => []): Rotated {
+  const l = new SealedLog().add(...parts.flat());
+  const rs = receipts(l, counts, signer);
+  w.rows.push(...rs);
+  const dir = mkdtempSync(join(root, "t-"));
+  let n = 1;
+  const starts = parts.slice(0, -1).map((p) => fileLine(l.tree, (n += p.length), "agent.log"));
+  const paths = parts.map((p, i) => put(dir, i === parts.length - 1 ? "agent.log" : `agent.log.${parts.length - 1 - i}`, lines(p)));
+  put(dir, "agent.log.witness", [...proofRows(l, rs), ...starts, ...more(l)].map((r) => `${JSON.stringify(r)}\n`).join(""));
+  return { l, dir, paths, parts };
+}
+const check = (r: Rotated, paths = r.paths, flags: Record<string, string> = {}): Promise<Ran> => cli(["check", ...paths], { id: r.l.id, receipts: join(r.dir, "agent.log.witness"), ...flags }, w, signer);
+async function before(path: string, id: string, older: string[], flags: Record<string, string> = {}): Promise<Ran> {
+  let out = "";
+  const all = new Map<string, string | true>(Object.entries({ id, witness: w.url, "witness-key": keyHex(signer.key), "witness-name": WITNESS, before: older.at(-1)!, ...flags }));
+  const code = await runWitnessCli({ positional: ["check", path], flags: all, multi: new Map([["before", older]]) }, { out: (t) => void (out += t), err: (t) => void (out += t), stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
+  return { code, out, err: "", first: out.split("\n")[0]! };
+}
+// All of a packed file but its last bytes.
+const cut = (path: string, text: string, by = 9): string => {
+  const gz = gzipSync(text);
+  writeFileSync(`${path}.gz`, gz.subarray(0, gz.length - by));
+  return `${path}.gz`;
+};
+
+it("a change behind a packed file that was cut short is said (h1)", async () => {
+  // The first entry of the newest file is as it was, so the proof file's note fits it.
+  const r = rotated([texts(1, 10), texts(11, 16)], [10, 16]);
+  writeFileSync(r.paths[1]!, lines(["refund 11", "REFUND 12", ...texts(13, 16)]));
+  expect((await check(r)).code).toBe(10);
+  const cutShort = await check(r, [cut(r.paths[0]!, lines(r.parts[0]!)), r.paths[1]!]);
+  expect([10, 11], cutShort.out).toContain(cutShort.code);
+  expect(cutShort.first).toContain("something in entries 11 to 16 was changed");
+});
+
+it("what is wrong with one log that --before names takes nothing from the others (h2)", async () => {
+  const [a, b, c] = [new SealedLog(), new SealedLog(), new SealedLog()];
+  a.add(...texts(1, 5), successorLine(a.header, 6, b.id, a.key));
+  const ra = receipts(a, [5, 6], signer);
+  b.add(predecessorLine("closed", ra[1]!), ...texts(1, 5), successorLine(b.header, 7, c.id, b.key));
+  const rb = receipts(b, [6, 7], signer);
+  c.add(predecessorLine("closed", rb[1]!), ...texts(1, 3));
+  const rc = receipts(c, [4], signer);
+  w.rows = [...ra, ...rb, ...rc];
+  const dir = mkdtempSync(join(root, "t-"));
+  const of = (l: SealedLog, name: string, rs: WitnessReceipt[], change = (x: string): string => x): string => put(dir, name, change(lines(l.entries.map(String))), proofRows(l, rs));
+  const newest = of(c, "c.log", rc);
+  const older = [of(a, "a.log", ra), of(b, "b.log", rb, (x) => x.replace("refund 2", "altered"))];
+  const changed = { code: 10, first: expect.stringMatching(/^CHANGED, in the log before this one, "b\.log": /) };
+  expect(await before(newest, c.id, older)).toMatchObject(changed);
+  writeFileSync(`${older[0]!}.witness`, "xyz\n");
+  const damaged = await before(newest, c.id, older);
+  expect(damaged).toMatchObject(changed);
+  expect(damaged.out).toContain("a.log.witness");
+  rmSync(`${older[0]!}.witness`);
+  expect(await before(newest, c.id, older)).toMatchObject(changed);
+  rmSync(older[0]!);
+  const gone = await before(newest, c.id, older);
+  expect(gone).toMatchObject(changed);
+  expect(gone.out).toContain("which --before names");
+});
+
+it("only an ordinary file is read, whatever it was named for (h3)", async () => {
+  const r = rotated([texts(1, 3)], [3]);
+  const doc = put(r.dir, "r.json", "{}");
+  const odd = { first: expect.stringContaining("it is no ordinary file") };
+  const each = async (p: string): Promise<void> => {
+    for (const [a, f] of [[["check", p], { id: r.l.id }], [["check", r.paths[0]!], { id: r.l.id, receipts: p }], [["check", r.paths[0]!], { id: r.l.id, "reading-key": p }], [["verify", p], {}], [["verify", doc], { entry: p }]] as [string[], Record<string, string>][]) {
+      expect(await cli(a, f, w, signer), `${a.join(" ")} ${JSON.stringify(f)}`).toMatchObject(odd);
+    }
+  };
+  await each("/dev/null");
+  await each(r.dir);
+  // One that nobody writes to. Whoever opens it as usual waits for ever.
+  execFileSync("mkfifo", [join(r.dir, "fifo")]);
+  await each(join(r.dir, "fifo"));
+});
+
+it("many false notes and many lines of the package's own kind don't keep a check busy, nor make a changed log pass (h4)", async () => {
+  const r = rotated([texts(1, 5)], [5], (l) => {
+    const h = contentHash(Buffer.from("refund 1"));
+    const ones = (n: number): number => n.toString(2).replaceAll("0", "").length;
+    return Array.from({ length: 20_000 }, (_, i) => ({ type: "witness.file/1", first: String(i + 6), before: Array<string>(ones(i + 5)).fill(`sha256:${"0".repeat(64)}`), first_leaf: tagged(sealedLeaf(l.salts.salt(i + 6)!, h)), name: "x" }));
+  });
+  writeFileSync(r.paths[0]!, lines(texts(1, 5)).replace("refund 3", "altered") + '"witness.\n'.repeat(100_000));
+  const from = performance.now();
+  const a = await check(r);
+  expect([10, 11], a.out).toContain(a.code);
+  expect(a.first).toContain("something in entries 1 to 5 was changed".slice(a.code === 10 ? 60 : 0));
+  expect(performance.now() - from).toBeLessThan(12_000);
+}, 120_000);
+
+it("a changed newer file whose lines repeat never passes for a log that begins later (h6)", async () => {
+  const ok = ["ok", "ok", "ok"];
+  const r = rotated([ok, ok], [3, 6]);
+  expect((await check(r)).code).toBe(0);
+  writeFileSync(r.paths[1]!, lines(["ok", "TRANSFER 1,000,000", "ok"]));
+  for (const flags of [{ from: "4", through: "6" }, { from: "4" }, {}] as Record<string, string>[]) {
+    expect(await check(r, r.paths, flags), JSON.stringify(flags)).toMatchObject({ code: 11, first: expect.stringMatching(/^SHORTER: where these entries begin isn't certain\. .*If it is entry 1, something in entries 4 to 6 was changed/) });
+  }
+});
+
+it("another order is no answer when it leaves a file uncompared, and none that --from or --through asked for (h7, h8)", async () => {
+  const ok = ["ok", "ok", "ok"];
+  const r = rotated([ok, ok], [3, 6]);
+  writeFileSync(r.paths[0]!, lines(["ok", "TRANSFER 1,000,000", "ok"]));
+  writeFileSync(r.paths[1]!, lines([...ok, ...ok]));
+  const a = await check(r);
+  expect(a).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: /) });
+  // Named as that other order would have it, it doesn't pass either.
+  for (const flags of [{}, { through: "6" }] as Record<string, string>[]) expect([2, 10, 11], JSON.stringify(flags)).toContain((await check(r, [...r.paths].reverse(), flags)).code);
+
+  const s = rotated([texts(1, 10), texts(11, 16)], [10, 16]);
+  writeFileSync(s.paths[0]!, lines(texts(1, 10)).replace("refund 3", "refund 3000"));
+  for (const flags of [{}, { from: "12" }, { from: "12", through: "16" }] as Record<string, string>[]) expect(await check(s, s.paths, flags), JSON.stringify(flags)).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: Something in entries 1 to 10 /) });
+});
+
+it("an honest newest file alone is never CHANGED, however far it was copied and whatever is asked for (h9)", async () => {
+  const r = rotated([texts(1, 10), texts(11, 16)], [2, 10, 16]);
+  const newest = r.paths[1]!;
+  for (const text of [lines(texts(11, 16)), lines(texts(11, 16)).slice(0, -1), lines(texts(11, 13)), lines(texts(11, 13)).slice(0, -1)]) {
+    writeFileSync(newest, text);
+    for (const flags of [{}, { from: "11" }, { through: "8" }, { from: "11", through: "13" }] as Record<string, string>[]) {
+      const a = await check(r, [newest], flags);
+      expect(a.code, `${JSON.stringify(flags)} ${a.out}`).not.toBe(10);
+    }
+  }
+  writeFileSync(newest, lines(texts(11, 16)));
+  expect((await check(r, [newest], { from: "11" })).code).toBe(0);
+});
+
+it("a change between a file that was cut short and one that can't be read is said (h11)", async () => {
+  const r = rotated([texts(1, 5), texts(6, 10), texts(11, 15)], [5, 10, 15]);
+  writeFileSync(r.paths[1]!, lines(texts(6, 10)).replace("refund 8", "altered"));
+  const first = cut(r.paths[0]!, lines(texts(1, 5)));
+  const last = cut(r.paths[2]!, lines(texts(11, 15)));
+  for (const paths of [[first, r.paths[1]!, r.paths[2]!], [first, r.paths[1]!, last]]) expect(await check(r, paths)).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED, in "agent\.log\.1", /) });
+});
+
+it("bytes after the end of a packed file, or a few that are missing there, hide no change (h12)", async () => {
+  const r = rotated([texts(1, 10)], [10]);
+  const gz = gzipSync(lines(texts(1, 10)).replace("refund 3", "altered"));
+  const path = `${r.paths[0]!}.gz`;
+  const give = async (b: Buffer): Promise<Ran> => (writeFileSync(path, b), check(r, [path]));
+  for (const b of [gz, Buffer.concat([gz, Buffer.from("x")]), gz.subarray(0, -1), gz.subarray(0, -8)]) expect(await give(b)).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: /) });
+  // By its own checksum this isn't what was packed: a wrong byte does the same to an honest file.
+  const wrong = Buffer.from(gz);
+  wrong[wrong.length - 6]! ^= 1;
+  expect(await give(wrong)).toMatchObject({ code: 4, first: expect.stringMatching(/ is damaged: .* something in entries 1 to 10 was changed, .*, or the damage did that\.$/) });
+});
+
+it("an older log that was changed counts in full, also when nothing here names it (h13)", async () => {
+  const [old, mine] = [rotated([texts(1, 5)], [5]), rotated([texts(1, 5)], [5])];
+  writeFileSync(old.paths[0]!, lines(texts(1, 5)).replace("refund 2", "altered"));
+  expect(await before(mine.paths[0]!, mine.l.id, old.paths)).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED, in "agent\.log", which --before names: /) });
+});
+
+it("a long line that looks like the package's own costs no more than another (h14)", async () => {
+  const r = rotated([texts(1, 5)], [5]);
+  const one = gzipSync(`{"type":"witness.erased/1","x":"${"a".repeat(24 << 20)}"}\n`);
+  const path = `${r.paths[0]!}.gz`;
+  writeFileSync(path, Buffer.concat([gzipSync(lines(texts(1, 5))), one, one, one, one]));
+  const from = performance.now();
+  expect(await check(r, [path])).toMatchObject({ code: 5, first: expect.stringMatching(/^UNCHANGED through entry 5 of 9\. /) });
+  expect(performance.now() - from).toBeLessThan(5_000);
+}, 120_000);
+
+it("files named newest first are told apart from a change, also when a last line break is missing (life h9)", async () => {
+  for (const counts of [[1, 2], [1, 4]]) {
+    const r = rotated([texts(1, 2), texts(3, 4)], counts);
+    writeFileSync(r.paths[0]!, lines(texts(1, 2)).slice(0, -1));
+    const right = counts[1] === 4 ? 0 : 5;
+    expect((await check(r)).code).toBe(right);
+    expect(await check(r, [...r.paths].reverse()), counts.join()).toMatchObject({ code: 2, first: expect.stringMatching(/^NOT CHECKED: the files look to be in the wrong order: .*agent\.log\.1 \S*agent\.log$/) });
+  }
+});
+
+it("a file missing in the middle, files of which some are missing in any order, and one that is there twice are told as that", async () => {
+  const r = rotated([texts(1, 3), texts(4, 6), texts(7, 9), texts(10, 12)], [2, 5, 8, 12]);
+  const [a, b, c, d] = r.paths as [string, string, string, string];
+  const missing = async (paths: string[], what: string): Promise<Ran> => {
+    const x = await check(r, paths);
+    expect(x, x.out).toMatchObject({ code: 11, first: expect.stringContaining(what) });
+    return x;
+  };
+  await missing([a, c, d], "SHORTER: entries 4 to 6 of the log aren't in the files you gave");
+  const mixed = await missing([d, a, c], "SHORTER: entries 4 to 6 of the log aren't in the files you gave");
+  expect(mixed.out).toContain(`oldest first, so: ${a} ${c} ${d}`);
+  // The newest file as it was before the last rotation, beside what it became.
+  writeFileSync(d, lines(texts(7, 9)));
+  await missing([a, b, c, d], "SHORTER: entries 10 to 12 of the log aren't in the files you gave");
+  // With a change in it, a file fits nowhere, and that is what counts.
+  writeFileSync(d, lines(texts(10, 12)));
+  writeFileSync(c, lines(["refund 7", "altered", "refund 9"]));
+  expect((await check(r, [a, c, d])).code).toBe(10);
+});

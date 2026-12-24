@@ -1059,8 +1059,8 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
       return { all, seen };
     };
     const broken = files.findIndex((f) => f.fault !== undefined);
-    const laid = (some: readonly NamedFile[], { place, facts }: Seen): Laid | undefined =>
-      place?.changed !== true || salts === null ? undefined : layOut(some, starts, signedBy(facts.used!, oneHistory(facts.used!)), q.through ?? Infinity, q.work!, (f) => {
+    const laid = (some: readonly NamedFile[], { all, seen: { place, facts } }: Run): Laid | undefined =>
+      place == null || salts === null || (!place.changed && (place.at.first === 1 || unreached({ hashes: all.hashes, seams: all.seams }, place.at) === undefined)) ? undefined : layOut(some, starts, signedBy(facts.used!, oneHistory(facts.used!)), q.through ?? Infinity, q.work!, (f) => {
         const tail = withoutCr(f.unfinished);
         const longer = f.hashes.slice(0);
         if (tail.length > 0) longer.take([tail]);
@@ -1069,7 +1069,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     // The files that belong together, and each by itself when the receipts don't fit them so.
     const judged = async (some: readonly NamedFile[], how?: How): Promise<Run[]> => {
       const run = await against(some, how);
-      const l = laid(some, run.seen);
+      const l = laid(some, run);
       const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, l?.order) : undefined;
       return other !== undefined ? [other] : l === undefined ? [run] : ((await apart(some, l, run, against)) ?? [run]);
     };
@@ -1162,6 +1162,8 @@ function layOut(files: readonly NamedFile[], starts: readonly FileStart[], signe
 // missing between them, or they were named in another order, or one was given twice. `given`: what
 // the receipts say of them as they were given.
 async function apart(files: readonly NamedFile[], { order, parts, copies }: Laid, given: Run, against: Against): Promise<Run[] | undefined> {
+  const unlike = files.map((f) => f.path).filter((p) => order.includes(p)).join("\0") !== order.join("\0");
+  if (given.seen.place?.changed === false && parts.length === 1 && !unlike) return undefined;
   const runs: Run[] = [];
   for (const { files: some, at } of parts) {
     const run = await against(some, { noAnchor: true, apart: { at } });
@@ -1180,15 +1182,14 @@ async function apart(files: readonly NamedFile[], { order, parts, copies }: Laid
   const fine = spots.filter((f) => f.coveredThrough >= f.first).map((f) => range(f.first, f.coveredThrough));
   const and = (x: readonly string[]): string => (x.length < 2 ? x.join("") : `${x.slice(0, -1).join(", ")} and ${x.at(-1)!}`);
   const up = (x: string): string => x[0]!.toUpperCase() + x.slice(1);
-  const wrong = changedIn(place!.at, Infinity)!;
-  const unlike = files.map((f) => f.path).filter((p) => order.includes(p)).join("\0") !== order.join("\0");
+  const wrong = changedIn(place!.at, Infinity);
   const so = `${fine.length === 0 ? "" : ` ${up(and(fine))} ${fine.length === 1 && !fine[0]!.startsWith("entries") ? "is" : "are"} unchanged.`}${spots.some((f) => f.coveredThrough < f.entries) ? " What else is here can't be compared: no receipt is for just that." : ""}`;
-  const all = `If ${gone.length > 0 ? "these are all of the log's files" : "they were given as they should be"}, something in ${wrong}.`;
+  const all = wrong === undefined ? "" : ` If ${gone.length > 0 ? "these are all of the log's files" : "they were given as they should be"}, something in ${wrong}.`;
   const rename = ` Name them oldest first, so: ${order.map(inCommand).join(" ")}`;
   const more = copies.map((c) => `${quoted(basename(c.path))} holds nothing but what ${quoted(basename(c.of))} begins with. It looks like an older copy of the same file: leave it out.`);
   const first: Found = gone.length > 0
-    ? { exit: EXIT.shorter, verdict: "SHORTER", first: `SHORTER: ${and(gone)} of the log ${gone.length === 1 && !gone[0]!.startsWith("entries") ? "isn't" : "aren't"} in the files you gave, by what the proof file says of where each begins.${so} ${all}`, more: ["Ask for the files that are missing, and check all of them together, oldest first.", ...more] }
-    : not(EXIT.unreadable, `the files don't fit as they were given, and each by itself does.${so}${copies.length > 0 ? ` ${more.join(" ")}` : ""}${unlike ? rename : ""}. ${all}`);
+    ? { exit: EXIT.shorter, verdict: "SHORTER", first: `SHORTER: ${and(gone)} of the log ${gone.length === 1 && !gone[0]!.startsWith("entries") ? "isn't" : "aren't"} in the files you gave, by what the proof file says of where each begins.${so}${all}`, more: ["Ask for the files that are missing, and check all of them together, oldest first.", ...more] }
+    : not(EXIT.unreadable, `the files don't fit as they were given, and each by itself does.${so}${copies.length > 0 ? ` ${more.join(" ")}` : ""}${all}${unlike ? rename : ""}`);
   const main = runs[0]!;
   const others = runs.flatMap((r) => r.seen.found).filter((f) => f.exit === EXIT.changed || f.first.startsWith(`${BUT}NOT ERASED`));
   const erased = runs.flatMap((r) => r.seen.facts.erased ?? []);
@@ -1261,10 +1262,10 @@ async function aroundBroken(files: readonly NamedFile[], judged: (some: readonly
     } else {
       runs.push(run, ...others);
       const changed = found.filter((f) => f.exit === EXIT.changed);
-      if (facts.uncertain === true) seen.found.push(...found.filter((f) => f.exit === EXIT.shorter));
+      if (facts.uncertain === true || place.told !== undefined) seen.found.push(...found.filter((f) => f.exit === EXIT.shorter).map((f) => ({ ...f, first: f.first.replace(/^SHORTER:/, `SHORTER, in ${names}:`) })));
       seen.found.push(...changed.map((f) => ({ ...f, first: f.first.replace(/^CHANGED:/, `CHANGED, in ${names}:`) })));
       const last = reaches(place.at, through);
-      if (!place.changed) seen.notes.push(last >= place.at.first ? `In ${names}: ${range(place.at.first, last)} ${place.at.first === last ? "is" : "are"} what the witness saw.` : `Nothing in ${names} was compared: no receipt reaches it.`);
+      if (!place.changed && place.told === undefined) seen.notes.push(last >= place.at.first ? `In ${names}: ${range(place.at.first, last)} ${place.at.first === last ? "is" : "are"} what the witness saw.` : `Nothing in ${names} was compared: no receipt reaches it.`);
     }
     if (facts.erased !== undefined) seen.notes.push(...run.seen.notes.filter((n) => ERASED_NOTE.test(n)));
   }
