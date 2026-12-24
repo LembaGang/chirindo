@@ -271,6 +271,21 @@ describe("rotation", () => {
     l.close();
     expect((await run([log], {}, [`${log}.2`, `${log}.1`])).out).toContain("WITNESSED: 3 entries");
   });
+  it("and also when it says what a file did that is gone, if its name has a later date", async () => {
+    writeFileSync(log, "ok\n");
+    const l = await open();
+    renameSync(log, `${log}-20261201`);
+    writeFileSync(log, "ok\nok\n");
+    l.readNew(0);
+    await l.cover();
+    rmSync(`${log}-20261201`);
+    later(log, 5_000);
+    renameSync(log, `${log}-20261202`);
+    writeFileSync(`${log}-20261203`, "ok\n");
+    writeFileSync(log, "ok\n");
+    expect(() => l.readNew(0)).toThrow(/rotated more than once between two looks at it, .*: "agent\.log-20261202", "agent\.log-20261203"\./);
+    l.close();
+  });
   it("after a gap it asks when a file could belong to the log or not, and takes the answer", async () => {
     const before = w.rows.length;
     writeFileSync(log, "a\nb\n");
@@ -448,6 +463,19 @@ describe("which files belong to a log, after a gap", () => {
     renameSync(`${log}.1`, join(root, "moved-away"));
     expect((await run([log], {}, [`${log}.2`])).out).toContain("WITNESSED: 2 entries");
     expect(await checks(id, [`${log}.2`])).toBe(0);
+  });
+  it("where it says to move a file away, it names the packed one beside it too", async () => {
+    writeFileSync(`${log}.1`, "old\n");
+    writeFileSync(log, "one\n");
+    await run([log]);
+    await pause(20);
+    utimesSync(`${log}.1`, new Date(), new Date());
+    writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(`${log}.1`)));
+    renameSync(log, `${log}.2`);
+    writeFileSync(log, "two\n");
+    expect((await run([log])).err).toContain(`and "agent.log.1" nothing of them: move "agent.log.1", "agent.log.1.gz" to another folder, not one beside the log, and run: `);
+    for (const n of ["agent.log.1", "agent.log.1.gz"]) renameSync(join(dir, n), join(root, n));
+    expect((await run([log], {}, [`${log}.2`])).out).toContain("WITNESSED: 2 entries");
   });
   it("in a log that says the same all the time there is a command for every answer", async () => {
     for (const texts of [["ok\nok\n", "ok\n"], ["ok\nok\n"]]) {

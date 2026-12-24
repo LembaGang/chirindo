@@ -673,12 +673,14 @@ export class LogWriter {
     const log = `chirindo witness ${inCommand(this.path)}`;
     const command = (r: Reading): string | undefined =>
       [r.fresh, [...r.known, ...r.fresh]].map((l) => l.map((f) => f.path)).filter((l) => beside.placeOf(l, now) === l.length - r.fresh.length).map((l) => `${log} ${l.map((f) => `--rotated ${inCommand(join(dirname(this.path), shown(f)))}`).join(" ")}`)[0];
+    // A packed one that stands beside its plain one goes with it, or it would be asked about next.
+    const list = (files: readonly Rotated[], twins = true): string => files.flatMap((f) => [f.path, ...(twins && existsSync(`${f.path}.gz`) ? [`${f.path}.gz`] : [])]).map((f) => quoted(shown(f))).join(", ");
     // Never left out by a command alone: whoever forgot one would lose what it holds.
-    const others = (r: Reading): string => this.leftOut(beside, r.fresh[0]!, [...r.fresh, ...r.known].map((f) => f.path)).map((f) => quoted(shown(f.path))).join(", ");
-    const all = [...new Map([...beside.files.filter((f) => surelyOurs(f) || f.name.number < 0), ...readings.flatMap((r) => r.fresh)].map((f) => [f.path, f])).values()].sort(byAge).map((f) => quoted(shown(f.path))).join(", ");
-    const aside = `move ${all} to another folder, not one beside the log, and run: ${log}`;
+    const others = (r: Reading): Rotated[] => this.leftOut(beside, r.fresh[0]!, [...r.fresh, ...r.known].map((f) => f.path));
+    const all = [...new Map([...beside.files.filter((f) => surelyOurs(f) || f.name.number < 0), ...readings.flatMap((r) => r.fresh)].map((f) => [f.path, f])).values()].sort(byAge);
+    const aside = `move ${list(all)} to another folder, not one beside the log, and run: ${log}`;
     const head = `NOT DONE: the log was rotated ${when}, and it isn't certain which files belong to it: ${names}. A wrong one would spoil its record, so nothing was sent.`;
-    const only = readings.length === 1 && others(readings[0]!) === "" ? command(readings[0]!) : undefined;
+    const only = readings.length === 1 && others(readings[0]!).length === 0 ? command(readings[0]!) : undefined;
     if (only !== undefined) {
       const edited = now !== null && !readings[0]!.byId && this.segment.length > 0 && this.looksEdited(now) ? ` If ${quoted(basename(this.path))} was changed instead, and ${names} is a copy from before, put that copy back in its place.` : "";
       throw new WitnessLogError(EXIT.usage, `${head} Name those that do, oldest first, once: ${only}${edited !== "" ? edited : this.segment.length === 0 ? `\nIf none does: ${aside}` : ""}`);
@@ -687,8 +689,8 @@ export class LogWriter {
     const lines = readings.map((r) => {
       if (r.fresh.length === 0) return `If nothing was rotated, and the log was only moved, copied or saved anew: ${aside}`;
       const out = others(r);
-      const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${from} on${out === "" ? "" : `, and ${out} nothing of them`}`;
-      return `If ${those}: ${out === "" || command(r) === undefined ? "" : `move ${out} to another folder, not one beside the log, and run: `}${command(r) ?? "that can't be told apart from what is on record. Bring the older files back beside the log, from entry 1 on, and run this again. If they are gone for good, this record can't go on: keep it as it is, start a new log under another name, and give its ID to whoever has this one's."}`;
+      const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${from} on${out.length === 0 ? "" : `, and ${list(out, false)} nothing of them`}`;
+      return `If ${those}: ${out.length === 0 || command(r) === undefined ? "" : `move ${list(out)} to another folder, not one beside the log, and run: `}${command(r) ?? "that can't be told apart from what is on record. Bring the older files back beside the log, from entry 1 on, and run this again. If they are gone for good, this record can't go on: keep it as it is, start a new log under another name, and give its ID to whoever has this one's."}`;
     });
     throw new WitnessLogError(EXIT.usage, `${head} Run once what is true. A wrong answer can't be taken back, so ask somebody who knows if you don't:\n${lines.join("\n")}`);
   }
