@@ -16,7 +16,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { buildCheckpointFromHead } from "../checkpoint.js";
 import { publicKeyFromPrivate } from "../vendor/recorder/index.js";
 import { NoList, WITNESS_POST_TIMEOUT_MS, fetchWitnessQuota, isWitnessAccountKey, receiptPages, witnessCheckpoint, type WitnessReceipt } from "../witness.js";
-import { Entries, EntrySplitter, chunksOf, findEntry, entriesOf, fateOf, fileId, later, rotatedFiles, readable, surelyOurs, unknownKind, type Rotated } from "./files.js";
+import { Entries, EntrySplitter, byName, chunksOf, findEntry, entriesOf, fateOf, fileId, later, rotatedFiles, readable, surelyOurs, unknownKind, type Rotated } from "./files.js";
 import { NOTICE_ENTRIES, noticeLine, type Erased } from "./erased.js";
 import { extendsIn, oneHistory, type History } from "./history.js";
 import { KnownWitness, noKey } from "./known.js";
@@ -438,31 +438,43 @@ export class LogWriter {
     return true;
   }
 
-  // The hashes kept here are damaged or lost. The log's own files replace them, if they
-  // are what the receipts say.
+  // The hashes kept here are damaged or lost, or older than the log. The log's own files replace
+  // them, if they are what the receipts say: those that are named, or that stand beside it.
   private *repair(older: readonly string[]): Work<void> {
-    const read = new Entries();
-    const starts: number[] = [];
-    for (const f of older) {
-      starts.push(read.length);
-      read.append((yield* entriesOf(f, true)).hashes);
+    const now = yield* this.whole();
+    const beside = byName(this.path, oneOfEach(rotatedFiles(this.path).filter((f) => surelyOurs(f) && f.ino !== this.ino).map((f) => f.path)));
+    let alone: LogTree | undefined;
+    let odd: number | undefined;
+    for (const files of older.length > 0 || beside === null ? [older] : [[], beside]) {
+      const read = new Entries();
+      const starts: number[] = [];
+      for (const f of files) {
+        starts.push(read.length);
+        read.append((yield* entriesOf(f, true)).hashes);
+      }
+      const start = read.length;
+      read.append(now);
+      const gone = this.newlyErased(read, 1);
+      const known = new Map([...this.gone, ...gone.map((e) => [e.entry, e] as const)]);
+      const all = this.asKept(read, 1, undefined, known);
+      const t = new LogTree();
+      yield* sealInto(t, all, this.salts, new Map([...this.identity.erased, ...gone.map((e) => [e.entry, e] as const)]));
+      if (this.receipts.length === 0 || !this.receipts.every((r) => heldBy(t, r))) {
+        if (files.length === 0) alone = t;
+        odd = [...read.erased(1, this.logId).keys()].find((n) => !known.has(n));
+        continue;
+      }
+      if (gone.length > 0) this.forget(gone);
+      yield* this.tree.replace(all);
+      this.onRecord = undefined;
+      for (const r of this.receipts) this.fits(r);
+      this.standOn();
+      this.place = { ...this.place, start, ...(files.length > 0 ? { starts } : {}), file: this.id, next: [], comparedAll: Date.now() };
+      return this.save();
     }
-    const start = read.length;
-    read.append(yield* this.whole());
-    this.takeOver(read);
-    const all = this.asKept(read, 1);
-    const t = new LogTree();
-    yield* sealInto(t, all, this.salts, this.identity.erased);
-    if (this.receipts.length === 0 || !this.receipts.every((r) => heldBy(t, r))) {
-      if (this.place.start === 0 && older.length === 0) for (const r of this.receipts) this.fits(r, true, t);
-      throw new WitnessLogError(EXIT.unreadable, `${quoted(join(this.dir, "leaves"))} is damaged. Run once with every older file of the log: --rotated <file>, oldest first.`);
-    }
-    yield* this.tree.replace(all);
-    this.onRecord = undefined;
-    for (const r of this.receipts) this.fits(r);
-    this.standOn();
-    this.place = { ...this.place, start, ...(older.length > 0 ? { starts } : {}), file: this.id, next: [], comparedAll: Date.now() };
-    this.save();
+    if (odd !== undefined) this.notByUs(odd);
+    if (this.place.start === 0 && alone !== undefined) for (const r of this.receipts) this.fits(r, true, alone);
+    throw new WitnessLogError(EXIT.unreadable, `${quoted(join(this.dir, "leaves"))} is damaged. Run once with every older file of the log: --rotated <file>, oldest first.`);
   }
 
   // Goes on where the last process stopped, when the same file still begins with exactly
@@ -652,13 +664,17 @@ export class LogWriter {
     if (next > 1) this.onNotice(`The log was rotated${how === "" ? "" : ` (${how})`}. The same record goes on from entry ${next}. Keep the older files: whoever checks the log needs them all.${ending}`);
   }
 
+  private notByUs(n: number): never {
+    throw new WitnessLogError(EXIT.changed, `CHANGED: entry ${n} was erased, and a later entry announces it, signed with this log's key. Nothing here did that. If you did it on another machine, or put back an older ${quoted(dirname(this.dir))}, run: chirindo witness erase ${inCommand(this.path)} ${n} --yes. If you didn't, somebody else has this log's key. Nothing more is sent. ${wayOn(this.path)}`);
+  }
+
   private differs(now: Entries): never {
     const first = this.place.start;
     const same = this.same(now);
     const n = first + same + 1;
     const again = `chirindo witness erase ${inCommand(this.path)}`;
     if (this.identity.erased.has(n) && same < now.length) throw new WitnessLogError(EXIT.changed, `CHANGED: entry ${n} was erased here, and this file has something else in its place. Is it an older copy of the log? Put the newer one back, or erase it there too: ${again} ${n} --yes. Nothing more is sent.`);
-    if (now.erased(first + 1, this.logId).has(n)) throw new WitnessLogError(EXIT.changed, `CHANGED: entry ${n} was erased, and a later entry announces it, signed with this log's key. Nothing here did that. If you did it on another machine, or put back an older ${quoted(dirname(this.dir))}, run: ${again} ${n} --yes. If you didn't, somebody else has this log's key. Nothing more is sent. ${wayOn(this.path)}`);
+    if (now.erased(first + 1, this.logId).has(n)) this.notByUs(n);
     const seg = this.segment;
     const last = this.asKept(Entries.of(this.splitter.end()), n);
     if (same === now.length && seg.length === same + 1 && last.length === 1 && last.at(0).equals(seg.at(same))) throw new WitnessLogError(EXIT.usage, `NOT DONE: the last line of ${quoted(this.path)}, entry ${first + same + 1}, has lost its line break. Nothing else is missing. Give it one and run this again: echo >> ${inCommand(this.path)}`);
@@ -865,10 +881,10 @@ export class LogWriter {
   // These as they are kept beside the log. In the place of an entry that was erased here, or whose
   // erasure was begun, the filler counts as what is on record. `again`: anything does, for an entry
   // that is erased: nothing here can tell any more what it said.
-  private asKept(e: Entries, first: number, again = this.again): HashList {
+  private asKept(e: Entries, first: number, again = this.again, gone = this.gone): HashList {
     const later = e.later(first, this.logId);
     if (later !== undefined) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${unknownKind(later)} Update the package.`);
-    const kept = e.kept(first, this.gone);
+    const kept = e.kept(first, gone);
     if (!again || this.identity.erased.size === 0) return kept;
     const out = Buffer.from(kept.bytes);
     for (const [n, { leaf }] of this.identity.erased) if (n >= first && n < first + e.length) leaf.copy(out, (n - first) * HASH);
@@ -882,9 +898,14 @@ export class LogWriter {
     return (this.onRecord ??= new Map([...this.identity.erased, ...open().map((n) => [n, { leaf: this.tree.contents(n - 1, n).at(0) }] as const)]));
   }
 
-  // What isn't on record here can have been erased before it was: the log's notices say so.
+  // What isn't on record here can have been erased before it was: the log's notices say so. What is
+  // on record is not taken for erased: whoever else has the log's key could take it out that way.
+  private newlyErased(all: Entries, first: number): Erased[] {
+    return [...all.erased(first, this.logId, this.begun).values()].filter((e) => !this.identity.erased.has(e.entry) && e.entry > this.tree.kept);
+  }
+
   private takeOver(all: Entries, first = 1): void {
-    const gone = [...all.erased(first, this.logId, this.begun).values()].filter((e) => !this.identity.erased.has(e.entry));
+    const gone = this.newlyErased(all, first);
     if (gone.length > 0) this.forget(gone);
   }
 

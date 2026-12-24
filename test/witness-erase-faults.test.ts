@@ -2,7 +2,7 @@
 // in the old one's place. Nothing here depends on what stands in an erased entry's place.
 
 import { spawn } from "node:child_process";
-import { appendFileSync, chmodSync, chownSync, copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, copyFileSync, cpSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -121,4 +121,21 @@ it.skipIf(process.platform === "win32")("a file that this user may not write sto
   chmodSync(older, 0o644);
   expect((await erase(2)).code).toBe(0);
   if (isRoot) expect([statSync(older).uid, statSync(log).uid]).toEqual([0, 65534]);
+});
+
+it("an older private folder, put back after an erasure and a rotation: the log's own files and notices put it right", async () => {
+  writeFileSync(log, "one\n");
+  await run([log]);
+  cpSync(join(dir, ".witness"), join(dir, "kept"), { recursive: true });
+  appendFileSync(log, "Jane Doe\nthree\n");
+  await run([log]);
+  expect((await erase(2)).code).toBe(0);
+  renameSync(log, `${log}.1`);
+  writeFileSync(log, "four\n");
+  expect((await run([log])).code).toBe(0);
+  rmSync(join(dir, ".witness"), { recursive: true });
+  renameSync(join(dir, "kept"), join(dir, ".witness"));
+  expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("all 5 entries") });
+  expect(await erase(2)).toMatchObject({ code: 0, text: expect.stringMatching(/^ALREADY ERASED/) });
+  expect((await run(["check", `${log}.1`, log])).code).toBe(12);
 });

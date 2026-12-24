@@ -328,11 +328,16 @@ describe("a log kept in several files", () => {
     renameSync(log, log + ".1");
     writeFileSync(log, lines(1, 6));
     expect((await run([log])).out).toContain("WITNESSED: 6 entries");
+    // The older file is found by its name, and the receipts say whether it is the one.
+    rmSync(leaves);
+    expect((await run([log])).out).toContain("ALREADY WITNESSED: all 6");
+    const away = join(dir, "away");
+    renameSync(log + ".1", away);
     rmSync(leaves);
     const r = await run([log]);
     expect(r.code).toBe(4);
     expect(r.err).toContain('leaves" is damaged');
-    expect((await run([log], { rotated: log + ".1" })).out).toContain("ALREADY WITNESSED: all 6");
+    expect((await run([log], { rotated: away })).out).toContain("ALREADY WITNESSED: all 6");
     rmSync(leaves);
     writeFileSync(log + ".1", lines(5).replace('"1.00"', '"9.00"'));
     expect((await run([log], { rotated: log + ".1" })).code).toBe(4);
