@@ -1,11 +1,11 @@
 // Random rotated logs, handed over in every way that people and dishonest owners do it: all files
 // or some, in any order, copied at different moments, without the last line break, packed and cut
-// or with a wrong byte, with lines that repeat, with false notes of where files begin, with other
+// or with a wrong byte, with lines that repeat, with erased entries among them, with false notes of where files begin, with other
 // logs before them, and looked at from any place up to any other. What is right is worked out
 // here from the lines alone:
 //
 // - all files given in their order, and an entry that a receipt covers was changed, moved or taken
-//   out of what was asked for: never 0, 2, 5, 7 or 8;
+//   out of what was asked for: never 0, 2, 5, 7, 8 or 12;
 // - only true copies given, whatever is missing and however they are ordered: never 10;
 // - every entry that an answer calls unchanged says what the log says at that number.
 //
@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { filler, isFiller, type Erased } from "../src/witness-log/erased.js";
 import { fileLine } from "../src/witness-log/partial.js";
 import { sealedLeaf } from "../src/witness-log/seal.js";
 import { sha256 } from "../src/witness-log/signed.js";
@@ -24,25 +25,30 @@ import { LogTree } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
 import { Dice } from "./witness-dice.js";
 import { SealedLog, at, newKey, receipt, type Signer } from "./witness-sealed-helpers.js";
-import { cli, jsonl, proofRows, put, world, type World } from "./witness-world.js";
+import { hurry } from "./witness-rotation-ways.js";
+import { announce, cli, jsonl, proofRows, put, world, type World } from "./witness-world.js";
 
 const SEEDS = Number(process.env["SEEDS"] ?? 100);
 const FROM = Number(process.env["FROM"] ?? 1);
 const signer: Signer = { id: "w1", key: newKey() };
 let root = "";
 let w: World;
+let calm: () => void;
 beforeAll(async () => {
+  calm = hurry(); // a check looks again a moment later whether a file is still being written
   root = mkdtempSync(join(tmpdir(), "wp-"));
   w = await world();
 });
 afterAll(() => {
+  calm();
   w.close();
   rmSync(root, { recursive: true, force: true });
 });
 
 interface Log {
   l: SealedLog;
-  text: string[]; // the entries as the witness saw them
+  text: string[]; // the entries as the witness saw them, and what is there now for the erased ones
+  gone: Map<number, Erased>;
   starts: number[]; // the number of each file's first entry
   rs: WitnessReceipt[];
   top: number;
@@ -56,19 +62,28 @@ function make(d: Dice, first?: string, last?: (l: SealedLog) => string): Log {
   const add = (x: string): void => void (l.add(x), text.push(x));
   const kinds = d.often(0.6) ? 1 + d.below(3) : 0; // how many different lines there are; 0 for no two alike
   const head = d.often(0.4);
-  const line = (): string => (kinds > 0 && !d.often(0.1) ? `ok ${d.below(kinds)}` : `entry ${text.length + 1} ${d.below(1e6)}`);
+  const line = (): string => (kinds > 0 && !d.often(0.1) ? (d.often(0.05) ? filler(4).toString() : `ok ${d.below(kinds)}`) : `entry ${text.length + 1} ${d.below(1e6)}`);
   for (let f = 1 + d.below(4); f > 0; f--) {
     starts.push(text.length + 1);
     if (first !== undefined && text.length === 0) add(first);
     if (head) add("start");
     for (let k = d.below(7) + (head ? 0 : 1); k > 0; k--) add(line());
   }
+  const gone = new Map<number, Erased>();
+  if (d.often(0.4)) {
+    const some = text.map((_, i) => i + 1).filter((n) => (n > 1 || first === undefined) && d.often(0.3));
+    for (const [n, e] of some.length === 0 ? [] : announce(l, some)) gone.set(n, e);
+    if (some.length > 0) text.push(String(l.entries.at(-1)));
+    for (const n of some) text[n - 1] = filler(text[n - 1]!.length).toString();
+    for (let k = d.below(3); k > 0; k--) add(line());
+  }
   if (last !== undefined) add(last(l));
   const ends = new Set<number>(d.often(0.6) || last !== undefined ? [text.length] : [Math.max(1, text.length - d.below(5))]);
+  if (gone.size > 0) ends.add(Math.max(...gone.keys())); // only what has a receipt is erased
   for (let k = d.below(5); k > 0; k--) ends.add(1 + d.below(Math.max(...ends)));
   const rs: WitnessReceipt[] = [];
   for (const n of [...ends].sort((a, b) => a - b)) rs.push(receipt(l, n, rs.at(-1) ?? null, signer, at(clock++)));
-  return { l, text, starts, rs, top: Math.max(...ends) };
+  return { l, text, gone, starts, rs, top: Math.max(...ends) };
 }
 
 // Where file `i` ends.
@@ -134,11 +149,16 @@ function hand(d: Dice, dir: string, g: Log, files: readonly string[][], take: re
   return { ...out, proof: put(dir, "agent.log.witness", jsonl(o.rows)) };
 }
 
-const PASS = [0, 2, 5, 7, 8];
+const PASS = [0, 2, 5, 7, 8, 12];
+// What an answer about true copies says when nothing is wrong.
+const fine = (g: Log): number[] => (g.gone.size > 0 ? [0, 5, 12] : [0, 5]);
 const same = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
+// Whether that is what the log has as entry `n`. How long an erased one was, nobody can tell.
+const is = (g: Log, line: string | undefined, n: number): boolean => line === g.text[n - 1] || (line !== undefined && g.gone.has(n) && isFiller(Buffer.from(line)));
+
 // Whether these lines, the first of them being number `s`, are those of the log up to `through`.
-const fitsFrom = (g: Log, lines: readonly string[], s: number, through: number): boolean => through - s + 1 <= lines.length && same(lines.slice(0, through - s + 1), g.text.slice(s - 1, through));
+const fitsFrom = (g: Log, lines: readonly string[], s: number, through: number): boolean => through - s + 1 <= lines.length && lines.slice(0, through - s + 1).every((x, i) => is(g, x, s + i));
 
 function* orders<T>(files: readonly T[]): Generator<T[]> {
   if (files.length === 0) yield [];
@@ -150,7 +170,7 @@ function* orders<T>(files: readonly T[]): Generator<T[]> {
 function altered(g: Log, files: readonly (readonly string[])[], from: number, through: number): boolean {
   const last = Math.max(0, ...g.rs.map((r) => Number(r["count"])).filter((n) => n <= through));
   const lines = files.flat();
-  for (let n = from; n <= last; n++) if (lines[n - 1] !== g.text[n - 1]) return !onlyNewer(g, lines, from, last) && ![...orders(files)].some((o) => fitsFrom(g, o.flat(), 1, g.top));
+  for (let n = from; n <= last; n++) if (!is(g, lines[n - 1], n)) return !onlyNewer(g, lines, from, last) && ![...orders(files)].some((o) => fitsFrom(g, o.flat(), 1, g.top));
   return false;
 }
 
@@ -183,8 +203,7 @@ function literally(g: Log, { files, lines }: Handed, r: { json: Record<string, a
   const other = /oldest first, so:|leave it out/.test(r.out);
   if (through >= first && !other) expect(fitsFrom(g, lines, first, through), `entries ${first} to ${through} ${why}`).toBe(true);
   for (const [a, b] of claims) {
-    const part = g.text.slice(a - 1, b);
-    const there = [...orders(files)].some((o) => o.flat().some((_, k, all) => same(all.slice(k, k + part.length), part)));
+    const there = [...orders(files)].some((o) => o.flat().some((_, k, all) => fitsFrom(g, all.slice(k), a, b)));
     expect(there && b <= g.text.length, `entries ${a} to ${b} ${why}`).toBe(true);
   }
   if (r.code !== 0) return;
@@ -247,7 +266,7 @@ it("all files in their order: what was changed, moved or taken out never reads a
     const files = g.starts.map((_, i) => fileOf(g, i));
     spoil(d, files);
     const all = files.flat();
-    const rows = [...proofRows(g.l, g.rs), ...(d.often(0.85) ? notes(g) : []), ...(d.often(0.4) ? falseNotes(d, g, all) : [])];
+    const rows = [...proofRows(g.l, g.rs, g.gone), ...(d.often(0.85) ? notes(g) : []), ...(d.often(0.4) ? falseNotes(d, g, all) : [])];
     const h = hand(d, dir, g, files, files.map((_, i) => i), { hurt: d.often(0.25), rows, named: d.often(0.8) });
     const flags: Record<string, string> = { id: g.l.id, receipts: h.proof, ...wishes(d, g, all.length) };
     const r = await answer(h.paths, flags);
@@ -257,7 +276,8 @@ it("all files in their order: what was changed, moved or taken out never reads a
     if (altered(g, files, from, through)) {
       seen.altered++;
       if (flags["from"] !== undefined || flags["through"] !== undefined) seen.wished++;
-      expect(PASS, text).not.toContain(r.code);
+      // An erased entry is told before a file that can't be read, and that one all the same.
+      if (r.code !== 12 || !h.hurt || !r.out.includes("NOT CHECKED: ")) expect(PASS, text).not.toContain(r.code);
     } else seen.fine++;
     if (from > 1 && onlyNewer(g, all, from, g.top)) seen.onlyNewer++;
     if (h.readable) literally(g, h, r, text);
@@ -266,16 +286,18 @@ it("all files in their order: what was changed, moved or taken out never reads a
 }, LONG);
 
 it("true copies: whatever is missing, however they are ordered, an honest owner is never accused", async () => {
-  const seen = { right: 0, some: 0, mixed: 0, older: 0, twice: 0, hurt: 0, newer: 0 };
+  const seen = { right: 0, erased: 0, silent: 0, some: 0, mixed: 0, older: 0, twice: 0, hurt: 0, newer: 0 };
   await each(async (d, dir) => {
     const g = make(d);
     w.rows = g.rs;
     const files = g.starts.map((_, i) => fileOf(g, i));
-    // The newest file was copied some time ago.
+    // The newest file was copied some time ago. What a copy has as erased, it has announced.
     const older = d.often(0.3);
-    if (older) files.at(-1)!.length = d.below(files.at(-1)!.length + 1);
+    const newest = files.at(-1)!;
+    const least = newest.findIndex((x) => [...g.gone.values()].some((e) => e.line === x)) + 1;
+    if (older) newest.length = least + d.below(newest.length - least + 1);
     // Or it still is what was rotated since, and both are given.
-    const twice = !older && files.length > 1 && d.often(0.1);
+    const twice = !older && g.gone.size === 0 && files.length > 1 && d.often(0.1);
     if (twice) files[files.length - 1] = files.at(-2)!.slice(0, 1 + d.below(files.at(-2)!.length));
     let take = files.map((_, i) => i);
     const some = d.often(0.5);
@@ -285,7 +307,7 @@ it("true copies: whatever is missing, however they are ordered, an honest owner 
     const right = [...take];
     if (mixed) take = take.map((x) => [d.next(), x] as const).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
     const named = d.often(0.8);
-    const h = hand(d, dir, g, files, take, { hurt: d.often(0.15), rows: [...proofRows(g.l, g.rs), ...notes(g)], named });
+    const h = hand(d, dir, g, files, take, { hurt: d.often(0.15), rows: [...proofRows(g.l, g.rs, g.gone), ...notes(g)], named });
     const flags: Record<string, string> = { id: g.l.id, receipts: h.proof, ...(d.often(0.5) ? wishes(d, g, h.lines.length) : {}) };
     const r = await answer(h.paths, flags);
     const text = `files ${take.map((x) => x + 1).join()} of ${files.length} ${why(g, h.lines, flags, r)}`;
@@ -295,8 +317,12 @@ it("true copies: whatever is missing, however they are ordered, an honest owner 
       if (r.code === 10) expect(r.out, text).toMatch(/cut short|damaged|something after its end/);
       return;
     }
-    expect(r.code, text).not.toBe(10);
+    // Announced behind all receipts, in a file that wasn't given: nothing outside speaks for the owner.
+    const silent = [...g.gone.values()].some((e) => g.text.indexOf(e.line) >= g.top && !h.lines.includes(e.line));
+    if (silent) seen.silent++;
+    else expect(r.code, text).not.toBe(10);
     literally(g, h, r, text);
+    if (g.gone.size > 0) seen.erased++;
     if (older) seen.older++;
     if (twice) seen.twice++;
     const inOrder = same(right.map(String), take.map(String));
@@ -306,15 +332,17 @@ it("true copies: whatever is missing, however they are ordered, an honest owner 
     // Nothing is missing, nothing is wrong.
     if (inOrder && right.length === files.length && !older && !twice) {
       seen.right++;
-      expect([0, 5], text).toContain(r.code);
-      if (from === 1 && through >= g.text.length && g.top === g.text.length && through !== Infinity === (through > g.text.length)) expect(r.code, text).toBe(5);
-      if (from === 1 && through === Infinity) expect(r.code, text).toBe(g.top === g.text.length ? 0 : 5);
+      expect(fine(g), text).toContain(r.code);
+      const erased = [...g.gone.keys()].some((n) => n <= g.top);
+      if (from === 1 && through === Infinity && erased) expect(r.code, text).toBe(12);
+      if (!erased && from === 1 && through >= g.text.length && g.top === g.text.length && through !== Infinity === (through > g.text.length)) expect(r.code, text).toBe(5);
+      if (!erased && from === 1 && through === Infinity) expect(r.code, text).toBe(g.top === g.text.length ? 0 : 5);
     }
     // The newer files alone, by whoever wants just those: as good as all, when they don't begin like the log.
     const s = g.starts[right[0]!]!;
     if (inOrder && s > 1 && from >= s && from <= g.top && g.rs.some((x) => Number(x["count"]) >= from && Number(x["count"]) <= through) && right.length === files.length - right[0]! && !older && !twice && !g.rs.some((x) => fitsFrom(g, h.lines, 1, Number(x["count"]))) && h.lines[0] !== g.text[0]) {
       seen.newer++;
-      expect([0, 5], text).toContain(r.code);
+      expect(fine(g), text).toContain(r.code);
     }
   });
   said(seen);
@@ -347,7 +375,7 @@ it("logs before this one: each that is named stands by itself", async () => {
       const name = `log${i}.log`;
       const paths = files.map((f, k) => put(join(dir, String(i)), k === files.length - 1 ? name : `${name}.${files.length - 1 - k}`, f.map((x) => `${x}\n`).join("")));
       const fault = !newest && d.often(0.25) ? d.of(["none", "damaged", "gone"] as const) : undefined;
-      if (fault !== "none") writeFileSync(`${paths.at(-1)!}.witness`, (fault === "damaged" ? "x" : "") + jsonl([...proofRows(g.l, g.rs), ...notes(g)]));
+      if (fault !== "none") writeFileSync(`${paths.at(-1)!}.witness`, (fault === "damaged" ? "x" : "") + jsonl([...proofRows(g.l, g.rs, g.gone), ...notes(g)]));
       if (fault === "gone") rmSync(paths.at(-1)!);
       if (newest) [last, id] = [paths, g.l.id];
       else {

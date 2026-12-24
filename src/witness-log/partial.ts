@@ -87,6 +87,8 @@ export interface Given {
   opening(first: number): Buffer | undefined;
   leaves(first: number): LeafOf;
   stops(first: number): number | undefined;
+  // The first one has a higher number than this: an announcement comes after what it is about.
+  after?: number;
 }
 
 export interface Signed {
@@ -306,7 +308,9 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
     return { ...base, at: best ?? one ?? shown[0] ?? rest[0]!, changed: true };
   }
   const reached = (r: Reading): boolean => upTo(r, through) === top;
-  const fit = alive.filter((r) => kept(r) > 0 || (reached(r) && r.fits.length > 0)).sort((a, b) => Number(reached(b)) - Number(reached(a)) || (reached(a) ? 0 : kept(b) - kept(a)) || a.first - b.first)[0];
+  // One that a receipt contradicts behind `through` comes last: files that begin alike fit there, too, for a while.
+  const later = (r: Reading): number => Number(r.misfit !== undefined);
+  const fit = alive.filter((r) => kept(r) > 0 || (reached(r) && r.fits.length > 0)).sort((a, b) => later(a) - later(b) || Number(reached(b)) - Number(reached(a)) || (reached(a) ? 0 : kept(b) - kept(a)) || a.first - b.first)[0];
   // A receipt for what came right before them shows where they belong.
   if (fit === undefined && apart !== undefined && shown.length === 0) return null;
   const at = fit ?? (one !== undefined && alive.includes(one) && (apart === undefined || !shown.some((r) => alive.includes(r))) ? one : likeliest(alive)!);
@@ -361,7 +365,7 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
       const noted: Roots = new Map(next === undefined || g.hashes.length < room ? [] : [[next.first - 1, { root: tagged(new PartialTree(next.first - 1, next.before).root()), at: "" }]]);
       const here = noted.size === 0 ? g : { ...g, open: false };
       const r = readFrom(here, s, signed, work, noted);
-      if (!contradicted(r, through)) (r.like || upTo(r, through) === s.first - 1 + g.hashes.length ? good : noted.size > 0 ? full : short).push(i);
+      if (!contradicted(r, through)) (s.first <= (g.after ?? 0) ? odd : r.like || upTo(r, through) === s.first - 1 + g.hashes.length ? good : noted.size > 0 ? full : short).push(i);
       else if (noted.size > 0 && !contradicted(readFrom(here, s, signed, work), through)) odd.push(i);
     });
     return [good, full, short, odd];

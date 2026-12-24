@@ -22,6 +22,7 @@ import { LogTree, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
 import { Dice } from "./witness-dice.js";
 import { SealedLog, at, newKey, receipt, type Signer } from "./witness-sealed-helpers.js";
+import { hurry } from "./witness-rotation-ways.js";
 import { cli, jsonl, proofRows, put, world, type Ran, type World } from "./witness-world.js";
 
 const SEEDS = Number(process.env["SEEDS"] ?? 60);
@@ -29,11 +30,14 @@ const FROM = Number(process.env["FROM"] ?? 1);
 const signer: Signer = { id: "w1", key: newKey() };
 let root = "";
 let w: World;
+let calm: () => void;
 beforeAll(async () => {
+  calm = hurry(); // a check looks again a moment later whether something is still being written
   root = mkdtempSync(join(tmpdir(), "wt-"));
   w = await world();
 });
 afterAll(() => {
+  calm();
   w.close();
   rmSync(root, { recursive: true, force: true });
 });

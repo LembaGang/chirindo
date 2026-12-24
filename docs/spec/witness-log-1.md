@@ -587,7 +587,7 @@ beside and renamed, so that a reader gets the old one or the new one.
    erase what they'd rather not show, so a script must not take it for a pass;
 2. count and name the erased entries, first of all when nothing else is wrong. It has nothing to compare their number with;
 3. look in the log for the notice: an entry with a higher number that states the same leaf, the first of them if there are several. Name it, and give times only when the notice was itself compared with a receipt and
-   fits: the first receipt that covers it, and the one before that. For a notice without a receipt yet, one that comes after a change, or one behind the end that the checker asked for, say that nothing shows when. When there is
+   fits: the first receipt that covers it, and the one before that. A notice in an unfinished last line counts too: its signature shows that it is whole. For a notice without a receipt yet, one that comes after a change, or one behind the end that the checker asked for, say that nothing shows when. When there is
    one in the proof file only, though all entries up to the last receipt are there and could be read, the result is "changed", also when the keys for some of them are missing. When later entries are missing or weren't looked at, the entry is still "erased": say
    that nothing in the files given announces it;
 4. when the proof file says that an entry was erased and the log given has anything else there, and no key for it is at hand, answer "changed": the log is older than

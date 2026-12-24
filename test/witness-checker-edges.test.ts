@@ -331,3 +331,41 @@ it("the same finding of two parts is said once (c05)", () => {
   const f = (first: string, exit: number) => ({ exit, verdict: "X", first });
   expect(conclude([f("X: b", EXIT.unreachable), f("X: a", EXIT.changed), f("X: b", EXIT.unreachable)]).text).toBe("X: a\nApart from that: X: b");
 });
+
+it("an honest erasure is no change, wherever its announcement stands among what was given", async () => {
+  const l = new SealedLog().add("a", "Jane 0", "start", "x", "y", "start", "Jane 1", "z", "start");
+  const gone = announce(l, [2, 7]);
+  const lines = textOf(l, gone).split(/(?<=\n)/);
+  const rs = seen(l, [2, 7]);
+  const rows = [...proofRows(l, rs, gone), ...[3, 6, 8, 9].map((n) => fileLine(l.tree, n, "agent.log"))];
+  const check = (files: string[], flags = {}): ReturnType<typeof cli> => cli(["check", ...files], { id: l.id, ...flags }, w, signer);
+
+  // The last line lost its line break.
+  expect(await check([put(fresh(), "agent.log", lines.join("").slice(0, -1), rows)])).toMatchObject({ code: 12, out: expect.stringContaining("Entries 2, 7 erased: announced in entry 10, which has no receipt yet") });
+  // The file is damaged there, and nobody asked for more than what comes before it.
+  const dir = fresh();
+  put(dir, "agent.log.gz", "", rows);
+  const packed = gzipSync(lines.join(""), { level: 0 });
+  packed[packed.length - 20]! ^= 1;
+  writeFileSync(join(dir, "agent.log.gz"), packed);
+  expect(await check([join(dir, "agent.log.gz")], { through: "7" })).toMatchObject({ code: 12, out: expect.stringMatching(/^ERASED: [^]*Apart from that: NOT CHECKED: [^\n]*is damaged/) });
+  // Two files are missing, so the others are looked at one by one. The newest begins like an older one, but
+  // it announces what comes after that place.
+  const parts = [lines.slice(8), lines.slice(5, 7), lines.slice(0, 2)].map((x, i) => put(join(root, "one-by-one"), `part-${i}.log`, x.join(""), rows));
+  const r = await check(parts);
+  expect(r, r.out).toMatchObject({ code: 11, out: expect.stringContaining("Entry 2 erased: announced in another of the files given.") });
+  expect(r.out).toContain(`so: ${parts[2]} ${parts[1]} ${parts[0]}\n`);
+  expect(r.out).not.toContain("NOT ERASED");
+});
+
+it("a file is not taken for a later one that begins alike, as every erased entry does", async () => {
+  const l = new SealedLog().add("a", "Jane 1", "c", "d", "Jane 2", "e");
+  const gone = announce(l, [2, 5]);
+  l.add("f");
+  const rs = seen(l, [1, 2, 5, 6]);
+  const rows = [...proofRows(l, rs, gone), fileLine(l.tree, 2, "agent.log.1"), fileLine(l.tree, 5, "agent.log")];
+  const path = put(fresh(), "agent.log.1", textOf(l, gone).split(/(?<=\n)/).slice(1, 4).join(""), rows);
+  // Up to there, one entry at number 5 reaches as far as the receipts do.
+  const r = await cli(["check", path], { id: l.id, from: "2", through: "5" }, w, signer);
+  expect(r, r.out).toMatchObject({ code: 11, first: expect.stringContaining("entry 2 is unchanged") });
+});
