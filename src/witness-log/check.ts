@@ -267,6 +267,14 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   const { witness } = o;
   const { trouble } = list;
   const logId = `${o.id.kid}/${o.id.sessionId}`;
+  // When something is wrong, an erased entry may stand elsewhere than at its own number, and is
+  // named all the same.
+  const name = (): void => {
+    const signed = [...new Map(o.entries.erasedLines(logId).map((e) => [e.entry, fact(e)])).values()].sort((a, b) => a.entry - b.entry);
+    if (signed.length === 0) return;
+    facts.erased = signed;
+    notes.push(`ERASED with this log's key, and named here whatever else is wrong: ${spans(signed.map((e) => e.entry), true)}.`);
+  };
   // Without its answer, the witness is as good as gone.
   const offline = o.offline === true || trouble !== undefined;
   if (o.offline === true) facts.offline = true;
@@ -278,7 +286,8 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
     const { offline: _, ...rest } = seen.facts;
     if (against.length > 0) Object.assign(facts, rest);
     facts.incomplete = true;
-    notes.push(...(against.length > 0 ? seen.notes.filter((n) => n !== NOT_NOW) : []));
+    if (against.length > 0) notes.push(...seen.notes.filter((n) => n !== NOT_NOW));
+    else name();
     found.push({ ...trouble, more: [`With the log's proof file, ${quoted(o.proofFile ?? "<log>.witness")}, it can be checked without the witness: --offline.`] }, ...against);
     return;
   }
@@ -301,6 +310,7 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
       found.push(age(facts, 0));
     } else if (aside.length > 0) found.push(not(EXIT.unreadable, `none of the receipts can be used: ${whyNot(aside[0]!)}`, ...asideText.slice(1)));
     else found.push(not(EXIT.usage, offline ? "there are no receipts to check with. Give the log's proof file: --receipts <file>." : "the witness holds no receipts for this log ID."));
+    name();
     return nothing();
   }
   const times = all.map((r) => r["received_at"]!).sort();
@@ -327,13 +337,10 @@ async function compareLog(o: CheckInput, list: Listed, { facts, found, notes }: 
   });
   const last = [...(aside.some((a) => a.fault) ? [] : asideText), ...changesOf(witness), ...(offline ? [NOT_NOW] : [])];
 
-  // The entries against them. When something is wrong, an erased entry may stand elsewhere
-  // than at its own number, and is named all the same.
-  const signed = [...new Map(o.entries.erasedLines(logId).map((e) => [e.entry, fact(e)])).values()].sort((a, b) => a.entry - b.entry);
-  const named = signed.length === 0 ? [] : [`ERASED with this log's key, and named here whatever else is wrong: ${spans(signed.map((e) => e.entry), true)}.`];
+  // The entries against them.
   const early = (): void => {
-    if (signed.length > 0) facts.erased = signed;
-    notes.push(...named, ...last);
+    name();
+    notes.push(...last);
   };
   const contradiction = history.contradictions[0];
   const says = (more: string): Found => not(EXIT.unreadable, `THE WITNESS CONTRADICTS ITSELF: ${contradiction!.why}. That is the witness's own fault, and says nothing against this log. ${more}Keep both receipts: they show it to anyone who has the witness's key.`, ...contradiction!.receipts.map((r) => escaped(JSON.stringify(r))));

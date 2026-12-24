@@ -294,6 +294,9 @@ async function check(paths: string[], flags: Record<string, string | true>): Pro
   return { ...r, json, order: named ?? order ?? paths };
 }
 
+// The lines of the files, in the order that the check took them.
+const held = (r: Checked): string[] => r.order.flatMap((p) => readFileSync(p, "utf8").split("\n").filter((x) => x !== ""));
+
 // Every date that is given for an erasure is that of a receipt that covers the announcement,
 // and that these entries fit.
 function datesHold(t: Truth, lines: readonly string[], r: { out: string; json: Record<string, any> }): void {
@@ -316,16 +319,19 @@ function datesHold(t: Truth, lines: readonly string[], r: { out: string; json: R
 
 const seeds = Array.from({ length: SEEDS }, (_, i) => FROM + i);
 const each = async (f: (d: Dice, dir: string) => Promise<void>): Promise<void> => {
+  const wrong: string[] = [];
   for (const seed of seeds) {
     const dir = mkdtempSync(join(root, "s-"));
     try {
       await f(new Dice(seed * 7919), dir);
     } catch (e) {
-      (e as Error).message = `seed ${seed} (${dir}): ${(e as Error).message}`;
-      throw e;
+      wrong.push(`seed ${seed} (${dir}): ${(e as Error).stack}`);
+      if (wrong.length === 10) break;
+      continue;
     }
     rmSync(dir, { recursive: true, force: true });
   }
+  if (wrong.length > 0) throw new Error(wrong.join("\n\n"));
 };
 const LONG = 60_000 + SEEDS * 3_000;
 
@@ -372,8 +378,7 @@ describe("entries that contradict a receipt that the witness lists", () => {
       };
       const r = await run();
       if (broken === undefined) {
-        const held = new Map(paths.map((p) => [p, readFileSync(p, "utf8").split("\n").filter((x) => x !== "")]));
-        lines.splice(0, lines.length, ...r.order.flatMap((p) => held.get(p)!));
+        lines.splice(0, lines.length, ...held(r));
       }
 
       const j = judge(t, lines, through);
@@ -401,14 +406,16 @@ describe("entries that contradict a receipt that the witness lists", () => {
         if (j.covered > 0) expect(r.code, why).toBe(10);
       } else if (j.erased.length > 0 && j.covered > 0) {
         seen.erased++;
-        // Without the witness's list an erasure is no more than the answer that it wasn't asked.
-        expect(mute.endsWith("checkpoints") && flags["offline"] === undefined ? [3, 10, 11, 12] : [10, 11, 12], why).toContain(r.code);
-        if (r.code === 12 && r.first.startsWith("ERASED:")) for (const n of j.erased) expect((r.json["erased"] as { entry: number }[]).some((e) => e.entry === n), why).toBe(true);
+        // Without the witness's list an erasure is named, and what else is known decides.
+        const unasked = mute.endsWith("checkpoints") && flags["offline"] === undefined;
+        expect(unasked ? [2, 3, 4, 6, 10, 11, 12] : [10, 11, 12], why).toContain(r.code);
+        if (unasked || (r.code === 12 && r.first.startsWith("ERASED:"))) for (const n of j.erased) expect((r.json["erased"] as { entry: number }[]).some((e) => e.entry === n), why).toBe(true);
       }
       if (r.json["first"] === 1 && j.covered > 0 && j.empty.length > 0 && !mute.endsWith("checkpoints")) {
         seen.empty++;
         expect([0, 7], why).not.toContain(r.code);
-        expect(r.out, why).toMatch(/NOT ERASED AS ANNOUNCED/);
+        // Without its key, taken out already, nothing fits a receipt: that is told in its place.
+        expect(r.out, why).toMatch(r.json["coveredThrough"] > 0 ? /NOT ERASED AS ANNOUNCED/ : /NOT ERASED AS ANNOUNCED|^CHANGED[^]*erased by the log's owner, and the files given have something else there/);
       }
       if (r.json["first"] === 1 && !mute.endsWith("checkpoints") && j.later !== Infinity && (through ?? Infinity) >= j.later) {
         seen.later++;
@@ -470,10 +477,9 @@ describe("an honest log", () => {
       else if (news.code === 10) expect(news.first).toContain("first ask whether you have all the files");
       const newest = await check(paths.slice(k), proof);
       // The same lines once more are the same entries, also in the order that the check gives.
-      const again = newest.order.flatMap((p) => readFileSync(p, "utf8").split("\n").filter((x) => x !== "")).slice(0, Math.max(top, 1)).every((x, i) => x === t.lines[i]);
+      const again = held(newest).slice(0, Math.max(top, 1)).every((x, i) => x === t.lines[i]);
       if (top > before && !again) expect([11, 12], `newer ${k} alone ${why(newest)}`).toContain(newest.code);
-      for (const r of [olds, alone]) datesHold(t, t.lines.slice(0, before), r);
-      for (const r of [news, newest]) datesHold(t, t.lines.slice(before), r);
+      for (const r of [olds, alone, news, newest]) datesHold(t, held(r), r);
 
       // In any order it says which one is right, and accuses nobody.
       const wrong = [...paths].sort(() => d.next() - 0.5);

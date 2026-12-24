@@ -235,6 +235,22 @@ describe("what an announced erasure shows", () => {
     expect(r.out).toContain(all);
   });
 
+  it("and also when the witness can't be asked, or holds nothing: named, and no pass", async () => {
+    const t = new Taken().add(...letters(3)).announce(2).take(2);
+    const path = t.put(seen(t.l, 3, 4));
+    const is = async (code: number, flags: Record<string, string | true> = {}): Promise<void> => {
+      const r = await json(path, { id: t.l.id, ...flags });
+      expect(r).toMatchObject({ exit: code, erased: [{ entry: 2 }] });
+      expect(r["text"]).toMatch(/^NOT CHECKED: [^]*named here whatever else is wrong: entry 2\./);
+    };
+    w.hook = (p) => (p.endsWith("/checkpoints") ? { status: 500, body: {} } : undefined);
+    await is(3);
+    w.hook = undefined;
+    w.rows = [];
+    writeFileSync(`${path}.witness`, "");
+    await is(2);
+  });
+
   it("many erased entries take seconds", async () => {
     const n = 6_000;
     const t = new Taken().add(...letters(n));
