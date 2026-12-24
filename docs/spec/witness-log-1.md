@@ -630,7 +630,7 @@ with one command for each reading. A file that the owner names and that is on re
 `first`. Start the tree from `before`, add the leaves of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order,
 up to the first that doesn't fit. Several starts can fit a receipt, since files often begin with the same line. Take the lowest start that fits all of
 them; if there is none, one that some receipt fits and none contradicts, else the one under which most of the entries are unchanged. When entry 1 is a start that no receipt contradicts, a start of such a line that one does contradict doesn't replace it: the log
-stays shorter, and the checker says what the line would mean. A start counts as one that fits when the receipt for `first`-1 entries fits
+stays shorter, and the checker says what the line would mean. The one exception is the newest file given alone, at the last such line, when no receipt fits from entry 1 on either: it is changed. A start counts as one that fits when the receipt for `first`-1 entries fits
 `before`, even if the first entries given are then found changed. If that isn't entry 1, the log is shorter, exit 11: "entries 501 to 900 are unchanged. Entries 1 to 500
 are not in the files you gave." The line is unsigned, so it never makes a failure milder than that. A start counts only when a receipt fits with at least one
 entry given in it, or when it leaves fewer entries in doubt. If no start does, the answer from entry 1 stands: changed, or shorter. The checker

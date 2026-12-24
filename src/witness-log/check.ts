@@ -41,6 +41,9 @@ export interface CheckInput {
   files?: readonly FileStart[];
   // The number of the first entry given, as the owner's own folder has it.
   begins?: number | undefined;
+  // The same as the proof file says it of the newest file, when that alone was given. Only
+  // good for making an answer worse.
+  newestFrom?: number | undefined;
   // Receipts the log's owner kept. One the witness doesn't list is reported.
   kept?: readonly WitnessReceipt[];
   // Entries whose key the owner's proof file, or the log's own folder, says was erased.
@@ -831,7 +834,7 @@ function compare(o: CheckInput, salts: SaltSource, all: readonly WitnessReceipt[
   // goes before any that is contradicted: else an honest file, taken for another one of the
   // log's, would read as changed.
   const fine = part.misfit === undefined && part.through >= part.first;
-  if (part.misfit !== undefined && out.misfit === undefined) return { ...out, told: part.first, against: part };
+  if (part.misfit !== undefined && out.misfit === undefined && (out.through > 0 || part.first !== (o.begins ?? o.newestFrom))) return { ...out, told: part.first, against: part };
   if (part.through < part.first && part.misfit === undefined && part.first !== o.begins) return { ...out, told: part.first };
   const better = fine && (out.misfit !== undefined || part.through === top);
   if (!better && out.through > 0 && part.through - part.first + 1 <= out.through) return out;
@@ -1032,6 +1035,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
         // One that came after the witness was asked can't be in its list.
         ...(ev === null ? {} : { kept: ev.receipts.filter((r) => q.offline === true || before.has(r["signature"]) || listed.has(r["signature"])), proofs: ev.proofs, files: ev.files, statements: ev.statements }),
         ...(known === undefined ? {} : { known }),
+        ...(q.paths.length === 1 && (q.receipts === undefined || proofFileFor(home) === resolve(q.receipts)) ? { newestFrom: ev?.files.at(-1)?.first } : {}),
         begins: own !== undefined && q.paths.length === 1 ? attempt(() => readPlace(dir).start + 1) : undefined,
       }, list);
     };

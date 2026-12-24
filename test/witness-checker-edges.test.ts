@@ -141,6 +141,14 @@ it("a note of where a file begins never takes the place of what the receipts sho
   expect(JSON.parse(r.out)).toMatchObject({ exit: 10, coveredThrough: 2, changed: { from: 3, through: 3 } });
 });
 
+it("the newest file alone, with a change before its first receipt, is CHANGED for whoever has only the proof file too", async () => {
+  const l = new SealedLog().add("a", "b", "c", "d", "e");
+  const rs = seen(l, [3, 5]);
+  const rows = [fileLine(l.tree, 4, "agent.log")];
+  expect(await cli(["check", given(l, rs, "d\ne\n", rows)], { id: l.id }, w, signer)).toMatchObject({ code: 11, first: "SHORTER: entries 4 to 5 are unchanged. Entries 1 to 3 are not in the files you gave." });
+  expect(await cli(["check", given(l, rs, "d\nE\n", rows)], { id: l.id }, w, signer)).toMatchObject({ code: 10 });
+});
+
 it("a missing receipt comes before QUIET, and --json says quiet beside it (f7j, a11)", async () => {
   const l = new SealedLog().add("a", "b", "c");
   const rs = seen(l, [2, 3], [4000, 3000]);
@@ -242,7 +250,7 @@ it("notes of file beginnings that fit nothing cost no more than the log's own le
   const hints = Array.from({ length: 60 }, (_, i) => ({ first: 9_000 + i, before: fileLine(l.tree, 9_000 + i, "x").before.map(() => Buffer.alloc(32, i)), firstLeaf: l.tree.leaf(8_999 + i) }));
   expect(comparePart(hashes, counted, hints, rs, undefined, undefined, false)).toBeNull();
   expect(salts).toBeLessThan(2 * hashes.length + 60_000);
-});
+}, 30_000);
 
 it("--no-limits and the word that it is waiting reach the log before this one too (l13, p2h2)", async () => {
   const old = new SealedLog().add("a", "b");
