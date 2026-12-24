@@ -77,16 +77,18 @@ export function signatureOver(o: object, key: KeyObject, without: readonly strin
 // Signatures that were found good, by what was signed, by whom and how. Each receipt is
 // looked at in several steps, and a long log has tens of thousands of them.
 const good = new Set<string>();
-const MANY = 100_000;
+const MANY = 250_000;
+let last: { hex: string; key: KeyObject } | undefined; // a log's lines are all under one key
 
 export function signatureHolds(o: Record<string, unknown>, hex: string, member = "signature", without: readonly string[] = [member]): boolean {
   const s = o[member];
   if (typeof s !== "string" || !/^[0-9a-f]{128}$/.test(s) || !HEX32.test(hex)) return false;
   try {
     const bytes = unsigned(o, without);
-    const known = `${sha256(bytes).toString("hex")} ${hex} ${s}`;
+    const known = sha256(Buffer.concat([sha256(bytes), Buffer.from(hex + s)])).toString("base64");
     if (good.has(known)) return true;
-    if (!edVerify(null, bytes, witnessPubFromRaw(Buffer.from(hex, "hex")), Buffer.from(s, "hex"))) return false;
+    if (hex !== last?.hex) last = { hex, key: witnessPubFromRaw(Buffer.from(hex, "hex")) };
+    if (!edVerify(null, bytes, last.key, Buffer.from(s, "hex"))) return false;
     if (good.size >= MANY) good.clear();
     good.add(known);
     return true;
