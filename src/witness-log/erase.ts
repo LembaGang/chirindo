@@ -147,7 +147,11 @@ export async function erase(o: Erase): Promise<number> {
       ].join("\n"),
     );
     if (covered) return EXIT.ok;
-    o.notice(`The entry that announces it has no receipt yet: ${sentence(pump.fatal?.message ?? explain(pump.why, log.witness.url))} The log's next receipt covers it; running this again asks for one.`);
+    if (pump.fatal !== undefined) {
+      o.notice(`The entry that announces it has no receipt: ${sentence(pump.fatal.message)}`);
+      return pump.fatal instanceof WitnessLogError ? pump.fatal.exit : EXIT.unreadable;
+    }
+    o.notice(`The entry that announces it has no receipt yet: ${sentence(explain(pump.why, log.witness.url))} The log's next receipt covers it; running this again asks for one.`);
     return EXIT.waiting;
   } finally {
     log.close();

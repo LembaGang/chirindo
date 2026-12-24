@@ -932,7 +932,7 @@ export class LogWriter {
       this.rewind();
       atOnce(this.goOnIn(atOnce(this.whole())));
     }
-    this.readNew(0);
+    this.readNew();
     this.save();
     this.begun = new Map();
     this.asked = [];
