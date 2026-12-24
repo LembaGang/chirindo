@@ -25,7 +25,7 @@ export interface Told {
   said: boolean;
   // Copied and emptied in place: lines can be lost without a word. The README says so.
   silent: boolean;
-  // Nothing can tell files that say the same apart: the command said so, and a new log went on.
+  // Nothing can tell files that say the same apart: the command says so, and that a new log is needed.
   ended: boolean;
 }
 
@@ -173,8 +173,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       const a = answer(r.out);
       if (a === null) {
         // Files that say the same, and the older ones deleted: only a new log goes on.
-        const { code } = gone > 0 && /can't be told apart .* successor --overtaken/.test(r.out) ? await run(["successor", log, `${log}2`], { overtaken: true }) : { code: -1 };
-        return code === 0 ? ((told.ended = true), "ended") : `no true answer in: ${r.out}`;
+        return gone > 0 && /can't be told apart .* this record can't go on/.test(r.out) ? ((told.ended = true), "ended") : `no true answer in: ${r.out}`;
       }
       did.push(`asked, answered ${a.command.replaceAll(dir, "").replace("chirindo witness ", "")}${a.away.length > 0 ? ` without ${a.away.map((f) => basename(f)).join()}` : ""}`);
       for (const f of a.away) {

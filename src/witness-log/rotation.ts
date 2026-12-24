@@ -204,7 +204,7 @@ export class Beside {
     const says = (f: Rotated): boolean => this.entries(f)?.kept(this.on.start + 1, this.on.logId).bytes.equals(this.current.bytes) === true;
     const read = last ?? fresh.find(says);
     const how = (f: Rotated): string => `${dirname(f.path)}\n${f.name.how}`;
-    const missed = fresh.some((f) => f !== read && (read === undefined ? surelyOurs(f) || this.isNew(f) : how(f) === how(read) && (later(f, read) || timeKept(f))));
+    const missed = fresh.some((f) => f !== read && (read === undefined || (how(f) === how(read) && (later(f, read) || timeKept(f)))));
     return { read, missed };
   }
 
@@ -238,7 +238,7 @@ export class Beside {
       const rise = f.every((x, i) => i === 0 || latest(x) >= f[i - 1]!.mtime);
       // So they do when one written since would have to be older than the record, or one to take
       // in wasn't written since.
-      const late = usual.some((c) => c.before.some((x) => latest(x) >= since && !this.empty(x) && !this.isKnown(x)) || c.fresh.some((x) => x !== f[c.before.length] && latest(x) < since));
+      const late = usual.some((c) => c.before.some((x) => latest(x) >= since && !this.empty(x) && (!this.isKnown(x) || this.wasSince(x))) || c.fresh.some((x) => x !== f[c.before.length] && latest(x) < since));
       const turned = f.length > 1 && f[0]!.name.number >= 0 && (!rise || late || usual.some((c) => c.fresh.some((x) => x !== f[c.before.length]))) ? from([...f].reverse(), true, rise && !late && !usual.some((c) => c.fresh.length > 1)).filter((c) => late || c.fresh.length < 2 || c.fresh.every((x, i) => i === 0 || !wrongWay(c.fresh[i - 1]!, x))) : [];
       // Without any entry to go by, a name inside which a number stands may be another log's.
       if (byId === undefined && seg.length === 0 && !surelyOurs(f[0]!) && f[0]!.name.number >= 0 && !f.some((x) => latest(x) >= since) && !f.some((x) => this.parts.some((_, i) => this.isPart(x, i)))) continue;
@@ -255,13 +255,13 @@ export class Beside {
     // One for which every file on record is still there comes before those for which some are gone,
     // unless these take in what was written since: many rotations delete the oldest file. In a
     // copy made elsewhere the times say nothing.
-    if (left[0]?.missing === 0) left = left.filter((r) => r.missing === 0 || (this.on.here && r.fresh.some((f) => f !== byId && latest(f) >= since)));
+    if (left[0]?.missing === 0) left = left.filter((r) => r.missing === 0 || (this.on.here && r.fresh.some((f) => f !== byId && (latest(f) >= since || (goesOn && this.asLast(f))))));
     // What is on record is new again, or stands in the file and in its copy, only in a log that
     // says things twice.
     const more = goesOn ? rest.slice(seg.length) : rest;
     const again = (r: Reading): boolean =>
       left.some((q) => {
-        const f = r.fresh.find((x) => q.known.some((y) => y.path === x.path) && this.isKnown(x));
+        const f = r.fresh.find((x) => q.known.some((y) => y.path === x.path) && this.isKnown(x) && !this.wasSince(x));
         return f !== undefined && !this.repeats(this.entries(f)!, more, q.known);
       });
     const copy = (r: Reading): boolean => sameFile && goesOn && seg.length > 0 && r.fresh.length > 0 && !this.repeats(seg, more, this.files.filter((f) => rest.sameUpTo(this.entries(f) ?? seg) === this.entries(f)?.length));
@@ -314,16 +314,25 @@ export class Beside {
     return files.slice(fit.at(-1), most).some(twice) ? null : most;
   }
 
+  // Whether a file was written after the record was, as far as its time can say that.
+  private wasSince(f: Rotated): boolean {
+    return this.on.here && this.seenAt > 0n && timeKept(f) && latest(f) >= this.seenAt;
+  }
+
+  // Whether a file was written last when the current one was, before the record was written.
+  private asLast(f: Rotated): boolean {
+    const { written } = this.on;
+    return written !== undefined && f.mtime <= written + US && latest(f) >= written;
+  }
+
   // Whether the files' times allow that the first `n` of these are on record, and that the next one
   // is the file read last. False when they say nothing.
   private inTime(paths: readonly string[], n: number): boolean {
-    const { here, written } = this.on;
     const files = paths.map((p) => this.files.find((f) => f.path === p));
-    return here && written !== undefined && files.every((f, i) => {
+    return this.on.here && this.on.written !== undefined && files.every((f, i) => {
       if (f === undefined || !timeKept(f)) return false;
-      const then = f.mtime <= written + US && latest(f) >= written;
       const after = latest(f) >= this.seenAt;
-      return i < n ? f.mtime <= this.seenAt + US && !then : i === n ? then || after : after;
+      return i < n ? f.mtime <= this.seenAt + US && (f.mtime !== this.on.written || files.some((g) => g !== f && g?.mtime === f.mtime)) : i === n ? this.asLast(f) || after : after;
     });
   }
 

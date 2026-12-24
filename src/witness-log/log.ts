@@ -604,7 +604,7 @@ export class LogWriter {
       if (r.fresh.length === 0) return `If nothing was rotated, and the log was only moved, copied or saved anew: ${aside}`;
       const out = others(r);
       const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${from} on${out === "" ? "" : `, and ${out} nothing of them`}`;
-      return `If ${those}: ${out === "" || command(r) === undefined ? "" : `move ${out} to another folder, not one beside the log, and run: `}${command(r) ?? `that can't be told apart from what is on record. Bring the older files back beside the log, from entry 1 on, and run this again. If they are gone for good, go on in a new log that names this one: chirindo witness successor --overtaken ${inCommand(this.path)} <new log>`}`;
+      return `If ${those}: ${out === "" || command(r) === undefined ? "" : `move ${out} to another folder, not one beside the log, and run: `}${command(r) ?? "that can't be told apart from what is on record. Bring the older files back beside the log, from entry 1 on, and run this again. If they are gone for good, this record can't go on: keep it as it is, start a new log under another name, and give its ID to whoever has this one's."}`;
     });
     throw new WitnessLogError(EXIT.usage, `${head} Run once what is true. A wrong answer can't be taken back, so ask somebody who knows if you don't:\n${lines.join("\n")}`);
   }
