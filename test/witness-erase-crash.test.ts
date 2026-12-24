@@ -28,13 +28,16 @@ const { runWitnessCli } = await import("../src/witness-log/command.js");
 const { proofFileFor, readEvidence } = await import("../src/witness-log/prooffile.js");
 const { loadIdentity, stateDirFor } = await import("../src/witness-log/state.js");
 const { contentHash } = await import("../src/witness-log/tree.js");
+const { hurry } = await import("./witness-rotation-ways.js");
 
 const WIT = "witness.test";
 const PARTS = 3; // files of tests that are quiet for minutes are taken for stuck
 let dir: string;
 let start: string;
 let rw: Awaited<ReturnType<typeof startReferenceWitness>>;
+let calm: () => void;
 beforeAll(async () => {
+  calm = hurry();
   dir = mkdtempSync(join(tmpdir(), "wx-"));
   rw = await startReferenceWitness({ dir: join(dir, "witness"), name: WIT });
   start = join(dir, "start");
@@ -49,6 +52,7 @@ beforeAll(async () => {
   rmSync(join(start, "a.log.1"));
 });
 afterAll(async () => {
+  calm();
   await rw.close();
   rmSync(dir, { recursive: true, force: true });
 });

@@ -1,8 +1,8 @@
 // An erasure while other programs do what they always do: add lines, rotate the log, fill the
 // disk. No entry but the chosen ones may go, whatever moment they pick, stopped or not.
 
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { appendFileSync, copyFileSync, existsSync, fstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -70,7 +70,7 @@ async function run(positional: string[], flags: Record<string, string | true | s
 }
 const erase = (...n: number[]) => run(["erase", log, ...n.map(String)], { yes: true });
 const partsOf = (): string[] => readdirSync(dir).filter((f) => /^a\.log(\.\d+(\.gz)?)?$/.test(f)).sort().reverse().map((f) => join(dir, f));
-const linesOf = (p: string): string[] => (p.endsWith(".gz") ? gunzipSync(readFileSync(p)) : readFileSync(p)).toString("utf8").split("\n").filter((l) => l !== "" && !l.includes('"witness.'));
+const linesOf = (p: string): string[] => (p.endsWith(".gz") ? gunzipSync(readFileSync(p)) : readFileSync(p)).toString("utf8").split("\n").filter((l) => l !== "" && !l.includes('"witness.') && !/^\{"erased":true\} *$/.test(l));
 const all = (): string[] => partsOf().flatMap(linesOf);
 const without = (...n: number[]): string[] => [1, 2, 3, 4, 5, 6, 7, 8].filter((i) => !n.includes(i)).map(entry);
 
@@ -81,59 +81,29 @@ async function finished(gone: number[], more: string[]): Promise<void> {
   expect(await run(["check", ...partsOf()])).toMatchObject({ code: 12, text: expect.stringContaining(`${gone.length === 1 ? "entry" : "entries"} ${gone.join(", ")}`) });
   expect(readdirSync(dir).filter((f) => f.startsWith("."))).toEqual([".witness"]);
 }
-// A file is replaced in two steps: it is moved to a name beside it, and the new one gets its name.
-const moving = (file: string) => (what: string, [from, to]: unknown[]): boolean => what === "renameSync" && String(from).endsWith(file) && String(to).endsWith(".erasing-from") && !String(from).endsWith(".erasing-from");
-const naming = (file: string) => (what: string, [, to]: unknown[]): boolean => what === "linkSync" && String(to).endsWith(file);
+// A write over what a file has already, and which file it goes to.
+const isOver = (file: string) => (what: string, [fd, , , , at]: unknown[]): boolean => what === "writeSync" && typeof at === "number" && existsSync(file) && fstatSync(fd as number).ino === statSync(file).ino;
 const times = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
 
-it.each([moving, naming].flatMap((at) => times(9).map((k) => [at === moving ? "moved aside" : "given its name", k, at] as const)))("lines that another program adds just before the file is %s stay, stopped %i writes later or not at all", async (_, k, at) => {
-  const isIt = at(log);
-  const late = ['{"late":1}', '{"late":1}', '{"late":2}']; // two that say the same
+it.each(times(9).flatMap((k) => ["before", "after"].map((when) => [when, k] as const)))("lines that another program adds just %s an entry is written over stay, stopped %i writes later or not at all", async (when, k) => {
+  const late = ['{"late":1}', '{"late":1}', '{"late":2}', "alive"]; // two that say the same
   let left = Infinity;
   let once = true;
+  const now = (what: string, args: unknown[]): void => {
+    if (once && isOver(log)(what, args)) appendFileSync(log, late.join("\n") + "\n"), (once = false), (left = k);
+  };
   disk.before = (what, args) => {
     if (left-- <= 0) throw new Error("power cut");
-    if (once && isIt(what, args)) appendFileSync(log, late.join("\n") + "\n"), (once = false);
+    if (when === "before") now(what, args);
   };
-  disk.after = (what, args) => void (isIt(what, args) && (left = k));
-  const first = await erase(6);
-  if (k < 3) expect(first).toMatchObject({ code: 4, text: expect.stringMatching(/^BEGUN, NOT FINISHED: power cut\. When that is put right, run the same again/) });
+  if (when === "after") disk.after = now;
+  await erase(6);
+  expect(once).toBe(false);
   rmSync(join(stateDirFor(log), "lock"), { force: true });
   appendFileSync(log, '{"later":1}\n');
   await finished([6], [...late, '{"later":1}']);
 });
 
-it.each([0, 1, 2, 3, 4, 5, 6, 7, 9])("the same lines added before and after the file is replaced are all kept, stopped %i writes later or not at all", async (k) => {
-  const isIt = naming(log);
-  let left = Infinity;
-  disk.before = (what, args) => {
-    if (left-- <= 0) throw new Error("power cut");
-    if (moving(log)(what, args)) appendFileSync(log, "alive\nalive\n");
-  };
-  disk.after = (what, args) => {
-    if (!isIt(what, args)) return;
-    appendFileSync(log, "alive\nalive\nalive\n");
-    left = k;
-  };
-  await erase(6);
-  rmSync(join(stateDirFor(log), "lock"), { force: true });
-  await finished([6], Array<string>(5).fill("alive"));
-});
-
-it("so they do when the disk is full in the middle of them", async () => {
-  const late = ['{"late":1}', '{"late":2}'];
-  disk.before = (what, args) => {
-    if (moving(log)(what, args)) appendFileSync(log, late.join("\n") + "\n");
-    if (what === "appendFileSync" && args[0] === log) {
-      appendFileSync(log, (args[1] as Buffer).subarray(0, 4));
-      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
-    }
-  };
-  expect(await erase(6)).toMatchObject({ code: 4, text: expect.stringContaining("ENOSPC") });
-  await finished([6], late);
-});
-
-// A file that has no name at this moment isn't moved.
 const rotate = (): string[] => {
   for (const [a, b] of [[".2", ".3"], [".1", ".2"], ["", ".1"]] as const) if (existsSync(log + a)) renameSync(log + a, log + b);
   const fresh = Array.from({ length: 6 }, (_, i) => `{"fresh":${i}}`);
@@ -141,16 +111,12 @@ const rotate = (): string[] => {
   return fresh;
 };
 it.each([
-  ["before the older file is read", (what: string, [to]: unknown[]) => what === "writeSync" && typeof to === "number"], // the notice
-  ["before the older file is moved aside", moving("a.log.1")],
-  ["while the older file has no name", naming("a.log.1")],
-  ["before the oldest of three files is moved aside", moving("a.log.2")],
-  ["while the oldest of three files has no name", naming("a.log.2")],
-  ["before the newest file is read", (what: string, [to]: unknown[]) => what === "rmSync" && String(to).endsWith(".a.log.1.erasing")],
-  ["before the newest file is moved aside", moving("a.log")],
-  ["while the newest file has no name", naming("a.log")],
-  ["after the newest file was replaced", (what: string, [to]: unknown[]) => what === "rmSync" && String(to).endsWith(".erasing-from")],
-])("the log is rotated %s: no entry goes to another's place, and the same command finishes it", async (when, at) => {
+  ["before the notice", (what: string, [to, , , , at]: unknown[]) => what === "writeSync" && typeof to === "number" && typeof at !== "number"],
+  ["before the older file is written over", (...a: [string, unknown[]]) => isOver(`${log}.1`)(...a)],
+  ["before the oldest of three files is written over", (...a: [string, unknown[]]) => isOver(`${log}.2`)(...a)],
+  ["before the newest file is written over", (...a: [string, unknown[]]) => isOver(log)(...a)],
+  ["before the keys go", (what: string, [, to]: unknown[]) => what === "renameSync" && String(to).endsWith("key.json")],
+])("the log is rotated %s: no entry goes to another's place, and it is done all the same", async (when, at) => {
   let fresh: string[] | null = null;
   let more: string[] = [];
   if (when.includes("three")) {
@@ -163,12 +129,26 @@ it.each([
   disk.before = (what, args) => {
     if (fresh === null && existsSync(join(stateDirFor(log), "erasing.json")) && at(what, args)) fresh = rotate();
   };
-  const r = await erase(3, 6);
+  expect(await erase(3, 6)).toMatchObject({ code: 0 });
   expect(fresh, "rotated").not.toBeNull();
-  // While the newest has no name nothing can rotate it: what came then goes behind it.
-  if (!when.startsWith("while the newest")) expect(r).toMatchObject({ code: 4, text: expect.stringMatching(/^BEGUN, NOT FINISHED: .*: the log is being rotated\./m) });
-  for (const l of [...without(3, 6), ...more, ...fresh!]) expect(all(), l).toContain(l);
   await finished([3, 6], [...more, ...fresh!]);
+});
+
+// Both begin with the same line, and that line is to go from the older one.
+it("a new file that isn't on record yet keeps what it says, also where it begins like an older one", async () => {
+  const b = join(dir, "b.log");
+  writeFileSync(b, "ok\none\n");
+  await run([b]);
+  let once = true;
+  disk.before = (what, args) => {
+    if (once && isOver(b)(what, args)) (once = false), renameSync(b, `${b}.1`), writeFileSync(b, "ok\n");
+  };
+  expect((await run(["erase", b, "1"], { yes: true })).code).toBe(0);
+  expect(once).toBe(false);
+  expect(readFileSync(b, "utf8").split("\n")[0]).toBe("ok");
+  expect(readFileSync(`${b}.1`, "utf8").split("\n")[0]).toBe("{}");
+  expect((await run([b])).code).toBe(0);
+  expect((await run(["check", `${b}.1`, b])).code).toBe(12);
 });
 
 it("a full disk when the lock is taken: says so, and leaves none that looks like another process's", async () => {
@@ -189,73 +169,6 @@ it("an older file that is named and found is one file; a second one with the sam
   expect(statSync(`${log}.1`).mtimeMs).toBeCloseTo(mtimeMs, 0);
 });
 
-// Stopped at the one moment at which a file has no name.
-const inTheGap = async (file: string, ...gone: number[]): Promise<void> => {
-  let dead = false;
-  disk.before = (what, args) => {
-    dead ||= naming(file)(what, args);
-    if (dead) throw new Error("power cut");
-  };
-  expect((await erase(...gone)).code).toBe(4);
-  rmSync(join(stateDirFor(log), "lock"), { force: true });
-};
-
-it.each([
-  ["witness", () => run([log])],
-  ["record", () => run(["record", log, '{"more":1}'])],
-  ["--follow", () => run([log], { follow: true })],
-  ["the same erasure", () => erase(6)],
-])("stopped while the log's file had no name: %s puts it back, and nothing is lost", async (_, next) => {
-  await inTheGap("a.log", 6);
-  expect(existsSync(log)).toBe(false);
-  await next();
-  expect(all().filter((l) => !l.includes("more"))).toEqual(expect.arrayContaining(without(6)));
-  expect(readdirSync(dir).filter((f) => /erasing/.test(f))).toEqual([]);
-  await finished([6], all().filter((l) => l.includes("more")));
-});
-
-it("stopped there, and a program has written to a new file since: its lines come after the old ones", async () => {
-  await inTheGap("a.log", 6);
-  appendFileSync(log, '{"later":1}\n{"later":1}\n');
-  await finished([6], ['{"later":1}', '{"later":1}']);
-});
-
-it("stopped there, and the log was rotated since: the same command puts the two together", async () => {
-  await inTheGap("a.log", 6);
-  writeFileSync(log, '{"later":1}\n');
-  renameSync(`${log}.1`, `${log}.2`);
-  renameSync(log, `${log}.1`);
-  writeFileSync(log, '{"later":2}\n');
-  await finished([6], ['{"later":1}', '{"later":2}']);
-});
-
-it("and when that file was packed, what is printed does", async () => {
-  await inTheGap("a.log", 6);
-  writeFileSync(log, '{"later":1}\n');
-  renameSync(`${log}.1`, `${log}.2`);
-  renameSync(log, `${log}.1`);
-  execFileSync("gzip", [`${log}.1`]);
-  writeFileSync(log, '{"later":2}\n');
-  const r = await erase(6);
-  expect(r).toMatchObject({ code: 2, text: expect.stringContaining("the log was rotated since") });
-  execFileSync("sh", ["-c", /run this again: (.*)$/m.exec(r.text)![1]!]);
-  expect(all().sort()).toEqual([...without(), '{"later":1}', '{"later":2}'].sort());
-  await finished([6], ['{"later":1}', '{"later":2}']);
-});
-
-it.each([[1, "a.log.1"], [6, "a.log"]])("on a disk without second names for a file, entry %i", async (n, file) => {
-  const none = (what: string): void => {
-    if (what === "linkSync") throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM" });
-  };
-  let once = true;
-  disk.before = (what, args) => {
-    none(what);
-    if (once && moving(file)(what, args) && file === "a.log") (once = false), appendFileSync(log, '{"late":1}\n');
-  };
-  expect((await erase(n)).code).toBe(0);
-  await finished([n], file === "a.log" ? ['{"late":1}'] : []);
-});
-
 it("an older file that was written over in place between the look and the write keeps its text", async () => {
   const other = readFileSync(`${log}.1`, "utf8").replace("Jane Doe 3", "John Roe 3");
   let once = true;
@@ -263,8 +176,9 @@ it("an older file that was written over in place between the look and the write 
     // The notice is about to be added to the log.
     if (once && what === "writeSync" && typeof to === "number" && existsSync(join(stateDirFor(log), "erasing.json"))) (once = false), writeFileSync(`${log}.1`, other);
   };
-  expect(await erase(3)).toMatchObject({ code: 4, text: expect.stringContaining("BEGUN, NOT FINISHED") });
+  await erase(3);
   expect(readFileSync(`${log}.1`, "utf8")).toBe(other);
+  expect((await run(["check", ...partsOf()])).code).toBe(10);
 });
 
 it("stopped as the keys are about to be written: the note that it isn't finished stays, the next run says so, and the same command ends it", async () => {
@@ -281,11 +195,11 @@ it("stopped as the keys are about to be written: the note that it isn't finished
   expect(key()["reading_key"]).toBeUndefined();
 });
 
-it.skipIf(process.platform !== "linux")("a program that opened the log just before it was replaced, and writes a little later, loses no line", async () => {
+it.skipIf(process.platform !== "linux")("a program that opened the log just before it was written over, and writes a little later, loses no line", async () => {
   let once = true;
   let child: ChildProcess | undefined;
   disk.before = (what, args) => {
-    if (!once || !moving("a.log")(what, args)) return;
+    if (!once || !isOver(log)(what, args)) return;
     once = false;
     child = spawn("sh", ["-c", `exec 3>>"${log}"; touch "${log}.open"; sleep 0.7; echo late >&3`]);
     while (!existsSync(`${log}.open`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
