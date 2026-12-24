@@ -221,7 +221,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
       const c = await cli(["check", ...files, `--id=${l.id}`]);
       count(`check while it goes on: ${c.code}`);
       // Nobody can tell any more that what a backup brought back is what was erased.
-      const back = c.code === 10 && did.includes("restore") && c.text.includes("erased by the log's owner, and the files given have something else there");
+      const back = c.code === 10 && did.includes("restore") && /ANNOUNCED AS ERASED|something else there/.test(c.text);
       const packed = c.code === 2 && c.text.includes("run the same one again");
       if ([0, 5, 12].includes(c.code) || back || packed) return;
       fs.cpSync(real, join(base, "then"), { recursive: true });

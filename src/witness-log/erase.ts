@@ -58,9 +58,12 @@ export async function erase(o: Erase): Promise<number> {
   try {
     finishWriting(dir, [path, ...rotatedFiles(path).map((f) => f.path), ...o.older]);
     // Rotated a moment ago: its program may still write to the file before.
-    const st = statSync(path, { bigint: true, throwIfNoEntry: false });
-    const since = Date.now() - Number(st?.birthtimeMs ?? 0);
-    if (st !== undefined && since < ROTATE_GRACE_MS && readPlace(dir, loadIdentity(dir)).file !== fileId(st)) await sleep(ROTATE_GRACE_MS - Math.max(0, since));
+    const { file } = readPlace(dir, loadIdentity(dir));
+    const isNew = (): boolean => {
+      const st = statSync(path, { bigint: true, throwIfNoEntry: false });
+      return st !== undefined && fileId(st) !== file && Date.now() - Number(st.birthtimeMs) < ROTATE_GRACE_MS;
+    };
+    for (let i = 0; i * SETTLE_MS < ROTATE_GRACE_MS && isNew(); i++) await sleep(SETTLE_MS);
   } catch (e) {
     lock.release();
     throw e;
