@@ -137,7 +137,7 @@ export async function erase(o: Erase): Promise<number> {
         // While the files are being exchanged nothing says that the log was changed: the next run
         // compares it anew.
         const { exit = EXIT.unreadable, message } = [EXIT.changed, EXIT.shorter].includes((e as WitnessLogError).exit as 10) ? moved({ file: path }) : (e as Partial<WitnessLogError> & Error);
-        throw new WitnessLogError(exit, `BEGUN, NOT FINISHED: ${message.replace(/\.$/, "")}. When that is put right, run the same again: it goes on where it stopped.`);
+        throw new WitnessLogError(exit, `BEGUN, NOT FINISHED: ${message.includes("\n") || message.includes("run this again: ") ? `${message}\n` : `${message.replace(/\.$/, "")}. `}When that is put right, run the same again: it goes on where it stopped.`);
       }
     } else writeErasing(dir, []);
 

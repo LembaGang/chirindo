@@ -18,6 +18,8 @@ export interface OnRecord {
   written: bigint | undefined; // when the current file was written last, before it was read
   alone: boolean; // and no older file at that same time
   contents(from: number, to: number): HashList;
+  // A file's entries, of which the first is entry `first`, by the hashes that are on record for them.
+  asKept(e: Entries, first: number): HashList;
 }
 
 export interface Reading {
@@ -115,7 +117,7 @@ export class Beside {
   isPart(f: Pick<Rotated, "path">, i: number): boolean {
     const e = this.entries(f);
     const { from, to } = this.parts[i]!;
-    return e !== null && e.length === to - from && e.kept(from + 1, this.on.logId).bytes.equals(this.on.contents(from, to).bytes);
+    return e !== null && e.length === to - from && this.on.asKept(e, from + 1).bytes.equals(this.on.contents(from, to).bytes);
   }
 
   // Whether a file can be the one that was read last.
@@ -129,7 +131,7 @@ export class Beside {
   private isLate(f: Pick<Rotated, "path">, i: number): boolean {
     const e = this.entries(f);
     const { from, to } = this.parts[i]!;
-    return e !== null && e.length > to - from && e.kept(from + 1, this.on.logId).sameUpTo(this.on.contents(from, to)) === to - from && !this.files.some((g) => g.path !== f.path && this.isPart(g, i));
+    return e !== null && e.length > to - from && this.on.asKept(e, from + 1).sameUpTo(this.on.contents(from, to)) === to - from && !this.files.some((g) => g.path !== f.path && this.isPart(g, i));
   }
 
   // Finds these files, oldest first, among the parts on record before number `end`. `odd`: one
@@ -258,7 +260,7 @@ export class Beside {
     // One for which every file on record is still there comes before those for which some are gone,
     // unless these take in what was written since: many rotations delete the oldest file. In a
     // copy made elsewhere the times say nothing.
-    if (left[0]?.missing === 0) left = left.filter((r) => r.missing === 0 || (this.on.here && r.fresh.some((f) => f !== byId && (latest(f) >= since || (goesOn && this.asLast(f))))));
+    if (left[0]?.missing === 0) left = left.filter((r) => r.missing === 0 || (this.on.here && r.fresh.some((f) => f !== byId && (latest(f) >= since || (goesOn && !r.turned && this.asLast(f))))));
     // What is on record is new again, or stands in the file and in its copy, only in a log that
     // says things twice.
     const more = goesOn ? rest.slice(seg.length) : rest;

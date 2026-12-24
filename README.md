@@ -204,7 +204,7 @@ still be checked. This lets you remove the content; whether that is enough where
   and lines that other programs add at that moment stay.
 - **Killed at the one moment at which a file has no name:** a file is never written over. It is moved aside, to `.agent.log.<number>.erasing-from` beside it, and the new
   one gets its name. A process that is killed between those two steps leaves the log's file under that name. Nothing is lost. The next `erase`, `chirindo witness agent.log`, `record` or `--follow`
-  puts it back, and if the log was rotated since, `erase` prints the command that puts the two files together.
+  puts it back. If the log was rotated since, `erase` puts the two files together itself, or prints the command that does.
 - **When the log is written by another user:** `erase` needs a user who may also write the log and its folder. Without that it stops before anything is gone.
   Name older files that aren't beside the log yourself, with `--rotated <file>`.
 - **Two things it refuses:** an entry that has no receipt yet, and the lines that end a log, name the one before it or announce erasures.

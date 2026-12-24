@@ -607,7 +607,7 @@ describe("which files belong to a log, after a gap", () => {
         if (op.startsWith("rotate")) shift(), writeFileSync(log, "");
         if (op === "move") moveAll();
         if (op.endsWith("put")) put(1 + rnd(3));
-        await pause(2);
+        await pause(); // longer than the tick within which a time says nothing
         if (rnd(4) === 0) continue;
         let r = await run([log]);
         if (r.code === 2) asked++, did.push("asked"), (r = await run([log], {}, said(r.err)[0]));

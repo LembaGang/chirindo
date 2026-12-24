@@ -525,7 +525,7 @@ export class LogWriter {
   private beside(files: readonly Rotated[]): Beside {
     const { size } = this.tree;
     const { start, starts, here, written, alone } = this.place;
-    return new Beside({ logId: this.logId, size, start, starts, here, written: written === undefined ? undefined : BigInt(written), alone: alone === true, contents: (from, to) => this.tree.contents(from, to) }, files);
+    return new Beside({ logId: this.logId, size, start, starts, here, written: written === undefined ? undefined : BigInt(written), alone: alone === true, contents: (from, to) => this.tree.contents(from, to), asKept: (e, first) => this.olderAsKept(e, first) }, files);
   }
 
   // Refuses files with --rotated that can't be meant.
@@ -904,13 +904,19 @@ export class LogWriter {
     return starts.flatMap((from, i) => {
       const to = starts[i + 1] ?? start;
       if (hashes.length === 0 || to - from !== hashes.length) return [];
-      const was = this.tree.contents(from, to);
-      const now = Buffer.from(hashes.kept(from + 1, this.logId).bytes);
-      // A line that a stopped erasure has put in already counts by its leaf.
-      const gone = hashes.erased(from + 1, this.logId);
-      for (const [n, { leaf }] of gone) if (this.tree.leaf(n - 1).equals(leaf)) was.at(n - 1 - from).copy(now, (n - 1 - from) * HASH);
-      return was.bytes.equals(now) ? [{ from, to, sure: gone.size > 0 }] : [];
+      return this.tree.contents(from, to).bytes.equals(this.olderAsKept(hashes, from + 1).bytes) ? [{ from, to, sure: hashes.erased(from + 1, this.logId).size > 0 }] : [];
     });
+  }
+
+  // An older file's entries by the hashes that are on record for them, when its first is entry
+  // `first`. A line that a stopped erasure has put in already counts by its leaf.
+  private olderAsKept(e: Entries, first: number): HashList {
+    const kept = e.kept(first, this.logId);
+    const gone = [...e.erased(first, this.logId)].filter(([n, { leaf }]) => n <= this.tree.size && this.tree.leaf(n - 1).equals(leaf));
+    if (gone.length === 0) return kept;
+    const out = Buffer.from(kept.bytes);
+    for (const [n] of gone) this.tree.contents(n - 1, n).at(0).copy(out, (n - first) * HASH);
+    return new HashList(out);
   }
 
   // The parts that say exactly what this one does, itself included.

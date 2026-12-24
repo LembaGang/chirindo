@@ -199,6 +199,21 @@ describe("which of the files are the log's", () => {
     expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.1.gz`) });
     expect((await run([log], {}, [`${log}.1.gz`])).text).toContain("WITNESSED: 3 entries");
   });
+  // Whether this file is the older one or the newest can't be known: nothing in it or about it says so.
+  it("in a log that says one thing only, whose oldest file was deleted, it is asked about", async () => {
+    const log = join(mkdtempSync(join(root, "t-")), "agent.log");
+    writeFileSync(log, "ok\nok\n");
+    await run([log]);
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, "ok\nok\n");
+    await run([log]);
+    execFileSync("gzip", ["-f", log]);
+    renameSync(`${log}.gz`, `${log}.1.gz`);
+    rmSync(`${log}.1`);
+    writeFileSync(log, "ok\nok\nok\n");
+    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining('it isn\'t certain which files belong to it: "agent.log.1.gz"') });
+  });
+
   it("another agent's log beside an empty one isn't asked about", async () => {
     const log = join(mkdtempSync(join(root, "t-")), "agent.log");
     writeFileSync(log.replace("agent.log", "agent-2.log"), "x\n");

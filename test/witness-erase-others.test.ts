@@ -220,11 +220,21 @@ it("stopped there, and a program has written to a new file since: its lines come
   await finished([6], ['{"later":1}', '{"later":1}']);
 });
 
-it("stopped there, and the log was rotated since: what is printed puts the two together", async () => {
+it("stopped there, and the log was rotated since: the same command puts the two together", async () => {
   await inTheGap("a.log", 6);
   writeFileSync(log, '{"later":1}\n');
   renameSync(`${log}.1`, `${log}.2`);
   renameSync(log, `${log}.1`);
+  writeFileSync(log, '{"later":2}\n');
+  await finished([6], ['{"later":1}', '{"later":2}']);
+});
+
+it("and when that file was packed, what is printed does", async () => {
+  await inTheGap("a.log", 6);
+  writeFileSync(log, '{"later":1}\n');
+  renameSync(`${log}.1`, `${log}.2`);
+  renameSync(log, `${log}.1`);
+  execFileSync("gzip", [`${log}.1`]);
   writeFileSync(log, '{"later":2}\n');
   const r = await erase(6);
   expect(r).toMatchObject({ code: 2, text: expect.stringContaining("the log was rotated since") });

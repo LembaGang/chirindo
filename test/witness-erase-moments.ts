@@ -14,11 +14,12 @@ import { basename, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { loadIdentity, stateDirFor } from "../src/witness-log/state.js";
+import { keptEntries } from "../src/witness-log/store.js";
 import { hurry, type Seen } from "./witness-rotation-ways.js";
 import { startFakeWitness } from "./witness-fake.js";
 
-export const WHERE = ["current", "older", "packed", "both forms", "both files", "no line break"] as const;
-export const EVENTS = ["kill", "kill in the write", "full from here on", "full once", "line", "rotate", "rotate, create", "rotate, write", "pack", "rotate and pack"] as const;
+export const WHERE = ["current", "older", "packed", "both forms", "both files", "no line break", "a link"] as const;
+export const EVENTS = ["kill", "kill in the write", "full from here on", "full once", "line", "rotate", "rotate, create", "rotate, write", "write, rotate, write", "pack", "rotate and pack"] as const;
 type Event = (typeof EVENTS)[number];
 
 const real = { ...fs };
@@ -95,11 +96,12 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
   };
   const packed = (): void => {
     const f = files().filter((x) => number(x) > 0 && !x.endsWith(".gz")).at(-1);
-    if (f === undefined || real.existsSync(join(dir, `${f}.gz`))) return;
+    if (f === undefined || real.existsSync(join(dir, `${f}.gz`)) || real.lstatSync(join(dir, f)).isSymbolicLink()) return;
     execFileSync("gzip", ["-f", join(dir, f)]);
   };
   now.others = (event) => {
     if (event === "line") more();
+    if (event === "write, rotate, write") more(), rotate(), more();
     if (event.startsWith("rotate")) rotate();
     if (event === "rotate, create") real.appendFileSync(log, "", { mode: 0o600 });
     if (event === "rotate, write") more();
@@ -127,6 +129,7 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
       await run([log]);
       if (c.where === "packed") packed();
       if (c.where === "both forms") execFileSync("gzip", ["-k", `${log}.1`]);
+      if (c.where === "a link") real.mkdirSync(join(dir, "disk2")), real.renameSync(`${log}.1`, join(dir, "disk2", "a")), real.symlinkSync(join("disk2", "a"), `${log}.1`);
     }
     if (c.where === "no line break") real.appendFileSync(log, '{"half":');
     const gone = c.where === "both files" ? [2, 9] : [2];
@@ -146,7 +149,15 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
       const printed = /run this again: (.*&& rm .*)$/m.exec(text)?.[1];
       if (printed !== undefined) execFileSync("sh", ["-c", printed]), did.push("did as printed");
       const ways = [...text.matchAll(/chirindo witness \S+((?: --rotated \S+)+)/g)].map((m) => m[1]!.split(" --rotated ").slice(1)).sort((a, b) => b.length - a.length);
-      if (ways[0] !== undefined) did.push(`named ${ways[0].map((f) => basename(f)).join()}: ${(await run([log], {}, ways[0])).code}`);
+      // Every line is on record already: then nothing came in between.
+      const plain = files().filter((f, _, l) => !(f.endsWith(".gz") && l.includes(f.slice(0, -3)))).map((f) => join(dir, f)).filter((f) => real.existsSync(f));
+      const lines = plain.reduce((n, f) => n + (f.endsWith(".gz") ? gunzipSync(real.readFileSync(f)) : real.readFileSync(f)).toString("utf8").split("\n").filter((l) => l !== "").length, 0);
+      if (ways[0] !== undefined && /If nothing was rotated/.test(text) && lines === keptEntries(stateDirFor(log))) {
+        const away = real.mkdtempSync(join(root, "away-"));
+        for (const f of files().filter((x) => x !== "agent.log")) real.renameSync(join(dir, f), join(away, f));
+        did.push(`none came between: ${(await run([log])).code}`);
+        for (const f of real.readdirSync(away)) real.renameSync(join(away, f), join(dir, f));
+      } else if (ways[0] !== undefined) did.push(`named ${ways[0].map((f) => basename(f)).join()}: ${(await run([log], {}, ways[0])).code}`);
     };
     for (let k = 0; ; k++) {
       const hit = c.hits[k];

@@ -4,7 +4,8 @@
 //
 //   .agent.log.erasing                 the new file, and a second name of it once it is in place
 //   .agent.log.<bytes>.erasing-from    the old one, of which the first <bytes> are in the new one
-//   .agent.log.<n>.erasing-next        what a program made at the log's path in between, in order
+//   .agent.log.<n>.erasing-next        what a program made at the log's path in between, in order:
+//                                      from 1 on what was rotated again by then, from 1000 on the rest
 //
 // A file is never written over: another one could have come to its name a moment ago. It is
 // moved to a name beside it, looked at there, and the new one gets the name only while that is
@@ -16,7 +17,7 @@ import { appendFileSync, existsSync, linkSync, lstatSync, readFileSync, readdirS
 import { basename, dirname, join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { ERASED_TYPE } from "./erased.js";
-import { fileId, hasOlderName, readable, rotatedFiles } from "./files.js";
+import { fileId, hasOlderName, later, readable, rotatedFiles, surelyOurs, type Rotated } from "./files.js";
 import { olderFiles } from "./older.js";
 import { inCommand, quoted } from "./say.js";
 import { EXIT, WitnessLogError, flushFolder, hasState, realPath, stateDirFor, writeLike } from "./state.js";
@@ -60,13 +61,26 @@ function foldersOf(log: string, more: readonly string[]): string[] {
   return [...new Set([own, ...deeper, ...[log, ...more].map((f) => dirname(realOf(f)))])];
 }
 
+// Older files that are only a link to another place, which has nothing there while a file is away.
+function linksOf(log: string): string[] {
+  const list = (dir: string): string[] => {
+    try {
+      return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isSymbolicLink() && hasOlderName(log, e.name) ? [join(dir, e.name)] : []));
+    } catch {
+      return []; // not ours to read
+    }
+  };
+  return foldersOf(log, []).flatMap(list);
+}
+
 // What is there under those names, for the log and its older files. A file that has a private
 // folder of its own is another log, whatever its name.
 function leftOf(log: string, more: readonly string[]): Left[] {
   const real = realOf(log);
-  const named = new Set(more.map((f) => realOf(f)));
+  const others = [...more, ...linksOf(log)];
+  const named = new Set(others.map((f) => realOf(f)));
   const out = new Map<string, Left>();
-  for (const dir of foldersOf(log, more)) {
+  for (const dir of foldersOf(log, others)) {
     let names: string[] = [];
     try {
       names = readdirSync(dir);
@@ -119,7 +133,7 @@ function put(from: string, to: string): boolean {
 // has the next higher number by now.
 function place(from: string, l: Left): string {
   if (l.isLog) {
-    for (let n = Math.max(0, ...l.next.map((p) => p.n)) + 1; !put(from, l.file); n++) {
+    for (let n = Math.max(999, ...l.next.map((p) => p.n)) + 1; !put(from, l.file); n++) {
       const path = pieceName(l.file, "next", n);
       try {
         renameSync(l.file, path);
@@ -159,6 +173,7 @@ export function exchange(log: string, file: string, id: string, had: number, byt
   writeLike(file, fresh, bytes);
   const now = fileId(statOf(fresh)!);
   const l: Left = { file, isLog: file === realOf(log), fresh, from: { path: pieceName(file, "from", had), had }, next: [] };
+  const older = new Set(l.isLog ? rotatedFiles(log).map((f) => f.id) : []);
   try {
     if (fileId(statOf(file)!) !== id) throw Object.assign(new Error("rotated"), { code: "ENOENT" });
     renameSync(file, l.from!.path);
@@ -170,6 +185,7 @@ export function exchange(log: string, file: string, id: string, had: number, byt
   try {
     if (fileId(statOf(l.from!.path)!) === id) {
       place(fresh, l);
+      strays(log, l, l.file, (f) => !older.has(f.id));
       flushFolder(file);
       return now;
     }
@@ -214,6 +230,7 @@ function settleOne(log: string, l: Left, more: readonly string[]): void {
       }
     }
   }
+  strays(log, l, to, surelyOurs);
   l.next.sort((a, b) => a.n - b.n);
   const pieces = [...(l.from === undefined ? [] : [l.from]), ...l.next];
   for (const p of pieces) if (!l.file.endsWith(".gz")) notWritten(p.path, l.file);
@@ -238,6 +255,30 @@ function textOf(path: string): Buffer {
   }
 }
 
+// While the log's file had no name a program can have made one, written to it and had it rotated: it
+// has an older file's name by now, and its lines come after those in the file `to`. The file that
+// was to take the log's place was made a moment before.
+function strays(log: string, l: Left, to: string, ours: (f: Rotated) => boolean): void {
+  if (!l.isLog || l.fresh === undefined) return;
+  const files = rotatedFiles(log);
+  const at = files.find((f) => f.path === to);
+  const own = [l.fresh, l.from?.path, to].map((p) => (p === undefined ? undefined : statOf(p)?.ino));
+  const made = madeSince(log, existsSync(l.fresh) ? l.fresh : to).filter((f) => ours(f) && !own.includes(f.ino) && (at === undefined || later(at, f)));
+  let n = Math.max(0, ...l.next.filter((p) => p.n < 1000).map((p) => p.n));
+  for (const f of made.sort((a, b) => (later(a, b) ? 1 : -1))) {
+    const path = pieceName(l.file, "next", ++n);
+    renameSync(f.path, path);
+    l.next.push({ path, had: 0, n });
+  }
+}
+
+// The older files that didn't exist when `fresh` was made, and that aren't on record.
+function madeSince(log: string, fresh: string): Rotated[] {
+  const since = statOf(fresh)!.birthtimeNs;
+  const known = new Set(olderFiles(log).map((f) => resolve(f)));
+  return since === 0n ? [] : rotatedFiles(log).filter((f) => !f.path.endsWith(".gz") && BigInt(f.id.split(".")[1]!) >= since && !known.has(f.path));
+}
+
 function putBack(log: string, l: Left): string {
   const from = l.from!.path;
   if (l.isLog) {
@@ -245,7 +286,8 @@ function putBack(log: string, l: Left): string {
     if (existsSync(l.file)) notWritten(l.file, l.file);
     const since = statOf(from)!.ctimeNs;
     const known = new Set(olderFiles(log).map((f) => resolve(f)));
-    const newer = rotatedFiles(log).filter((f) => f.mtime > since && !known.has(f.path) && readable(f.path).length > 0);
+    const made = new Set((l.fresh === undefined ? [] : madeSince(log, l.fresh)).filter(surelyOurs).map((f) => f.path));
+    const newer = rotatedFiles(log).filter((f) => f.mtime > since && !known.has(f.path) && !made.has(f.path) && readable(f.path).length > 0);
     if (newer.length > 0) {
       const { path } = newer[0]!;
       throw new WitnessLogError(EXIT.usage, `NOT DONE: an erasure was stopped at the one moment at which ${quoted(basename(l.file))} had no name, and the log was rotated since. What the file held then is in ${quoted(from)}, and ${quoted(basename(path))} goes on from it. Put the two together and run this again: ${path.endsWith(".gz") ? `gzip -c ${inCommand(from)} | cat - ${inCommand(path)}` : `cat ${inCommand(from)} ${inCommand(path)}`} > ${inCommand(`${path}.new`)} && mv ${inCommand(`${path}.new`)} ${inCommand(path)} && rm ${inCommand(from)}`);

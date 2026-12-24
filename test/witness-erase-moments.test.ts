@@ -26,8 +26,8 @@ afterAll(() => {
 
 const wrong = async (c: Case): Promise<string | null> => (await oneErasure(c, w, root)).wrong;
 
-it.each<Case["hits"][number]["event"]>(["kill", "full once", "line", "rotate, write", "rotate and pack"])("%s, before each write in turn", async (event) => {
-  for (const where of event === "kill" || event === "rotate and pack" ? (["current", "packed"] as const) : (["current"] as const)) {
+it.each<Case["hits"][number]["event"]>(["kill", "full once", "line", "rotate, write", "write, rotate, write", "rotate and pack"])("%s, before each write in turn", async (event) => {
+  for (const where of ["kill", "write, rotate, write", "rotate and pack"].includes(event) ? (["current", "packed"] as const) : (["current"] as const)) {
     let at = 0;
     for (; ; at++) {
       const r = await oneErasure({ where, hits: [{ event, at }], between: ["nothing"] }, w, root);
@@ -37,6 +37,21 @@ it.each<Case["hits"][number]["event"]>(["kill", "full once", "line", "rotate, wr
     expect(at).toBeGreaterThan(10);
   }
 }, 120_000);
+
+it("the older file is a link to another place", async () => {
+  for (let at = 0; ; at++) {
+    const r = await oneErasure({ where: "a link", hits: [{ event: "kill", at }], between: ["nothing"] }, w, root);
+    expect(r.wrong, `write ${at}`).toBeNull();
+    if (!r.reached) break;
+  }
+}, 60_000);
+
+// What a line that a stopped erasure has put in took the place of is on record: that file isn't
+// new, also when the erasure of another file is still to come.
+it("stopped between two files, and the log is rotated and empty", async () => {
+  const c: Case = { where: "both files", hits: [{ event: "rotate, create", at: 13 }, { event: "pack", at: 19 }, { event: "full from here on", at: 23 }], between: ["witness", "nothing", "rotate and pack"] };
+  for (let at = 8; at < 24; at++) expect(await wrong({ ...c, hits: [{ event: "rotate, create", at }, ...c.hits.slice(1)] }), `write ${at}`).toBeNull();
+}, 60_000);
 
 it("stopped twice, with a rotation in between", async () => {
   for (let at = 8; at < 24; at++) for (const between of ["rotate", "rotate and pack"] as const) {
