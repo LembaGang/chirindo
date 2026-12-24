@@ -46,6 +46,8 @@ export const byAge = (a: Rotated, b: Rotated): number => (later(a, b) ? 1 : late
 const US = 1_000n;
 const near = (t: bigint, unit: bigint): boolean => (t + US) % unit <= 2n * US;
 const latest = ({ mtime: t }: Rotated): bigint => t + US + (near(t, 1_000_000n * US) ? 2_000_000n * US : near(t, 1_000n * US) ? 1_000n * US : 0n);
+// The earliest: Node rounds to the nearest millisecond.
+const earliest = ({ mtime: t }: Rotated): bigint => t - US - (near(t, 1_000n * US) ? 500n * US : 0n);
 
 // Whether a file's time can say when its last line was written: a packer that doesn't keep
 // that leaves the time at which it packed.
@@ -314,15 +316,16 @@ export class Beside {
     return files.slice(fit.at(-1), most).some(twice) ? null : most;
   }
 
-  // Whether a file was written after the record was, as far as its time can say that.
+  // Whether a file was written after the record was, as far as its time can say that. One that was
+  // packed within a tick of the disk's clock has one time for both.
   private wasSince(f: Rotated): boolean {
-    return this.on.here && this.seenAt > 0n && timeKept(f) && latest(f) >= this.seenAt;
+    return this.on.here && this.seenAt > 0n && (timeKept(f) || f.id.endsWith(`.${f.mtime}`)) && latest(f) >= this.seenAt;
   }
 
   // Whether a file was written last when the current one was, before the record was written.
   private asLast(f: Rotated): boolean {
     const { written } = this.on;
-    return written !== undefined && f.mtime <= written + US && latest(f) >= written;
+    return written !== undefined && earliest(f) <= written && latest(f) >= written;
   }
 
   // Whether the files' times allow that the first `n` of these are on record, and that the next one
@@ -332,7 +335,7 @@ export class Beside {
     return this.on.here && this.on.written !== undefined && files.every((f, i) => {
       if (f === undefined || !timeKept(f)) return false;
       const after = latest(f) >= this.seenAt;
-      return i < n ? f.mtime <= this.seenAt + US && (f.mtime !== this.on.written || files.some((g) => g !== f && g?.mtime === f.mtime)) : i === n ? this.asLast(f) || after : after;
+      return i < n ? earliest(f) <= this.seenAt && (f.mtime !== this.on.written || files.some((g) => g !== f && g?.mtime === f.mtime)) : i === n ? this.asLast(f) || after : after;
     });
   }
 
