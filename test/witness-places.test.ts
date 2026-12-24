@@ -261,3 +261,15 @@ it("each limit on what is handed over is named, and nothing before it is lost", 
   const doc = put(r.dir, "r.json", `{"a":"${"x".repeat(8 << 20)}"}`);
   expect(await cli(["verify", doc], {}, w, signer)).toMatchObject({ code: 4, first: expect.stringContaining("holds more than 8 MB") });
 }, 120_000);
+
+it("files after a broken one that are named in the wrong order, or of which one is missing, are told as that", async () => {
+  const r = rotated([texts(1, 3), texts(4, 6), texts(7, 9), texts(10, 12)], [3, 6, 9, 12]);
+  const [a, b, c, d] = r.paths as [string, string, string, string];
+  const broken = cut(a, lines(texts(1, 3)));
+  for (const [paths, what] of [[[broken, b, d], "entries 7 to 9"], [[broken, c, b, d], "oldest first, so: "], [[broken, d, b], "entries 7 to 9"]] as [string[], string][]) {
+    const x = await check(r, paths);
+    expect([4, 11], x.out).toContain(x.code);
+    expect(x.out).toContain(what);
+    expect(x.out).not.toContain("CHANGED");
+  }
+});

@@ -140,7 +140,7 @@ interface Facts {
   predecessor?: { log_id: string; confirmed: boolean; exit?: number; verdict?: Verdict };
   // Something couldn't be read or asked, so that there may be more to find.
   incomplete?: true;
-  // Nothing certain shows that the first entry given is number `first`.
+  // Where the entries given begin, or some of them, rests on the proof file's word.
   uncertain?: true;
 }
 
@@ -1202,6 +1202,8 @@ function arranged(files: readonly NamedFile[], some: readonly { file: NamedFile;
   return { order: [...order, ...files.map((f) => f.path).filter((p) => !order.includes(p) && !copies.some((c) => c.path === p))], parts, copies };
 }
 
+const OUT_OF_PLACE = "NOT CHECKED: the files don't fit as they were given, and each by itself does.";
+
 // The answer when each file fits by itself, and together they don't as they were given: some are
 // missing between them, or they were named in another order, or one was given twice. `given`: what
 // the receipts say of them as they were given.
@@ -1233,7 +1235,7 @@ async function apart(files: readonly NamedFile[], { order, parts, copies }: Laid
   const more = copies.map((c) => `${quoted(basename(c.path))} holds nothing but what ${quoted(basename(c.of))} begins with. It looks like an older copy of the same file: leave it out.`);
   const first: Found = gone.length > 0
     ? { exit: EXIT.shorter, verdict: "SHORTER", first: `SHORTER: ${and(gone)} of the log ${gone.length === 1 && !gone[0]!.startsWith("entries") ? "isn't" : "aren't"} in the files you gave, by what the proof file says of where each begins.${so}${all}`, more: ["Ask for the files that are missing, and check all of them together, oldest first.", ...more] }
-    : not(EXIT.unreadable, `the files don't fit as they were given, and each by itself does.${so}${copies.length > 0 ? ` ${more.join(" ")}` : ""}${all}${unlike ? rename : ""}`);
+    : not(EXIT.unreadable, `${OUT_OF_PLACE.slice("NOT CHECKED: ".length)}${so}${copies.length > 0 ? ` ${more.join(" ")}` : ""}${all}${unlike ? rename : ""}`);
   const main = runs[0]!;
   const others = runs.flatMap((r) => r.seen.found).filter((f) => f.exit === EXIT.changed || f.first.startsWith(`${BUT}NOT ERASED`));
   const erased = runs.flatMap((r) => r.seen.facts.erased ?? []);
@@ -1306,7 +1308,7 @@ async function aroundBroken(files: readonly NamedFile[], judged: (some: readonly
     } else {
       runs.push(run, ...others);
       const changed = found.filter((f) => f.exit === EXIT.changed);
-      if (facts.uncertain === true || place.told !== undefined) seen.found.push(...found.filter((f) => f.exit === EXIT.shorter).map((f) => ({ ...f, first: f.first.replace(/^SHORTER:/, `SHORTER, in ${names}:`) })));
+      if (facts.uncertain === true || place.told !== undefined) seen.found.push(...found.filter((f) => f.exit === EXIT.shorter || f.exit === EXIT.usage || f.first.startsWith(OUT_OF_PLACE)).map((f) => ({ ...f, first: f.first.replace(/^(SHORTER|NOT CHECKED):/, `$1, in ${names}:`) })));
       seen.found.push(...changed.map((f) => ({ ...f, first: f.first.replace(/^CHANGED:/, `CHANGED, in ${names}:`) })));
       const last = reaches(place.at, through);
       if (!place.changed && place.told === undefined) seen.notes.push(last >= place.at.first ? `In ${names}: ${range(place.at.first, last)} ${place.at.first === last ? "is" : "are"} what the witness saw.` : `Nothing in ${names} was compared: no receipt reaches it.`);
