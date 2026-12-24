@@ -266,6 +266,10 @@ function addRows(d: Dice, t: Truth, rows: (object | string)[], lines: readonly s
       () => JSON.parse(announce(t, [row(t, m, sha256("no such leaf"))])) as object,
     ]),
   ];
+  // Notices that no entry of the log has.
+  if (d.often(0.5)) lines.forEach((x, i) => {
+    if (isEmpty(x) && i < l.tree.size) rows.push(JSON.parse(announce(t, [row(t, i + 1)])) as object);
+  });
   while (d.often(0.6)) rows.splice(1 + d.below(rows.length), 0, d.of(strange)());
 }
 

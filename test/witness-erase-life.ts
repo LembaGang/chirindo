@@ -207,7 +207,14 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
       if (how.by === "logrotate" && (keep || how.compress === "")) stay = true;
       await sh("gzip", [...(keep ? ["-k"] : []), pick(["-1", "-9"]), pick(f)]);
     },
-    "save by rename": (l) => quiet(() => (fs.existsSync(l.path) ? sh("sh", ["-c", 'cp -p "$0" "$0.swp" && cmp -s "$0" "$0.swp" && mv "$0.swp" "$0"', l.path]) : Promise.resolve())),
+    // What is added between an editor's look and its rename is lost, a notice too: it is quick here.
+    "save by rename": (l) => quiet(async () => {
+      if (!fs.existsSync(l.path)) return;
+      const swp = `${l.path}.swp`;
+      await sh("cp", ["-p", l.path, swp]);
+      if (fs.statSync(l.path).size === fs.statSync(swp).size) fs.renameSync(swp, l.path);
+      else fs.rmSync(swp);
+    }),
     restore: async (l) => {
       const f = l.files().filter((x) => x !== l.path);
       if (rotated || f.length === 0) return;
