@@ -25,6 +25,8 @@ export interface FakeWitness {
   // Answers a request in the witness's place.
   instead: ((q: Asked) => { status: number; body: unknown; headers?: Record<string, string> } | undefined) | undefined;
   sign(kid: string, session: string, count: number, root: string, at?: string): WitnessReceipt;
+  // Any receipt under the witness's key, one that no honest witness would sign too.
+  signed(r: Record<string, string>): WitnessReceipt;
   // The receipt lists asked for since the last call.
   lists(): (string | null)[];
   close(): void;
@@ -75,6 +77,9 @@ export async function startFakeWitness(name = "headlessoracle.com"): Promise<Fak
     instead: undefined,
     sign(kid, session, count, root, at = new Date().toISOString()) {
       const r = { type: "witness.checkpoint/1", witness: name, received_at: at, kid, session_id: session, count: String(count), last_entry_hash: root, checkpoint_ts: at, checkpoint_sha256: `sha256:${createHash("sha256").update(root).digest("hex")}`, fork: "false", public_key_id: "key_2026_v1" };
+      return w.signed(r);
+    },
+    signed(r) {
       return { ...r, signature: sign(null, jcsBytes(r), privateKey).toString("hex") };
     },
     lists() {

@@ -2,12 +2,14 @@
 // the same, a copy that was emptied, copies that still hold what was erased, tens of thousands of
 // entries to erase at once, and what a stopped run has left.
 
-import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { erasedLine } from "../src/witness-log/erased.js";
+import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
 import { loadIdentity, readErasing, stateDirFor, writeErasing } from "../src/witness-log/state.js";
 import { contentHash } from "../src/witness-log/tree.js";
 import { sealedLeaf } from "../src/witness-log/seal.js";
@@ -239,5 +241,107 @@ describe("an erasure that is under way or done", () => {
       process.umask(was);
     }
     expect(statSync(log).mode & 0o777).toBe(0o664);
+  });
+});
+
+describe("what a receipt is asked for, and what is taken", () => {
+  it("a witness's answer that doesn't fit, in a log long enough to be sealed: every later run stops too", async () => {
+    const f = await startFakeWitness();
+    const go = async (log: string): Promise<{ code: number; text: string }> => run([log], { witness: f.url, "witness-key": f.opts.key });
+    try {
+      const log = fresh();
+      writeFileSync(log, Array.from({ length: 20_100 }, (_, i) => `e${i}\n`).join(""));
+      expect((await go(log)).code).toBe(0);
+      const real = f.sign.bind(f);
+      f.sign = (...a) => {
+        const { signature: _, ...r } = real(...a);
+        return f.signed({ ...r, extends_count: "20100", extends_receipt_sha256: `sha256:${"ab".repeat(32)}` });
+      };
+      appendFileSync(log, "more\n");
+      for (let i = 0; i < 3; i++) expect((await go(log)).code, `run ${i + 1}`).toBe(4);
+    } finally {
+      f.close();
+    }
+  }, 60_000);
+  it("a receipt with a time that is none isn't taken, and the log goes on when the witness is in order again", async () => {
+    const f = await startFakeWitness();
+    try {
+      const log = fresh();
+      writeFileSync(log, "a\nb\n");
+      const real = f.sign.bind(f);
+      f.sign = (kid, session, count, root) => real(kid, session, count, root, "soon");
+      const flags = { witness: f.url, "witness-key": f.opts.key };
+      expect(await run([log], flags)).toMatchObject({ code: 3 });
+      expect(readFileSync(`${log}.witness`, "utf8")).not.toContain('"soon"');
+      f.sign = real;
+      f.rows.length = 0;
+      expect(await run([log], flags)).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 2 entries") });
+    } finally {
+      f.close();
+    }
+  });
+  it("nothing is asked for while an entry that nobody outside ever saw says that it was erased", async () => {
+    const secret = randomBytes(32).toString("hex");
+    vi.stubEnv("CHIRINDO_LOG_SECRET", secret);
+    const other = await startFakeWitness();
+    try {
+      const log = fresh();
+      writeFileSync(log, "a\nb\nc\n");
+      await run([log]);
+      expect((await erase(log, 2)).code).toBe(0);
+      const to = fresh();
+      copyFileSync(log, to);
+      expect(await run([to], { witness: other.url, "witness-key": other.opts.key })).toMatchObject({ code: 2, text: expect.stringContaining("NOTHING SENT: entry 2 says that it was erased, and no receipt covers it") });
+      expect(other.rows).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      other.close();
+    }
+  });
+  it("the receipt that record() hands out doesn't hold the key with which all of the log can be read", async () => {
+    const log = fresh();
+    const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
+    try {
+      const n = await l.record({ n: 1 });
+      const r = JSON.stringify(await l.waitFor(typeof n === "number" ? n : 1, 8_000));
+      expect(r).toContain("witness");
+      const { reading_key: key } = JSON.parse(readFileSync(join(stateDirFor(log), "key.json"), "utf8")) as { reading_key: string };
+      expect(key).toMatch(/^[0-9a-f]{64}$/);
+      expect(r).not.toContain(key);
+      expect(r).not.toContain("reading_key");
+    } finally {
+      await l.close();
+    }
+  });
+  it("id --reading-key gives no keys beyond the entries on record, when the private folder is an older copy", async () => {
+    const log = fresh();
+    writeFileSync(log, "a\nb\nc\n");
+    await run([log]);
+    const st = stateDirFor(log);
+    cpSync(st, `${st}.kept`, { recursive: true });
+    appendFileSync(log, "d\ne\n");
+    await run([log]);
+    rmSync(st, { recursive: true });
+    renameSync(`${st}.kept`, st);
+    const { text } = await run(["id", log], { "reading-key": true });
+    const through = text.split("\n").filter((l) => l.includes('"through"')).map((l) => Number((JSON.parse(l) as { through: string }).through));
+    expect(Math.max(...through)).toBe(3);
+  });
+  it("a process whose lock another one has taken puts nothing on record any more", async () => {
+    const log = fresh();
+    writeFileSync(log, "a\n");
+    const l = await LogWriter.open({ path: log, make: true, witness: w.opts, onNotice: () => {} });
+    try {
+      const lock = join(stateDirFor(log), "lock");
+      const had = readFileSync(lock, "utf8");
+      writeFileSync(lock, had.replace(/[0-9a-f]{8}-/, "00000000-"));
+      expect(l.holdsLock()).toBe(false);
+      appendFileSync(log, "b\n");
+      expect(() => l.readNew(0)).toThrow();
+      expect(l.tree.size).toBe(1);
+      writeFileSync(lock, had);
+    } finally {
+      l.close();
+    }
   });
 });
