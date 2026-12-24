@@ -27,7 +27,7 @@ One action at a time, from any language:
 npx -y @headlessoracle/chirindo@0.8.0 witness record agent.log '{"refund":"R-1042","amount":"49.00"}'
 ```
 
-Exit 0: the entry has its receipt. Exit 5: it is in the log without one yet, so don't record it again; the next receipt covers it. After 40 receipts in a short time that is the normal answer, and it comes at once.
+Exit 0: the entry has its receipt. Exit 5: it is in the log without one yet, so don't record it again; the next receipt covers it. A later `record` asks for that one, or a `--follow` that runs beside it. If neither comes, run `chirindo witness agent.log` a few minutes later. After 40 receipts in a short time that is the normal answer, and it comes at once.
 
 A log file that some program writes, one entry per line, gets receipts for as long as this runs:
 

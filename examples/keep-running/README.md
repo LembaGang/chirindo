@@ -12,11 +12,13 @@ gets the receipts itself.
    [`chirindo-witness.service`](chirindo-witness.service) is right.
 2. Put in the log's path, twice, and the user that writes the log. If your agents run as that user, they can read the log's key. To keep
    it from them, take a user of its own that may read the log: make it a folder of mode 700, put a link there
-   (`ln -s /var/log/agent/agent.log agent.log`), and put in the link's path and that folder.
-3. `sudo cp chirindo-witness.service /etc/systemd/system/ && sudo systemctl enable --now chirindo-witness`
-4. `journalctl -u chirindo-witness`, or `chirindo witness id <log>`, shows the log ID. Give it to whoever may need to check the log, today.
+   (`ln -s /var/log/agent/agent.log agent.log`), and put in the link's path and that folder. In this set-up, erasing an entry needs a user who may also write
+   the log and its folder, and older files have to be named: `--rotated /var/log/agent/agent.log.1` for `erase`, and by hand in the command for whoever checks.
+3. With an Evidence plan, put `CHIRINDO_WITNESS_ACCOUNT_KEY=<your key>` into a file that only this user can read, and add `EnvironmentFile=<that file>` to the unit.
+4. `sudo cp chirindo-witness.service /etc/systemd/system/ && sudo systemctl enable --now chirindo-witness`
+5. `journalctl -u chirindo-witness`, or `chirindo witness id <log>`, shows the log ID. Give it to whoever may need to check the log, today.
 
-Let logrotate rename and not copy (`copytruncate` can lose lines), and see that its pattern leaves `agent.log.witness`
+Let logrotate rename and not copy (`copytruncate` can lose lines, also without a word, and a check of the honest log can then read CHANGED), and see that its pattern leaves `agent.log.witness`
 alone: `/var/log/agent/agent.log`, not `/var/log/agent/*`.
 
 It starts again after a crash or a reboot. It does **not** start again when the log reads CHANGED or SHORTER, or

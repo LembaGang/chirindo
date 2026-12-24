@@ -41,8 +41,8 @@ Two tools are in this package. Chirindo is Shona for "watchtower"; it is made by
 ## A receipt for every action
 
 For any program that keeps a log of what it did: an agent that sends refunds, changes records or
-buys things. Each entry gets a receipt signed by an outside witness: within seconds, or within about
-three minutes when the log is busy. Needs version 0.8.0 or later.
+buys things. While the program runs, each entry normally gets a receipt signed by an outside witness within seconds, or within about
+three minutes when the log is busy. There are [daily limits](#running-it). Needs version 0.8.0 or later.
 
 ### Quick start
 
@@ -124,7 +124,7 @@ See that a rotation or clean-up rule such as `agent.log*` leaves `agent.log.witn
 
 If the private folder is lost, the log ends there: the program says so and starts no other record. `chirindo witness
 successor --lost-key agent.log agent-2.log` goes on in a new log that names the old one, and what the old one has can
-still be checked. With a [recovery key](#the-recovery-key) you can also show that the new log is yours. If both are lost, a new record begins, and it says in capitals that nothing vouches for what was
+still be checked. With a [recovery key](#the-recovery-key) you can also show that the new log is yours. If both are lost, a new record begins. The program then says `NEW RECORD.`, and that nothing vouches for what was
 written before. `--id <log ID>` refuses that: it goes on with this ID or not at all.
 
 ### What a check says
@@ -187,11 +187,11 @@ Sometimes what an entry said has to go: a customer's name, a password that was l
 `--follow` (for an entry in an older file `--follow` alone), then:
 
 ```
-chirindo witness erase agent.log 12          shows what would go
+chirindo witness erase agent.log 12          shows what would go, and ends with exit 2
 chirindo witness erase agent.log 12 --yes    does it. There is no way back
 ```
 
-The entry's line then says that it was erased, signed with the log's key, and a new entry of the log announces it. What the entry said is gone
+The entry's line then says that it was erased, signed with the log's key, and a new entry of the log announces it (one for every 5,000 erased at once). What the entry said is gone
 from the log's files, also from older ones that were rotated or gzipped, and everything beside them that a guess could be tested with is gone too. Every other entry can
 still be checked. This lets you remove the content; whether that is enough where you are is for you to find out.
 
@@ -199,9 +199,14 @@ still be checked. This lets you remove the content; whether that is enough where
   which two receipts the erasure came on record, and exits 12. An erasure that no later entry announces reads CHANGED.
 - **What it can't reach:** backups and copies of the log, of `agent.log.witness` and of the private folder; receipts for that entry that you gave out, which still
   verify and show what it said; and what the disk keeps of deleted files. Whoever has an older `agent.log.witness` can still test guesses at the entry. If you sent
-  it to TrustNotch too, its proof holds a plain hash of it.
+  it to TrustNotch too, its proof holds a plain hash of it. Files beside the log that hold some of it and aren't part of the log, `agent.log.bak` for example, are named.
 - **Stopped halfway, or the log was rotated meanwhile:** run the same command again and it goes on where it stopped. No entry but the ones you named goes,
   and lines that other programs add at that moment stay.
+- **Killed at the one moment at which a file has no name:** a file is never written over. It is moved aside, to `.agent.log.<number>.erasing-from` beside it, and the new
+  one gets its name. A process that is killed between those two steps leaves the log's file under that name. Nothing is lost. The next `erase`, `chirindo witness agent.log`, `record` or `--follow`
+  puts it back, and if the log was rotated since, `erase` prints the command that puts the two files together.
+- **When the log is written by another user:** `erase` needs a user who may also write the log and its folder. Without that it stops before anything is gone.
+  Name older files that aren't beside the log yourself, with `--rotated <file>`.
 - **Two things it refuses:** an entry that has no receipt yet, and the lines that end a log, name the one before it or announce erasures.
 - **With `CHIRINDO_LOG_SECRET`** whoever has the secret can make the erased keys again. Keep the private folder, stop using that secret and destroy it.
 - **Without the log's private folder** nobody can erase an entry so that the rest still checks.
@@ -214,13 +219,13 @@ still be checked. This lets you remove the content; whether that is enough where
 `chirindo witness receipt agent.log 12 --out r12.json` holds the entry, its number, and the witness's receipt. It says nothing about
 the other entries but how many there are, and the number means that a missing entry leaves a visible hole. With `--sealed`
 the entry and its salt are left out: then nobody can tell from the file, or confirm a guess at, what the entry says, and `verify`
-answers SEALED (exit 5) until it gets the entry and its salt. `verify` asks the witness only whether its signing key was
+answers SEALED (exit 5). To check the entry, ask for a receipt that holds it. `verify` asks the witness only whether its signing key was
 replaced since; `--offline` asks nobody and ends with 7.
 
 ### What is sent to the witness
 
-A count, one hash (the root of an RFC 6962 tree over the entries), an id, a time, a public key and a signature; plus, as with
-any request, your network address. Every entry is sealed with a salt of its own before it is hashed, so nobody can test
+A count, one hash (the root of an RFC 6962 tree over the entries), an id, a time, a public key and a signature; from the second receipt
+on also a few hashes that show that the log only grew; and, as with any request, your network address. Never the log. Every entry is sealed with a salt of its own before it is hashed, so nobody can test
 guesses at an entry from what the witness publishes. The salts come from the log's reading key. The proof file holds them for the
 entries that have a receipt and for no others; `chirindo witness id agent.log --reading-key` prints the same, and `--whole` with
 it prints the reading key itself, which covers every entry still to come. With `--bitcoin`, two block explorers
@@ -251,7 +256,8 @@ of its files with `--before`, oldest first.
 <a id="the-recovery-key"></a>**The recovery key.** Whoever gets a copy of the folder `.witness/` has the log's key. They can't change what has a receipt, but they can get ahead of
 you, or end the log and point to one of their own. So a check takes a new log for the old one's successor only when the old log's **recovery key** says so. `--recovery-key <file>`
 at the log's first use makes that key and writes it to a file, which must not be in the log's folder. Move it to where no agent can read it. You need it for one thing:
-`chirindo witness successor agent.log agent-2.log --recovery-key <file>`, also with `--lost-key` or `--overtaken`. The new log gets the same key. It can't be added to a log that has begun, and
+`chirindo witness successor agent.log agent-2.log --recovery-key <file>`, also with `--lost-key` or `--overtaken`. The new log gets the same key. When the old log has none, give the option all the same, with a new file in another place: a check
+still says that nothing confirms the new log, but the new log then has a key for its own end. A recovery key can't be added to a log that has begun, and
 isn't made by itself: a key that lies on the same machine would promise more than is true. A log from `CHIRINDO_LOG_SECRET` with a recovery key needs that file wherever its folder is made again.
 In code it is `openWitnessedLog(path, { recoveryKey: "<file>" })`.
 
@@ -309,9 +315,12 @@ log asks for at most 40 receipts at once and then one every three minutes. Headl
 gives each log an allowance of its own for that, 600 new receipts a day, without an account. There are also limits for logs that are new that
 day and a safety limit for all free callers together. A log
 that is busier still gets every entry covered, but an entry can wait up to three minutes, and
-`require` refuses in the meantime. `record` doesn't hold the agent up for that: it answers at once that the entry is in the log and that the next receipt covers it (exit 5). The addresses of one network share a limit too (IPv6), and logs that the witness has known for a week or more keep a part of the day's total. When a limit is used up, the program says which, until when, and that the entry is safe in the log: the next receipt
-covers it. If your agent must not stop for that, don't use `require`. An [Evidence plan key](#witness-accounts-v05-optional) in
-`CHIRINDO_WITNESS_ACCOUNT_KEY`
+`require` refuses in the meantime. `record` doesn't hold the agent up for that: it answers at once that the entry is in the log and that the next receipt covers it (exit 5).
+Somebody has to ask for that one: a later `record`, or a `--follow` that runs beside it. `record` leaves nothing running, so if neither comes, run `chirindo witness agent.log` a few minutes later. The addresses of one network share a limit too (IPv6), and logs that the witness has known for a week or more keep a part of the day's total. When a limit is used up, the program says which, until when, and that the entry is safe in the log: the next receipt
+covers it. If your agent must not stop for that, don't use `require`.
+
+**With an [Evidence plan](#witness-accounts-v05-optional)** set its key in the environment of whatever asks for the receipts (`--follow`, `record`, `mcp` or your own program): `CHIRINDO_WITNESS_ACCOUNT_KEY=ho_live_...`.
+That is all there is to set. It
 has a quota of its own, and the pace follows it: a fifth of the day's quota at once and the rest over the day. The key
 is sent only to Headless Oracle's address, or to a witness that you name on the command line, in the environment or
 in code. If only a log's folder names another witness, the key is held back and the program says so.
@@ -323,12 +332,18 @@ have written behind it: `record` says that the entry was not recorded, and the p
 **Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. While the log is
 watched, the renamed file is read on until it has been quiet for five seconds, wherever it was moved, and no other
 file is. A rotation that nothing watched is followed when it is certain which file was read last (`agent.log.1`,
-`agent-20261222.log`, gzipped too, also in a folder beside the log). When other files may have come in between, or
+`agent-20261222.log`, gzipped too, also in a folder beside the log). A file and its packed copy (`gzip -k`, or a packer that is still at work) count as one. When other files may have come in between, or
 two look the same, it stops, sends nothing, and prints the command for each way it can have been, with what has to be true for it: run the one
 that is true. `--rotated <file>` names an older file, once for each, oldest first; one that is on record already changes nothing. Files kept elsewhere or under
 other names are given the same way. Of packed files only gzip's (`.gz`) are read.
-Rotating by copying and emptying (`copytruncate`) can lose lines; don't use it. A check of the whole log needs all its
-files, oldest first.
+A check of the whole log needs all its files, oldest first.
+
+**Don't rotate by copying and emptying** (`copytruncate`). Lines written between the copy and the emptying are lost, and no program can tell. When nothing watched the
+log at that moment, entries can also be missing from the record, sometimes without a word, and a check of the honest log then reads CHANGED. The program asks, or says that it took a file for a copy, where it can
+see that two readings are possible. Rename loses none.
+
+**When a log says the same line again and again** and its rotation deletes the oldest files, two older files can say exactly the same. After rotations that nothing watched the program then asks, and in rare cases
+nothing can tell the files apart any more: it says so, and that a new log is needed. Entries that differ, by a time or a number, avoid that. So does `--follow`.
 
 **Keep it running.** [`examples/keep-running`](examples/keep-running/) has a systemd unit and a container recipe. A
 second `--follow` on the same log waits and takes over when the first one ends.
@@ -861,9 +876,11 @@ https://headlessoracle.com/v5/pricing.
 
 A witness receipt is Headless Oracle's signed statement that at
 `received_at` it was shown a checkpoint signed by the key with that
-thumbprint; it is only as reliable as Headless Oracle and its signing key.
-It does not prove who controls the key, that the records are true, or that
-they were written at the times they carry.
+thumbprint. It is only as reliable as Headless Oracle and its signing key,
+except that once its batch is confirmed in Bitcoin it is also shown to have
+existed before that block. It does not prove who controls the key, that the
+records are true, that every action was recorded, or that they were written
+at the times they carry.
 
 **What it adds to the chain alone:** a cut-off tail, or a rewrite by the key
 holder (edit, delete or reorder, then re-sign and re-link), of any history
@@ -876,6 +893,9 @@ the chain alone, whoever does it.
 
 **What it does not detect:**
 
+- an action, or a whole run, that was never written to the log: compare the
+  number of records with a second source, such as the payment provider's list
+  or the scheduler's;
 - records after the last witnessed checkpoint, which can be cut off or
   rewritten undetectably;
 - a history rewritten before it was first witnessed (compare `received_at`
@@ -886,12 +906,22 @@ the chain alone, whoever does it.
 - unwitnessed periods: a failed checkpoint never blocks a tool call, a
   killed process writes no final checkpoint, and because the witness accepts
   checkpoints from anyone without an account, anyone can use up the rate
-  limit or the daily cap and leave other operators' checkpoints unwitnessed
-  until it resets;
-- a wrong witness: nothing here lets a verifier detect Headless Oracle
-  omitting receipts from a query, signing a false `received_at`, losing
-  stored rows, or the theft of its signing key; receipts are not kept in a
-  public append-only log with consistency proofs.
+  limit, or, with checkpoints under enough different keys, the safety limit
+  over all anonymous callers, and leave other operators' checkpoints
+  unwitnessed until it resets. The free allowance of a log key can be used up
+  only by checkpoints that key signed;
+- a wrong witness, in these ways. Nothing here lets a verifier detect
+  Headless Oracle omitting receipts from a query or never batching one. A
+  false `received_at` is not detected if it is off by no more than the time
+  between the receipt and its batch, normally minutes; a larger backdating
+  shows only as a batch made long after the `received_at` it holds, which is
+  also what an outage looks like, and every receipt issued before batch 1.
+  Losing stored rows shows only to someone who kept the receipt, a later one
+  of the same witness log, its proof or its batch's leaves. A receipt that is
+  not yet in a confirmed batch rests on Headless Oracle's word, and whoever
+  steals its signing key can sign new receipts, but cannot fit one into a
+  batch already confirmed. The batches are chained and public, but there is no
+  independent copy of them, so save the ones you rely on.
 
 **Two honest cases verify TAMPERED:**
 
@@ -910,8 +940,10 @@ modified client can drop receipts, hiding a cut-off tail or rewrite after
 the last receipt it returns. Pinning the witness key does not detect a
 dropped receipt; query https://api.headlessoracle.com directly.
 
-After a key rotation `/v5/keys` lists only the new key; receipts signed
-under an earlier key verify only against a copy pinned before rotation.
+The witness's own key changes by a signed handover, and `/v1/witness/keys`
+keeps every earlier one. For the Headless Oracle key, which signs the receipts
+of other sessions, `/v5/keys` lists only the newest after a rotation; receipts
+signed under an earlier one verify only against a copy pinned before.
 
 The witness is operated by Headless Oracle, which also publishes the gate
 software. It is independent of the operator, not of Headless Oracle. Anyone
