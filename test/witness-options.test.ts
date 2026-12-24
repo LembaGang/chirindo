@@ -188,8 +188,8 @@ describe("values that are wrong, or that can't count here", () => {
       [["check", `${log}.1`, log, "--reading-key", NOWHERE()], 2, /--reading-key/],
       [["check", `${log}.1`, log, "--max-age", "soon"], 2, /--max-age/],
       [["check", `${log}.1`, log, "--max-age", "1h", "--offline"], 2, /--offline/],
-      ...["--receipts", "--reading-key", "--before", "--from", "--through"].map((f): [string[], number, RegExp] => [["check", "--id", id, "--max-age", "24h", f, "3"], 2, new RegExp(`${f} goes with a log`)]),
-      ...["--bitcoin", "--no-limits"].map((f): [string[], number, RegExp] => [["check", "--id", id, "--max-age", "24h", f], 2, new RegExp(`${f} goes with a log`)]),
+      ...["--receipts", "--reading-key", "--before", "--from", "--through"].map((f): [string[], number, RegExp] => [["check", `--id=${id}`, "--max-age", "24h", f, "3"], 2, new RegExp(`${f} goes with a log`)]),
+      ...["--bitcoin", "--no-limits"].map((f): [string[], number, RegExp] => [["check", `--id=${id}`, "--max-age", "24h", f], 2, new RegExp(`${f} goes with a log`)]),
     ],
     keepers: [
       [["keepers", `${log}.1`, log, "--trustnotch", NOWHERE()], 2, /nosuchfile/],
@@ -239,7 +239,7 @@ describe("values that are wrong, or that can't count here", () => {
     expect(r).toMatchObject({ code: 5, out: expect.stringContaining("NOT CONFIRMED") });
     expect(r.out).toContain('UNCHANGED, in the log before this one, "agent.log"');
     expect((await run("check", `${log}.1`, log, "--through", "3", ...own)).code).toBe(0);
-    expect((await run("check", `${log}.1`, log, "--id", id, "--from", "4", "--through", "6", ...own)).code).toBe(0);
+    expect((await run("check", `${log}.1`, log, `--id=${id}`, "--from", "4", "--through", "6", ...own)).code).toBe(0);
     expect((await run("receipt", log, "4", ...own)).code).toBe(0);
     // The key's file is somewhere else by now, as it should be. A service's command stays as it is.
     renameSync(join(dir, "recovery.json"), join(dir, "elsewhere.json"));

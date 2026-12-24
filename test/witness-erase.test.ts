@@ -514,7 +514,7 @@ describe("who might misuse it", () => {
     writeFileSync(log, lines().slice(0, 3).join("\n") + "\n");
     expect((await auditor()).code).toBeGreaterThanOrEqual(10);
     expect(readErased(Buffer.from(two.line), logId)).toMatchObject({ entry: 2 });
-    expect(readErased(Buffer.from(two.line), logId.replace(/^./, "A"))).toBeNull();
+    expect(readErased(Buffer.from(two.line), `${logId.startsWith("A") ? "B" : "A"}${logId.slice(1)}`)).toBeNull();
   });
 
   it("a person whose text reaches the log: a copied erasure line, a notice or anything like it is an entry like the others", async () => {

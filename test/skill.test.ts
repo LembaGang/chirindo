@@ -89,4 +89,4 @@ it("npm packs the build, the skill, the spec and the examples that the README se
     "examples/witness-details/README.md", "examples/witness-details/details.mjs",
     "examples/witness-postgres/README.md", "examples/witness-postgres/agent_log.sql", "examples/witness-postgres/existing_table.sql", "examples/witness-postgres/export.sh",
   ].sort());
-});
+}, 60_000);

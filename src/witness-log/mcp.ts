@@ -9,11 +9,11 @@ import type { Readable, Writable } from "node:stream";
 import { GATE_VERSION } from "../version.js";
 import { basename } from "node:path";
 import { checkFiles } from "./check.js";
-import { checkFacts, runWitnessCli } from "./command.js";
+import { checkFacts, jsonText, runWitnessCli } from "./command.js";
 import { openWitnessedLog, sentence, type WitnessedLog } from "./log.js";
 import { olderFiles } from "./older.js";
 import { proofFileFor } from "./prooffile.js";
-import { refusal } from "./say.js";
+import { quoted, refusal } from "./say.js";
 import { EXIT, type WitnessOptions } from "./state.js";
 
 const MAX_ACTION = 65_536;
@@ -152,7 +152,7 @@ async function answer(method: string, params: Record<string, unknown>, log: Witn
   if (method === "server/discover") return done({ supportedVersions: [MODERN, ...PROTOCOLS], capabilities: { tools: {} }, instructions: INSTRUCTIONS, ...CACHE });
   if (method === "tools/list") return done({ tools: TOOLS, ...CACHE });
   if (method === "tools/call") return done(await callTool(params, log, path, witness));
-  throw new Refused(-32601, `Method not found: ${method}`);
+  throw new Refused(-32601, `Method not found: ${quoted(method)}`);
 }
 
 async function older(method: string, params: Record<string, unknown>, log: WitnessedLog | Error | null, path: string | undefined, witness: WitnessOptions): Promise<unknown> {
@@ -168,7 +168,7 @@ async function older(method: string, params: Record<string, unknown>, log: Witne
     case "tools/call":
       return callTool(params, log, path, witness);
     default:
-      throw new Refused(-32601, `Method not found: ${method}`);
+      throw new Refused(-32601, `Method not found: ${quoted(method)}`);
   }
 }
 
@@ -176,12 +176,12 @@ async function callTool(params: Record<string, unknown>, log: WitnessedLog | Err
   const name = params["name"];
   const given = params["arguments"] ?? {};
   const tool = TOOLS.find((t) => t.name === name);
-  if (tool === undefined) throw new Error(`Unknown tool: ${String(name)}`);
+  if (tool === undefined) throw new Error(`Unknown tool: ${quoted(name)}`);
   const args = isObj(given) ? given : {};
   try {
     const takes = Object.keys(tool.inputSchema.properties);
     const other = Object.keys(args).find((k) => !takes.includes(k));
-    if (!isObj(given) || other !== undefined) throw new Error(`${other === undefined ? "The arguments are not an object" : `${tool.name} has no argument ${JSON.stringify(other)}`}, so nothing was done. It takes ${takes.length === 0 ? "none" : takes.join(", ")}.`);
+    if (!isObj(given) || other !== undefined) throw new Error(`${other === undefined ? "The arguments are not an object" : `${tool.name} has no argument ${quoted(other)}`}, so nothing was done. It takes ${takes.length === 0 ? "none" : takes.join(", ")}.`);
     if (log === null || path === undefined) throw new Error(NO_LOG);
     if (log instanceof Error) throw log;
     const { text, data, bad } = await call(name as string, args, log, path, witness);
@@ -209,7 +209,7 @@ async function call(name: string, args: Record<string, unknown>, log: WitnessedL
     if (!Number.isSafeInteger(args["entry"]) || (args["entry"] as number) < 1) throw new Error("entry must be the entry's number in the log, a whole number from 1");
     const { receipt, why, waitMs } = await log.askFor(args["entry"] as number, 5_000);
     if (receipt === null) return { text: `Entry ${String(args["entry"])} has no receipt yet: ${sentence(why)} ${later(waitMs, args["entry"] as number)}`, data: { receipt: null, why, ...(waitMs === undefined ? {} : { retry_after_seconds: Math.ceil(waitMs / 1000) }) }, bad: true };
-    return { text: JSON.stringify(receipt), data: { receipt } };
+    return { text: jsonText(receipt).trim(), data: { receipt } };
   }
   if (name === "make_evidence") {
     let said = "";

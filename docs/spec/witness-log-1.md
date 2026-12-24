@@ -624,7 +624,13 @@ The complete subtrees over m entries have the sizes of the one-bits of m, larges
 **Which files belong to the log.** After a rotation that the owner's tool didn't watch, it takes a file for the log's next one, or leaves it out as one on record, only
 when the files at hand allow one reading: every file on record is there, or the one that was read last is, its entries are the recorded ones, and the others follow it in the order that their
 names or their times give. When two readings are possible, for example because a new file says exactly what an older one says, nothing is sent and the owner is asked,
-with one command for each reading. A file that the owner names and that is on record already changes nothing.
+with one command for each reading. A file that the owner names and that is on record already changes nothing. A file and its packed copy beside it are one file. A
+file's time can be cut to a millisecond, a second or two seconds, so times that close count as equal. A file whose time shows that it was written after the record was isn't
+taken for one on record without asking, also when the oldest files are gone.
+
+There is one case in which the tool can't always see that something is missing: a log that is rotated by copying and emptying it while nothing watches. When the lines written
+afterwards begin like the ones before, the file looks as if it had only grown. The entries of the copy are then not on record, sometimes without a word, and all the log's files
+together read CHANGED though nobody changed them. So a log should be rotated by rename.
 
 **Use.** Try entry 1 as the start, with nothing before it, and each such line whose `first_leaf` equals the leaf of the first entry given at number
 `first`. Start the tree from `before`, add the leaves of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order,

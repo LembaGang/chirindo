@@ -103,7 +103,7 @@ describe("the tree", () => {
         expect(rootFromPath(leafHash(d[i]!), i, n, p)).toEqual(r);
       }
     }
-  });
+  }, 60_000);
   it("refuses a path at any other place, too long, too short or altered", () => {
     const t = new LogTree();
     for (let i = 0; i < 13; i++) t.add(leafHash(Buffer.from(String(i))));

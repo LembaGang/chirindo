@@ -27,6 +27,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   readSync,
   realpathSync,
@@ -445,28 +446,49 @@ export function replaceFile(dir: string, name: string, text: string | Buffer, fl
   }
 }
 
-// Puts other content in the place of a file that others read: they get all of the old one
-// or all of the new one. It keeps its owner, its mode and its time, which rotation goes by.
-// `last` runs just before, and stops it by throwing.
-export function writeOver(path: string, bytes: Buffer, last?: () => void): void {
-  const real = realpathSync(path);
-  const st = statSync(real);
+// Removes what a process that was stopped in replaceFile left: it can hold a key of an entry
+// that is erased later, or a hash that a guess at it could be tested with. Only for whoever
+// holds the log's lock, since nobody else writes these files.
+const LEFT = /^(?:(?:key|state|stopped|closed|pace|quota|erasing|proof-wanted|batches)\.json|leaves)\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export function sweep(dir: string): void {
+  for (const name of readdirSync(dir)) if (LEFT.test(name)) rmSync(file(dir, name), { force: true });
+}
+
+// Writes other content to `tmp`, with the owner, the mode and the time of the file at `path`:
+// rotation goes by that one.
+export function writeLike(path: string, tmp: string, bytes: Buffer): void {
+  const st = statSync(path);
   const mode = st.mode & 0o7777;
-  const tmp = join(dirname(real), `.${basename(real)}.erasing`);
   rmSync(tmp, { force: true }); // of a run that was stopped
   try {
     writeFileSync(tmp, bytes, { mode, flag: "wx", flush: true });
     chmodSync(tmp, mode);
     if (st.uid !== process.getuid?.() || st.gid !== process.getgid?.()) chownSync(tmp, st.uid, st.gid);
     utimesSync(tmp, st.atime, st.mtime);
-    last?.();
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+// Puts other content in the place of the proof file: whoever reads it gets all of the old one
+// or all of the new one.
+export function writeOver(path: string, bytes: Buffer): void {
+  const real = realpathSync(path);
+  const tmp = join(dirname(real), `.${basename(real)}.erasing`);
+  writeLike(real, tmp, bytes);
+  try {
     renameSync(tmp, real);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;
   }
+  flushFolder(real);
+}
+
+export function flushFolder(path: string): void {
   try {
-    const fd = openSync(dirname(real), "r");
+    const fd = openSync(dirname(path), "r");
     fsyncSync(fd);
     closeSync(fd);
   } catch {
@@ -503,6 +525,11 @@ export interface Place {
   // and its receipts were last compared from their first byte.
   askedAll: number;
   comparedAll: number;
+  // Whether the private folder is the one this was written in, not a copy of it: a copy's files
+  // can all look newer than the record.
+  here: boolean;
+  written?: string | undefined; // the current file's time then, in nanoseconds
+  alone?: boolean | undefined; // no older file had the same one
 }
 
 export interface Sealed {
@@ -514,18 +541,23 @@ export interface Sealed {
 
 export function readPlace(dir: string, id?: Identity): Place {
   const path = file(dir, "state.json");
-  if (!existsSync(path)) return { start: 0, file: null, next: [], starts: [], askedAll: 0, comparedAll: 0 };
+  if (!existsSync(path)) return { start: 0, file: null, next: [], starts: [], askedAll: 0, comparedAll: 0, here: false };
   const { mac, ...o } = readJson(path);
   const n = o["segment_start"];
   if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged.`);
   const place = { start: n, file: typeof o["file"] === "string" ? o["file"] : null };
-  if (id === undefined || mac !== macOf(id, o)) return { ...place, next: [], starts: [], askedAll: 0, comparedAll: 0 };
-  return { ...place, next: o["next"] as string[], starts: o["starts"] as number[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number };
+  if (id === undefined || mac !== macOf(id, o)) return { ...place, next: [], starts: [], askedAll: 0, comparedAll: 0, here: false };
+  return { ...place, next: o["next"] as string[], starts: o["starts"] as number[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number, here: o["folder"] === folderId(dir), written: o["written"] as string | undefined, alone: o["alone"] as boolean | undefined };
 }
 
 export function writePlace(dir: string, id: Identity, p: Place): void {
-  const o = { segment_start: p.start, file: p.file, next: p.next, starts: p.starts.slice(-1000), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll };
+  const o = { segment_start: p.start, file: p.file, next: p.next, starts: p.starts.slice(-1000), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll, folder: folderId(dir), written: p.written, alone: p.alone };
   replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n", true);
+}
+
+function folderId(dir: string): string {
+  const { ino, birthtimeNs } = statSync(dir, { bigint: true });
+  return `${ino}.${birthtimeNs}`;
 }
 
 function macOf(id: Identity, o: object): string {
@@ -722,6 +754,11 @@ export function tryLock(dir: string): Lock | null {
       continue;
     }
     mineNow.add(token);
+    try {
+      sweep(dir);
+    } catch {
+      /* an erasure tries again, and says so */
+    }
     const touch = (): void => {
       try {
         const t = new Date();

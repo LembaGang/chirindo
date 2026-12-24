@@ -328,11 +328,15 @@ describe("rotation", () => {
     l.close();
     for (let k = 1; k <= 3; k++) {
       zip(`${log}.${k}`);
-      later(`${log}.${k}.gz`, k * 10);
+      later(`${log}.${k}.gz`, -k * 1_000);
     }
     copyFileSync(log, log + ".new"); // a new inode, and four files that begin the same
     renameSync(log + ".new", log);
     appendFileSync(log, "more\n");
+    // By times after the record the newest could be the file read last, with the oldest one deleted.
+    for (let k = 1; k <= 3; k++) later(`${log}.${k}.gz`, k * 10);
+    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining("If nothing was rotated") });
+    for (let k = 1; k <= 3; k++) later(`${log}.${k}.gz`, -k * 1_000);
     expect((await run([log])).out).toContain("WITNESSED: 5 entries");
   });
   it("an entry changed in a file after it was rotated, before its receipt, is refused", async () => {
@@ -603,7 +607,7 @@ describe("which files belong to a log, after a gap", () => {
         if (op.startsWith("rotate")) shift(), writeFileSync(log, "");
         if (op === "move") moveAll();
         if (op.endsWith("put")) put(1 + rnd(3));
-        await pause(2);
+        await pause(); // longer than the tick within which a time says nothing
         if (rnd(4) === 0) continue;
         let r = await run([log]);
         if (r.code === 2) asked++, did.push("asked"), (r = await run([log], {}, said(r.err)[0]));

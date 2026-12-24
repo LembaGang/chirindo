@@ -11,6 +11,7 @@ import { compareWithBitcoin } from "./bitcoin.js";
 import { checkFiles, checkSilence, flagsFor, unusable, witnessNamed, type FilesResult } from "./check.js";
 import { erase } from "./erase.js";
 import { REASONS, keyLines, readErased } from "./erased.js";
+import { isAway } from "./exchange.js";
 import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
@@ -47,7 +48,7 @@ export const EXIT_TABLE = `Exit codes, for every command. When several apply, th
 
 export const WITNESS_USAGE = `chirindo witness: an outside, signed receipt for every entry of any log
 
-  chirindo witness <log> --follow            watch the log; each new entry gets a receipt within seconds, or within about 3 minutes when the log is busy
+  chirindo witness <log> --follow            watch the log; each new entry normally gets a receipt within seconds, or within about 3 minutes when the log is busy
   chirindo witness <log>                     one receipt that covers every entry so far
   chirindo witness id <log>                  the log ID, to give to a customer, insurer or auditor on the first day [--recovery-key <file elsewhere>]
   chirindo witness record <log> <entry>      add one entry (JSON or text, - reads it from standard input), get its receipt
@@ -66,7 +67,8 @@ A log is any file with one entry per line that is only added to. A database tabl
 Beside agent.log stands agent.log.witness, its proof file: receipts, Bitcoin proofs and what is needed to compare entries with them. Hand the two over together, with the log ID.
 The folder .witness/ beside the log is private: it holds the log's keys. Back it up. Nobody else should get it.
 Several programs may use one log at once. Rotated logs (rename, not copy and empty) carry on by themselves, or with --rotated <older file>, once for each, oldest first. When it isn't certain which files belong to the log, it asks.
-What is sent to the witness: a count, one hash, an id, a time, a public key and a signature. Never the log. --bitcoin also asks two block explorers.
+What is sent to the witness: a count, one hash, an id, a time, a public key and a signature; from the second receipt on also a few hashes that show that the log only grew; and, as with any request, your network address. Never the log. --bitcoin also asks two block explorers.
+With an Evidence plan, set its key in the environment: CHIRINDO_WITNESS_ACCOUNT_KEY=ho_live_... It goes only to Headless Oracle's address, or to a witness you name.
 What it can't show: an action, or a whole run, that was never logged. Compare the numbers with a second source, such as your payment provider's list or your scheduler's. Nor that an entry is true: its times and names are its writer's word.
 Another witness: --witness <url> --witness-key <hex|jwk-file> [--witness-name <name>] [--witness-next-key sha256:<hash>], or CHIRINDO_WITNESS_URL, _KEY, _NAME and _NEXT_KEY. check, verify, keepers and batches never take a witness from a file beside the log.
 
@@ -82,14 +84,14 @@ chirindo witness <log> --follow
 Without --follow: one receipt that covers every entry so far, then it ends.
 With it: stays, and gets each new entry a receipt. A second one on the same log waits and takes over when the first ends. To keep it running after a restart: examples/keep-running.
 
-  --rotated <file>    an older file of the log that nothing watched; once for each, oldest first. One that is on record already changes nothing
+  --rotated <file>    an older file of the log that nothing watched; once for each, oldest first. One that is on record already changes nothing. Rotate by rename: copying and emptying (copytruncate) can lose lines, also without a word, and a check of the honest log can then read CHANGED
   --id <log ID>       go on with this ID or not at all: never start another record
   --log-name <name>   with ${SECRET_ENV}: this log's name under the secret, when it isn't the file's own. Two logs need two names
 ${RECOVERY_HELP}`,
   record: `chirindo witness record <log> <entry>
 
 Adds one entry to the log, waits for its receipt and prints both as JSON. The log is made if it isn't there. The entry is JSON, kept as given, or plain text; - reads it from standard input. A time and a random value are added.
-Exit 5: the entry is in the log and has no receipt yet. Don't record it again; the next receipt covers it. A log gets 40 receipts at once and then one every three minutes: in between this answer comes at once.
+Exit 5: the entry is in the log and has no receipt yet. Don't record it again; the next receipt covers it. A later record asks for that one, or a --follow that runs beside it. If neither comes, run chirindo witness <log> a few minutes later. A log gets 40 receipts at once and then one every three minutes: in between this answer comes at once.
 
   --id, --log-name, --recovery-key   as for chirindo witness <log>`,
   receipt: `chirindo witness receipt <log> <number>
@@ -144,9 +146,11 @@ Without a recovery key a check can't tell the owner from somebody who has a copy
   erase: `chirindo witness erase <log> <number>...
 
 Takes what these entries said out of the log's files, and out of everything beside them that a guess could be tested with. Each entry's line then says that it was erased, signed with the log's key, and a new entry of the log announces it. A check names every erased entry and exits 12. All the others can still be checked.
-First it shows what would go. It can't be undone.
+First it shows what would go, and ends with exit 2. With --yes it can't be undone.
 Stop the program that writes the file, and witness --follow, before you run it. Older files of a rotated log are found beside it, compressed with gzip or not.
-It can't reach copies, backups and receipts that somebody has already.
+When it is stopped, run the same again. If the log's file is missing then, it is beside its place as .<log>.<number>.erasing-from, and this command puts it back.
+It needs a user who may write the log and its folder.
+It can't reach copies, backups and receipts that somebody has already. Copies beside the log are named.
 
   --yes              do it
   --reason <word>    ${REASONS.join(", ")}. It stands in the line for good
@@ -246,7 +250,7 @@ function plain(text: string): string {
 }
 
 // JSON that says exactly the same without holding any of them.
-function jsonText(v: unknown, indent?: number): string {
+export function jsonText(v: unknown, indent?: number): string {
   return JSON.stringify(v, null, indent).replace(ODD, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) + "\n";
 }
 
@@ -294,7 +298,7 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
   // Whatever is given is used, or it is refused.
   if ((args.passthrough ?? []).length > 0) usage(`nothing is read after --. Put ${quoted(args.passthrough![0])} before it`);
   for (const [f, v] of args.flags) {
-    if (!ALLOWED[sub]!.includes(f) && !["witness", "witness-key", "witness-name", "witness-next-key"].includes(f)) usage(`--${f} doesn't go with ${sub === "" ? "this" : `'${sub}'`}`);
+    if (!ALLOWED[sub]!.includes(f) && !["witness", "witness-key", "witness-name", "witness-next-key"].includes(f)) usage(`${/^[a-z-]+$/.test(f) ? `--${f}` : quoted(`--${f}`)} doesn't go with ${sub === "" ? "this" : `'${sub}'`}`);
     const all = args.multi?.get(f) ?? [];
     if (BOOLEAN.includes(f) && v !== true) usage(`--${f} takes no value`);
     if (!BOOLEAN.includes(f) && !(sub === "id" && f === "reading-key") && (v === true || v === "" || all.includes(""))) usage(`--${f} takes a value`);
@@ -523,7 +527,7 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
   for (let looks = 0; ; looks++) {
     // Between two files of a rotation the program that writes the log makes the next one:
     // made here, it could belong to the wrong user.
-    const there = existsSync(path);
+    const there = existsSync(path) || isAway(path);
     if (!there && !missing) io.err(`${quoted(path)} isn't there at the moment. Waiting for it.\n`);
     missing = !there;
     const lock = there ? tryLock(stateDirFor(path)) : null;

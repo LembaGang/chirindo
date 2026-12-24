@@ -5,9 +5,11 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSyn
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
 import { runWitnessCli } from "../src/witness-log/command.js";
+import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { proofFileFor } from "../src/witness-log/prooffile.js";
 import { inCommand, quoted } from "../src/witness-log/say.js";
 import { chooseWitness, stateDirFor } from "../src/witness-log/state.js";
@@ -126,6 +128,40 @@ describe.skipIf(process.platform === "win32")("a log whose name holds a false an
       doc.witness.name = `w\n${FALSE}`;
       writeFileSync(key, JSON.stringify(doc));
       expect(await text(["id", log])).toMatch(/key\.json" is damaged/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("nor does what the private folder, an option or an agent's tool call says", async () => {
+    dir = mkdtempSync(join(tmpdir(), "wq-"));
+    const odd = `x\n${FALSE}\u202e\u0007`;
+    const lines = (t: string): void => {
+      expect(t.trim()).not.toBe("");
+      expect(t).not.toMatch(/[\u202e\u0007]/);
+      for (const line of t.split("\n")) expect(line).not.toMatch(/^\s*UNCHANGED/);
+    };
+    try {
+      const log = join(dir, "agent.log");
+      writeFileSync(log, "a\n");
+      await text([log]);
+      lines(await text([log], { [`f${odd}`]: "x" }));
+      const input = new PassThrough();
+      const output = new PassThrough();
+      let got = "";
+      output.on("data", (c) => void (got += c));
+      const done = runWitnessMcp(log, { url: rw.url, key: rw.publicKeyHex, name: "witness.test" }, input, output);
+      const calls = [["tools/call", { name: `t${odd}`, arguments: {} }], ["tools/call", { name: "get_receipt", arguments: { [`a${odd}`]: 1 } }], [`m${odd}`, {}], ["tools/call", { name: "record_action", arguments: { action: odd } }], ["tools/call", { name: "get_receipt", arguments: { entry: 2 } }]] as const;
+      calls.forEach(([method, params], i) => input.write(`${JSON.stringify({ jsonrpc: "2.0", id: i + 1, method, params })}\n`));
+      input.end();
+      await done;
+      const said = got.trim().split("\n").map((l) => JSON.parse(l) as { error?: { message: string }; result?: { content: { text: string }[] } });
+      expect(said).toHaveLength(calls.length);
+      for (const a of said) lines(a.error?.message ?? a.result!.content[0]!.text);
+      writeFileSync(join(stateDirFor(log), "closed.json"), JSON.stringify({ successor: odd, path: odd, entry: 1 }));
+      const closed = await text([log]);
+      expect(closed).toContain("x\\n");
+      lines(closed);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
