@@ -13,7 +13,7 @@ import { basename, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { jcs } from "../src/vendor/recorder/index.js";
-import { erasedLine, noticeLine, type Erased } from "../src/witness-log/erased.js";
+import { noticeLine, type Erased } from "../src/witness-log/erased.js";
 import { fileLine } from "../src/witness-log/partial.js";
 import { readingKeyLine, sealedLeaf } from "../src/witness-log/seal.js";
 import { keyHex, sha256, signatureOver } from "../src/witness-log/signed.js";
@@ -59,8 +59,7 @@ const unknown = (l: SealedLog, entry: number): string => signed(l, { type: "witn
 
 // What was made here with the log's key: what a line means, by its bytes.
 interface Made {
-  erased: Map<string, { entry: number; leaf: Buffer }>;
-  notices: Map<string, { entry: number; line: string }[]>;
+  notices: Map<string, { entry: number; leaf: Buffer }[]>;
   unknown: Map<string, number>;
 }
 
@@ -88,21 +87,35 @@ interface Truth {
   closed: number | undefined;
 }
 
-function erase(t: Pick<Truth, "l" | "made">, n: number, leaf = t.l.tree.leaf(n - 1), reason?: string): Erased {
-  const e = erasedLine(t.l.header, n, leaf, reason, t.l.key);
-  t.made.erased.set(e.line, { entry: n, leaf });
-  return e;
+// What stands in an erased entry's place, by the spec's table.
+const emptied = (text: string): string => {
+  const n = Buffer.byteLength(text);
+  return n === 1 ? "0" : (n < 15 ? "{}" : '{"erased":true}').padEnd(n);
+};
+const isEmpty = (line: string): boolean => /^(0|\{\} {0,12}|\{"erased":true\} *)$/.test(line);
+
+interface Row {
+  entry: number;
+  leaf: Buffer;
+  reason?: string;
 }
-function announce(t: Pick<Truth, "l" | "made">, es: readonly Erased[]): string {
-  const line = noticeLine(t.l.header, es, t.l.key);
-  t.made.notices.set(line, es.map((e) => ({ entry: e.entry, line: e.line })));
+const row = (t: Pick<Truth, "l">, entry: number, leaf = t.l.tree.leaf(entry - 1), reason?: string): Row => ({ entry, leaf, ...(reason === undefined ? {} : { reason }) });
+function announce(t: Pick<Truth, "l" | "made">, rows: readonly Row[]): string {
+  const line = noticeLine(t.l.header, rows, t.l.key);
+  t.made.notices.set(line, [...rows]);
   return line;
+}
+// What the notices in a proof file name. The first one for an entry counts.
+function toldBy(t: Truth, rows: readonly (object | string)[]): Map<number, Buffer> {
+  const out = new Map<number, Buffer>();
+  for (const x of rows) for (const e of (typeof x === "string" ? undefined : t.made.notices.get(jcs(x))) ?? []) if (!out.has(e.entry)) out.set(e.entry, e.leaf);
+  return out;
 }
 
 // A log as its owner's tools make it. `early`: this owner also announces what isn't erased.
 function live(d: Dice, first: string | undefined, dishonest: boolean): Truth {
   const l = new SealedLog();
-  const t: Truth = { l, rs: [], made: { erased: new Map(), notices: new Map(), unknown: new Map() }, lines: [], erased: new Map(), files: [], closed: undefined };
+  const t: Truth = { l, rs: [], made: { notices: new Map(), unknown: new Map() }, lines: [], erased: new Map(), files: [], closed: undefined };
   const repeats = d.often(0.3);
   const add = (line: string): void => {
     l.add(line);
@@ -120,16 +133,17 @@ function live(d: Dice, first: string | undefined, dishonest: boolean): Truth {
   for (let i = 0; i < steps; i++) {
     const free = Array.from({ length: Number(t.rs.at(-1)?.["count"] ?? 0) }, (_, k) => k + 1).filter((n) => !t.erased.has(n) && !control.has(n));
     const roll = d.next();
-    if (roll < 0.45 && t.closed === undefined) for (let k = d.below(3); k >= 0; k--) add(repeats ? d.of(["ok", "start", "ok"]) : `entry ${l.entries.length + 1} ${d.below(1e6)}`);
+    if (roll < 0.45 && t.closed === undefined) for (let k = d.below(3); k >= 0; k--) add(repeats ? d.of(["ok", "start", "ok", "{}", "0"]) : `entry ${l.entries.length + 1} ${d.below(1e6)}`);
     else if (roll < 0.7) cover();
     else if (roll < 0.85 && free.length > 0) {
-      const some = [...new Set(Array.from({ length: 1 + d.below(3) }, () => d.of(free)))].map((n) => erase(t, n, undefined, d.often(0.5) ? "request" : undefined));
+      const some = [...new Set(Array.from({ length: 1 + d.below(3) }, () => d.of(free)))].map((n) => row(t, n, undefined, d.often(0.5) ? "request" : undefined));
       control.add(l.entries.length + 1);
-      add(announce(t, some));
+      const line = announce(t, some);
+      add(line);
       const early = dishonest && d.often(0.4);
       if (!early) for (const e of some) {
-        t.erased.set(e.entry, e);
-        t.lines[e.entry - 1] = e.line;
+        t.erased.set(e.entry, { ...e, line });
+        t.lines[e.entry - 1] = emptied(t.lines[e.entry - 1]!);
       }
     } else if (roll < 0.95 && t.closed === undefined && l.entries.length > t.files.reduce((a, b) => a + b, 0)) t.files.push(l.entries.length - t.files.reduce((a, b) => a + b, 0));
     else if (dishonest && d.often(0.3) && t.closed === undefined) {
@@ -150,22 +164,24 @@ function live(d: Dice, first: string | undefined, dishonest: boolean): Truth {
   return t;
 }
 
-// What a check has to say of these lines, up to entry `through`.
-function judge(t: Truth, lines: readonly string[], through = Infinity): Judged {
+// What a check has to say of these lines, up to entry `through`. `told`: by the proof file.
+function judge(t: Truth, lines: readonly string[], told: ReadonlyMap<number, Buffer>, through = Infinity): Judged {
   const tree = new LogTree();
+  const after = (n: number): Row[] => lines.slice(n).flatMap((x) => t.made.notices.get(x) ?? []).filter((a) => a.entry === n);
+  const stated = (n: number): Buffer | undefined => (isEmpty(lines[n - 1]!) ? told.get(n) ?? after(n)[0]?.leaf : undefined);
   const erased: number[] = [];
   let later = Infinity;
   lines.forEach((line, i) => {
-    const e = t.made.erased.get(line);
-    if (e?.entry === i + 1) erased.push(i + 1);
+    const leaf = stated(i + 1);
+    if (leaf !== undefined) erased.push(i + 1);
     if (t.made.unknown.get(line) === i + 1) later = Math.min(later, i + 1);
-    tree.add(e?.entry === i + 1 ? e.leaf : sealedLeaf(t.l.salts.salt(i + 1)!, sha256(line)));
+    tree.add(leaf ?? sealedLeaf(t.l.salts.salt(i + 1)!, sha256(line)));
   });
   const fits = (r: WitnessReceipt): boolean => Number(r["count"]) <= tree.size && tagged(tree.root(Number(r["count"]))) === r["last_entry_hash"];
   const top = Number(t.rs.at(-1)!["count"]);
   const compared = t.rs.filter((r) => Number(r["count"]) <= through && Number(r["count"]) < later);
   const contradicts = compared.some((r) => !fits(r)) || (top > lines.length && through > lines.length);
-  const announced = (n: number): boolean => lines.some((x, i) => i + 1 > n && t.made.notices.get(x)?.some((a) => a.line === lines[n - 1]) === true);
+  const announced = (n: number): boolean => after(n).some((a) => a.leaf.equals(stated(n)!));
   const looked = Math.min(through, later - 1);
   return {
     contradicts, later, fits,
@@ -188,8 +204,10 @@ function spoil(d: Dice, t: Truth): string[] {
     else if (roll < 0.5) out.splice(i, 0, "put in");
     else if (roll < 0.6) out.push(...out.splice(i, 1));
     else if (roll < 0.75) out.length = i;
-    else if (roll < 0.9) out[i] = erase(t, i + 1, i < t.l.tree.size ? undefined : sha256("x")).line;
-    else out[i] = erase(t, i + 1, sha256("another leaf")).line;
+    else if (roll < 0.95) {
+      out[i] = emptied(out[i]!);
+      if (d.often(0.5)) out.push(announce(t, [row(t, i + 1, d.often(0.7) && i < t.l.tree.size ? undefined : sha256("another leaf"))]));
+    } else out[i] = d.of([`${emptied(out[i]!)}\t`, `{"erased":true}.`, '{"erased": true}', "{ }", "00"]);
   }
   return out;
 }
@@ -206,15 +224,17 @@ function addLines(d: Dice, t: Truth, lines: string[]): void {
     } else if (roll < 0.7) {
       // An announcement of whatever stands there, true or not, or of something not here.
       const m = 1 + d.below(n + 2);
-      const there = t.made.erased.get(lines[m - 1] ?? "");
-      lines.push(announce(t, [there !== undefined && d.often(0.7) ? { ...there, line: lines[m - 1]! } : erase(t, m, sha256("no such leaf"), "retention")]));
+      const rows = [row(t, m, m <= t.l.tree.size && d.often(0.7) ? undefined : sha256("no such leaf"), "retention"), ...(d.often(0.2) ? [row(t, m, sha256("and another"))] : [])];
+      const other = new SealedLog();
+      // Signed for another log, or with another key, it is text.
+      lines.push(d.often(0.8) ? announce(t, rows) : noticeLine(d.often(0.5) ? other.header : t.l.header, rows, d.often(0.5) ? t.l.key : other.key));
     } else if (roll < 0.8) lines.push(successorLine(t.l.header, n, new SealedLog().id, t.l.key));
     else lines.push(`more ${n}`);
   }
 }
 
 // Lines in the proof file that say something false, or nothing.
-function addRows(d: Dice, t: Truth, rows: (object | string)[]): void {
+function addRows(d: Dice, t: Truth, rows: (object | string)[], lines: readonly string[]): void {
   const { l } = t;
   const n = 1 + d.below(l.entries.length);
   const other = new SealedLog().add("x");
@@ -241,7 +261,10 @@ function addRows(d: Dice, t: Truth, rows: (object | string)[]): void {
     () => ({ ...fileLine(l.tree, n, "agent.log"), first: String(1 + d.below(l.entries.length)) }),
     () => fileLine(l.tree, n, "agent.log"),
     () => ({ ...fileLine(l.tree, n, "agent.log"), before: [] }),
-    () => JSON.parse(erase(t, n).line) as object,
+    ...[n, 1 + lines.findIndex(isEmpty)].filter((m) => m > 0 && m <= l.tree.size).flatMap((m) => [
+      () => JSON.parse(announce(t, [row(t, m)])) as object,
+      () => JSON.parse(announce(t, [row(t, m, sha256("no such leaf"))])) as object,
+    ]),
   ];
   while (d.often(0.6)) rows.splice(1 + d.below(rows.length), 0, d.of(strange)());
 }
@@ -299,8 +322,8 @@ const held = (r: Checked): string[] => r.order.flatMap((p) => readFileSync(p, "u
 
 // Every date that is given for an erasure is that of a receipt that covers the announcement,
 // and that these entries fit.
-function datesHold(t: Truth, lines: readonly string[], r: { out: string; json: Record<string, any> }): void {
-  const j = judge(t, lines);
+function datesHold(t: Truth, lines: readonly string[], told: ReadonlyMap<number, Buffer>, r: { out: string; json: Record<string, any> }): void {
+  const j = judge(t, lines, told);
   // When entries repeat, the ones given can also be read as later ones of the log.
   const first = r.json["first"] as number;
   const facts = [...(r.json["erased"] ?? []), ...(r.json["announcedNotErased"] ?? [])] as { entry: number; notice?: { entry: number; by?: string; after?: string } }[];
@@ -350,7 +373,8 @@ describe("entries that contradict a receipt that the witness lists", () => {
       const lines = d.often(0.8) ? spoil(d, t) : [...t.lines];
       addLines(d, t, lines);
       const rows: (object | string)[] = honestRows(t);
-      addRows(d, t, rows);
+      addRows(d, t, rows, lines);
+      const told = toldBy(t, rows);
       const broken = t.files.length > 0 && d.often(0.2) ? d.below(t.files.length) : undefined;
       const paths = write(dir, t, lines, rows, broken);
 
@@ -359,7 +383,7 @@ describe("entries that contradict a receipt that the witness lists", () => {
         const theirs: (object | string)[] = honestRows(old);
         const text = [...(d.often(0.5) ? spoil(d, old) : old.lines), ...(d.often(0.4) ? [unknown(old.l, old.lines.length + 1)] : [])];
         old.files = [];
-        if (d.often(0.6)) addRows(d, old, theirs);
+        if (d.often(0.6)) addRows(d, old, theirs, text);
         if (d.often(0.1)) theirs.shift();
         const [p] = write(join(dir, "old"), old, text, theirs);
         before.push(d.often(0.05) ? `${p}.none` : p!);
@@ -384,16 +408,16 @@ describe("entries that contradict a receipt that the witness lists", () => {
         lines.splice(0, lines.length, ...held(r));
       }
 
-      const j = judge(t, lines, through);
+      const j = judge(t, lines, told, through);
       const why = `${r.code} ${SEEDS === 1 ? r.out : r.first}\n${lines.map((x, i) => `${i + 1} ${x.slice(0, 90)}`).join("\n")}\nreceipts ${t.rs.map((x) => x["count"]).join()} files ${t.files.join()} broken ${broken} through ${through}`;
       if (broken !== undefined) {
         seen.broken++;
         // Of a file that can't be read to its end only what comes before it is certain.
         const known = Math.min(lines.length, t.files.slice(0, broken).reduce((a, b) => a + b, 0));
-        const b = judge(t, lines.slice(0, known), Math.min(known, through ?? Infinity));
+        const b = judge(t, lines.slice(0, known), told, Math.min(known, through ?? Infinity));
         if (b.contradicts) expect([10, 11], why).toContain(r.code);
         else if (through === undefined) expect([0, 7], why).not.toContain(r.code);
-        datesHold(t, lines, r);
+        datesHold(t, lines, told, r);
         return;
       }
       if (before.length > 0) seen.before++;
@@ -427,7 +451,7 @@ describe("entries that contradict a receipt that the witness lists", () => {
         expect(r.out, why).toMatch(/is a line of a kind that this version doesn't know|holds no receipts|none of the receipts|stops before that|CHANGED or forked/);
         expect([0, 7], why).not.toContain(r.code);
       }
-      datesHold(t, lines, r);
+      datesHold(t, lines, told, r);
     });
     w.hook = undefined;
     if (SEEDS >= 60) for (const [what, n] of Object.entries(seen)) expect(n, what).toBeGreaterThan(0);
@@ -443,6 +467,7 @@ describe("an honest log", () => {
       const t = live(d, undefined, false);
       w.rows = [...t.rs];
       const paths = write(dir, t, t.lines, honestRows(t));
+      const told = toldBy(t, honestRows(t));
       const n = t.lines.length;
       const top = Number(t.rs.at(-1)!["count"]);
       const id = { id: t.l.id };
@@ -456,13 +481,13 @@ describe("an honest log", () => {
       expect(all.code, why(all)).toBe(t.erased.size > 0 ? 12 : top < n ? 5 : 0);
       if (t.erased.size > 0) expect((all.json["erased"] as { entry: number }[]).map((e) => e.entry).sort((a, b) => a - b)).toEqual([...t.erased.keys()].sort((a, b) => a - b));
       if (all.json["closed"] !== undefined) expect(all.json["closed"].entries_after).toBe(0);
-      datesHold(t, t.lines, all);
+      datesHold(t, t.lines, told, all);
 
       // Up to some entry, all files given.
       const through = 1 + d.below(n);
       const part = await check(paths, { ...id, through: String(through) });
       expect([0, 5, 12], `--through ${through} ${why(part)}`).toContain(part.code);
-      datesHold(t, t.lines, part);
+      datesHold(t, t.lines, told, part);
       if (part.json["closed"] !== undefined) expect(part.json["closed"].entries_after).toBe(0);
 
       if (t.files.length === 0) return;
@@ -484,7 +509,7 @@ describe("an honest log", () => {
       // The same lines once more are the same entries, also in the order that the check gives.
       const again = held(newest).slice(0, Math.max(top, 1)).every((x, i) => x === t.lines[i]);
       if (top > before && !again) expect([11, 12], `newer ${k} alone ${why(newest)}`).toContain(newest.code);
-      for (const r of [olds, alone, news, newest]) datesHold(t, held(r), r);
+      for (const r of [olds, alone, news, newest]) datesHold(t, held(r), told, r);
 
       // In any order it says which one is right, and accuses nobody.
       const wrong = [...paths].sort(() => d.next() - 0.5);
