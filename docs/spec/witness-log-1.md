@@ -589,7 +589,7 @@ beside and renamed, so that a reader gets the old one or the new one.
 3. look in the log for the notice: an entry with a higher number that states the same leaf, the first of them if there are several. Name it, and give times only when the notice was itself compared with a receipt and
    fits: the first receipt that covers it, and the one before that. A notice in an unfinished last line counts too: its signature shows that it is whole. For a notice without a receipt yet, one that comes after a change, or one behind the end that the checker asked for, say that nothing shows when. When there is
    one in the proof file only, though all entries up to the last receipt are there and could be read, the result is "changed", also when the keys for some of them are missing. When later entries are missing or weren't looked at, the entry is still "erased": say
-   that nothing in the files given announces it;
+   that nothing in the files given announces it. The same holds when a receipt behind the end that was asked for contradicts the files where they were taken to begin, and none does at another candidate (section 9);
 4. when the proof file says that an entry was erased and the log given has anything else there, and no key for it is at hand, answer "changed": the log is older than
    the erasure, or a line was put there. When entries don't fit and one of them reads `{"erased":true}` without a notice, say so: the newer files may be missing;
 5. when a notice names an entry that is here with its content, say so in the first line, "not erased as announced", exit 5: the content could still go at any time, and the notice would then look older than the erasure. When the

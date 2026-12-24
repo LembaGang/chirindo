@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { runWitnessCli } from "../src/witness-log/command.js";
-import { filler } from "../src/witness-log/erased.js";
+import { filler, type Erased } from "../src/witness-log/erased.js";
 import { fileLine } from "../src/witness-log/partial.js";
 import { sealedLeaf } from "../src/witness-log/seal.js";
 import { keyHex } from "../src/witness-log/signed.js";
@@ -349,4 +349,32 @@ it("a newest file that begins like an erased entry 1 asks for the missing files 
   put(dir, "agent.log.witness", [...proofRows(l, rs, gone), fileLine(l.tree, 2, "agent.log"), fileLine(l.tree, 4, "agent.log")].map((x) => `${JSON.stringify(x)}\n`).join(""));
   expect((await cli(["check", ...paths], { id: l.id }, w, signer)).code).toBe(12);
   for (const flags of [{}, { from: "4" }]) expect(await cli(["check", paths[2]!], { id: l.id, ...flags }, w, signer)).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: entry 1 was taken out after \S+, and nothing in the files given announces it\. A file of the log may be missing: first ask whether you have all the files\./) });
+});
+
+it("files that only seem to stand up to the end that was asked for are no proof that an announcement is missing", async () => {
+  // The files of a log of which one entry was erased; "NOTICE" stands for the announcement.
+  const part = async (files: string[][], gone: number, counts: number[], given: number, through: string): Promise<Ran> => {
+    const l = new SealedLog();
+    let said = new Map<number, Erased>();
+    const text = files.map((f) => f.map((x) => {
+      if (x === "NOTICE") said = announce(l, [gone]);
+      else l.add(x);
+      return l.entries.length === gone ? filler(x.length).toString() : String(l.entries.at(-1));
+    }));
+    const rs = receipts(l, counts, signer);
+    w.rows = [...rs];
+    let n = 1;
+    const starts = files.map((f) => fileLine(l.tree, (n += f.length) - f.length, "agent.log")).slice(1);
+    const dir = mkdtempSync(join(root, "t-"));
+    put(dir, "agent.log.witness", [...proofRows(l, rs, said), ...starts].map((x) => `${JSON.stringify(x)}\n`).join(""));
+    return cli(["check", put(dir, "part.log", lines(text[given]!))], { id: l.id, receipts: join(dir, "agent.log.witness"), through }, w, signer);
+  };
+  // The oldest file begins like the newest one: a start, and what looks like the erased entry 10.
+  const oldest = await part([["start", "{}  ", "ok"], ["1", "2", "3", "4", "5"], ["start", "mail", "NOTICE", "ok"]], 10, [8, 10, 11], 0, "10");
+  expect(oldest.code, oldest.out).toBe(11);
+  expect(oldest.out).toContain("Entry 10 erased: nothing in the files given announces it. Ask for the log's newer files.");
+  // And the newest one like the log itself.
+  const newest = await part([["start", "mail"], ["NOTICE"], ["start", "{}  ", "ok"]], 2, [2, 3], 2, "2");
+  expect(newest.code, newest.out).toBe(12);
+  expect(newest.out).toContain("Entry 2 erased: nothing in the files given announces it. Ask for the log's newer files.");
 });

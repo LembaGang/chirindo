@@ -241,6 +241,9 @@ export interface Place {
   told?: Reading;
   // Whether something shows that they begin as the log does.
   likeTheLog: boolean;
+  // A receipt behind the end that was asked for contradicts them here, and none does somewhere else:
+  // so they may not hold what the log has up to its last receipt.
+  elsewhere?: true;
 }
 
 // What is known of where they begin. `at`: they begin there. Otherwise they come after a file
@@ -264,7 +267,13 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
   const top = lastOf(receipts, through) ?? 0;
   const kept = (r: Reading): number => upTo(r, through) - r.first + 1;
   let one = apart?.fromOne === false ? undefined : readFrom(g, ONE, signed, work);
-  if (one !== undefined && !contradicted(one, through) && upTo(one, through) === top) return { at: one, changed: false, likeTheLog: true };
+  const files = 1 + g.seams.filter((x, i) => (g.seams[i + 1] ?? g.hashes.length) > x).length;
+  // No more files can begin at such a place than the proof file knows of from there on.
+  const lastFor = [...starts].map((s) => s.first).sort((a, b) => b - a)[files - 1] ?? 0;
+  if (one !== undefined && !contradicted(one, through) && upTo(one, through) === top) {
+    const elsewhere = one.misfit !== undefined && starts.some((s) => s.first > 1 && s.first <= lastFor && work.take(10) && begins(g, s) !== false && readFrom(g, s, signed, work).misfit === undefined);
+    return { at: one, changed: false, likeTheLog: true, ...(elsewhere ? { elsewhere } : {}) };
+  }
 
   const roots: Roots = new Map();
   const byCount = new Map(receipts.map((r) => [count(r), r]));
@@ -272,12 +281,8 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
     const half = largest(s.first - 1);
     for (const [n, root] of [[half, tagged(s.before[0]!)], [s.first - 1, whole]] as const) if (!byCount.has(n) && !roots.has(n)) roots.set(n, { root, at: by["received_at"]! });
   };
-  const files = 1 + g.seams.filter((x, i) => (g.seams[i + 1] ?? g.hashes.length) > x).length;
   const rest: Reading[] = [];
   const tried = new Set<string>();
-  // Without a key for its first entry nobody can tell where one belongs. Then no more files can
-  // begin there than the proof file knows of from there on.
-  const lastFor = [...starts].map((s) => s.first).sort((a, b) => b - a)[files - 1] ?? 0;
   for (const s of starts) {
     if (s.first < 2) continue;
     if (!work.take(10)) break;
@@ -286,6 +291,7 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
     if (by?.["last_entry_hash"] === whole) bears(s, whole, by);
     if (g.hashes.length === 0) continue;
     const is = begins(g, s);
+    // Without a key for its first entry nobody can tell where a file belongs.
     if (is === false || (is === undefined && s.first > lastFor)) continue;
     const key = [s.first, whole, ...s.before.map((b) => b.toString("latin1"))].join();
     if (tried.has(key)) continue;
@@ -316,8 +322,8 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
     for (let n = r.first; n <= upTo(r, through); n++) if (leaves.get(n) === undefined) return false;
     return true;
   };
-  const elsewhere = alive.some((r) => later(r) === 0);
-  const fit = alive.filter((r) => (kept(r) > 0 || (reached(r) && r.fits.length > 0)) && !(elsewhere && later(r) === 1 && empty(r))).sort((a, b) => later(a) - later(b) || Number(reached(b)) - Number(reached(a)) || (reached(a) ? 0 : kept(b) - kept(a)) || a.first - b.first)[0];
+  const other = alive.some((r) => later(r) === 0);
+  const fit = alive.filter((r) => (kept(r) > 0 || (reached(r) && r.fits.length > 0)) && !(other && later(r) === 1 && empty(r))).sort((a, b) => later(a) - later(b) || Number(reached(b)) - Number(reached(a)) || (reached(a) ? 0 : kept(b) - kept(a)) || a.first - b.first)[0];
   // A receipt for what came right before them shows where they belong.
   if (fit === undefined && apart !== undefined && shown.length === 0) return null;
   const at = fit ?? (one !== undefined && alive.includes(one) && (apart === undefined || !shown.some((r) => alive.includes(r))) ? one : likeliest(alive)!);
@@ -325,9 +331,10 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
     const told = kept(at) > 0 ? undefined : (likeliest(rest.filter((r) => alive.includes(r))) ?? shown[0]);
     return { ...base, at, changed: false, ...(told === undefined ? {} : { told }) };
   }
+  const elsewhere = at.misfit !== undefined && other;
   // The files could be all that there are, with a change in them that looks like this.
   const unread = !contradicted(one) && (one.noKey !== undefined || one.stops !== undefined);
-  return { ...base, at, changed: false, ...(likeTheLog || unread || kept(at) <= 0 ? { doubt: one } : {}) };
+  return { ...base, at, changed: false, ...(elsewhere ? { elsewhere } : {}), ...(likeTheLog || unread || kept(at) <= 0 ? { doubt: one } : {}) };
 }
 
 const likeliest = (some: readonly Reading[]): Reading | undefined => [...some].sort((a, b) => b.fits.length - a.fits.length || a.first - b.first)[0];

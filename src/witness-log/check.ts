@@ -547,7 +547,7 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
 
   // Only when every entry that the witness signed for is here, and none that can't be read
   // could be the announcement.
-  const silently = end >= top && whole && (!stops || until >= top) ? [...silent.keys()].filter((n) => !elsewhere.has(n)) : [];
+  const silently = end >= top && whole && (!stops || until >= top) && got.place.elsewhere === undefined ? [...silent.keys()].filter((n) => !elsewhere.has(n)) : [];
   if (silently.length > 0) {
     const at = (all.find((r) => countOf(r) >= silently[0]!) ?? all.at(-1)!)["received_at"]!;
     facts.changed = { from: silently[0]!, through: silently.at(-1)!, after: at };
