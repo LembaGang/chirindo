@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
 import { jcs } from "../src/vendor/recorder/index.js";
 import { runWitnessCli, type WitnessCliIo } from "../src/witness-log/command.js";
-import { erasedLine, noticeLine, readErased } from "../src/witness-log/erased.js";
+import { filler, isFiller, noticeLine, readNotice } from "../src/witness-log/erased.js";
 import { openWitnessedLog } from "../src/witness-log/log.js";
 import { proofFileFor, readEvidence } from "../src/witness-log/prooffile.js";
 import { SaltSource, keysFor, sealedLeaf, type SaltNode } from "../src/witness-log/seal.js";
@@ -20,7 +20,7 @@ import { loadIdentity, stateDirFor } from "../src/witness-log/state.js";
 import { contentHash, tagged } from "../src/witness-log/tree.js";
 import { newKey, rnd } from "./witness-sealed-helpers.js";
 
-vi.setConfig({ testTimeout: 60_000 }); // each erasure first looks for 1.5 s whether somebody writes
+vi.setConfig({ testTimeout: 60_000 });
 const WIT = "witness.test";
 let dir: string;
 let home: string;
@@ -117,6 +117,7 @@ describe("erasing an entry", () => {
     nothingLeftOf(5, entry(5), salt, before);
     const now = lines();
     expect(now).toHaveLength(8);
+    expect(now[4]).toBe('{"erased":true}'.padEnd(entry(5).length));
     expect(now.filter((_, i) => i !== 4 && i !== 7)).toEqual([1, 2, 3, 4, 6, 7].map(entry));
 
     const c = await auditor();
@@ -140,7 +141,7 @@ describe("erasing an entry", () => {
     expect(await run(["check", join(older, "agent.log")], { id: loadIdentity(stateDirFor(log)).logId })).toMatchObject({ out: expect.stringMatching(/^(UNCHANGED|SHORTER)/) });
     copyFileSync(proofFileFor(join(older, "agent.log")), join(dir, "old.witness"));
     const old = new SaltSource(readEvidence(join(dir, "old.witness"), true).keys);
-    expect(tagged(sealedLeaf(old.salt(5)!, contentHash(Buffer.from(entry(5)))))).toBe((JSON.parse(now[4]!) as Record<string, string>)["leaf_hash"]);
+    expect(tagged(sealedLeaf(old.salt(5)!, contentHash(Buffer.from(entry(5)))))).toBe((JSON.parse(now[7]!) as { erased: { leaf_hash: string }[] }).erased[0]!.leaf_hash);
   });
 
   it("counts them all in the first line, whatever their number", async () => {
@@ -199,7 +200,7 @@ describe("erasing an entry", () => {
 });
 
 describe("what stands in the way", () => {
-  it("--follow, or a service that uses the log; and a program that has the file open", async () => {
+  it("--follow, or a service that uses the log; a program that has the file open doesn't", async () => {
     await witness(2, 1);
     let stop!: () => void;
     const following = run([log], { follow: true }, new Promise((r) => (stop = r)));
@@ -208,20 +209,17 @@ describe("what stands in the way", () => {
     stop();
     expect((await following).code).toBe(0);
     if (process.platform !== "linux") return;
-    const holder = spawn(process.execPath, ["-e", `require("fs").openSync(${JSON.stringify(log)},"a");console.log(1);setInterval(()=>{},1e6)`], { stdio: ["ignore", "pipe", "inherit"] });
-    closers.push(() => holder.kill());
-    await new Promise((r) => holder.stdout.once("data", r));
-    expect(await erase(1)).toMatchObject({ code: 2, first: `NOT DONE: process ${holder.pid} has "${log}" open for writing. Stop it first, erase, and start it again.` });
-    expect(lines()).toEqual([entry(1), entry(2)]);
-    // In an older file it doesn't matter who writes the newest.
-    holder.kill();
-    renameSync(log, `${log}.1`);
-    await witness(1, 3);
-    const other = spawn(process.execPath, ["-e", `require("fs").openSync(${JSON.stringify(log)},"a");console.log(1);setInterval(()=>{},1e6)`], { stdio: ["ignore", "pipe", "inherit"] });
-    closers.push(() => other.kill());
-    await new Promise((r) => other.stdout.once("data", r));
+    const holder = spawn("sh", ["-c", `exec cat >>"${log}"`], { stdio: ["pipe", "ignore", "inherit"] });
+    holder.stdin.write(`${entry(3)}\n`);
+    for (let i = 0; lines().length < 3 && i < 200; i++) await new Promise((r) => setTimeout(r, 20));
+    const { ino } = statSync(log);
     expect((await erase(1)).code).toBe(0);
-    expect((await auditor([`${log}.1`, log])).code).toBe(12);
+    holder.stdin.end(`${entry(4)}\n`);
+    await new Promise((r) => holder.on("exit", r));
+    expect(statSync(log).ino).toBe(ino);
+    expect(lines().filter((l) => l.includes("Jane"))).toEqual([2, 3, 4].map(entry));
+    expect((await run([log])).code).toBe(0);
+    expect((await auditor()).code).toBe(12);
   });
 
   it("the lines that end a log, that name the one before it and that announce erasures stay; a text that only looks like one can go", async () => {
@@ -300,7 +298,7 @@ describe("rotated files", () => {
     renameSync(`${log}.1`, away);
     expect(await erase(6)).toMatchObject({ code: 2, first: expect.stringContaining("the file with entry 6 (entries 5 to 8) isn't beside the log. Name it: --rotated <file>") });
     expect((await erase(6, { rotated: away })).code).toBe(0);
-    expect(lines(away)[1]).toContain("witness.erased/1");
+    expect(lines(away)[1]).toBe(filler(entry(6).length).toString());
     copyFileSync(`${log}.2.gz`, `${log}.3.gz`);
     expect((await erase(1)).code).toBe(0);
     for (const f of [2, 3]) expect(gunzipSync(readFileSync(`${log}.${f}.gz`)).includes("Jane Doe 1")).toBe(false);
@@ -322,7 +320,7 @@ describe("what else is said of an erased entry", () => {
     expect(beside.code).toBe(0);
     expect(beside.out).toContain("The log's owner has erased this entry in the log since. This receipt still shows what it said.");
     expect(await run(["verify", sealed], { entry: log })).toMatchObject({ code: 5, out: expect.stringContaining("The log's owner has erased this entry in the log since.") });
-    expect(await run(["verify", sealed], { entry: lines()[1]! })).toMatchObject({ code: 5, out: expect.stringContaining("has erased this entry") });
+    expect(await run(["verify", sealed], { entry: lines()[3]! })).toMatchObject({ code: 5, out: expect.stringContaining("has erased this entry") });
     const now = await run(["receipt", log, "2"]);
     expect(now).toMatchObject({ code: 0, err: expect.stringContaining("Entry 2 was erased") });
     const doc = JSON.parse(now.out) as Record<string, unknown>;
@@ -350,7 +348,7 @@ describe("what else is said of an erased entry", () => {
 
 describe("losses beside the log", () => {
   const state = () => stateDirFor(log);
-  it("damaged or lost hashes are made again from the log with its erased lines", async () => {
+  it("damaged or lost hashes are made again from the log and what its notices say", async () => {
     await witness(6, 1);
     const salt = saltOf(4);
     const before = readFileSync(log);
@@ -381,7 +379,7 @@ describe("losses beside the log", () => {
     rmSync(state(), { recursive: true });
     cpSync(join(backup, ".witness", "agent.log"), state(), { recursive: true });
     copyFileSync(proofFileFor(join(backup, "agent.log")), proofFileFor(log));
-    expect(await run([log])).toMatchObject({ code: 10, err: expect.stringContaining("entry 3 says that it was erased, signed with this log's key, and nothing here did that") });
+    expect(await run([log])).toMatchObject({ code: 10, err: expect.stringContaining("entry 3 was erased, and a later entry announces it, signed with this log's key. Nothing here did that.") });
     const own = await run(["check", log]);
     expect(own).toMatchObject({ code: 12 });
     expect(own.out).toContain("knows nothing of erasing entry 3");
@@ -445,10 +443,10 @@ describe("a log whose keys come from a secret", () => {
     expect(loadIdentity(stateDirFor(log)).logId).toBe(logId);
     nothingLeftOf(2, entry(2), salt, before);
     expect((await auditor()).code).toBe(12);
-    // Written out again with the entry's text, it isn't the log any more.
+    // With something else in the entry's place it isn't the log any more.
     rmSync(stateDirFor(log), { recursive: true });
     const erased = lines();
-    writeFileSync(log, [erased[0], "{}", ...erased.slice(2)].join("\n") + "\n");
+    writeFileSync(log, [erased[0], "x", ...erased.slice(2)].join("\n") + "\n");
     expect((await run([log])).code).toBe(10);
     // Without the secret, the private folder is enough to go on.
     writeFileSync(log, erased.join("\n") + "\n");
@@ -461,69 +459,78 @@ describe("a log whose keys come from a secret", () => {
 
 describe("who might misuse it", () => {
   const id = () => loadIdentity(stateDirFor(log));
-  const forged = (n: number, reason?: string) => {
-    const { header, privateKey, salts } = id();
-    return erasedLine(header, n, sealedLeaf(salts.salt(n)!, contentHash(Buffer.from(entry(n)))), reason, privateKey);
-  };
+  const leaf = (n: number): Buffer => sealedLeaf(id().salts.salt(n)!, contentHash(Buffer.from(entry(n))));
+  const notice = (n: number, l = leaf(n), key = id().privateKey): string => noticeLine(id().header, [{ entry: n, leaf: l }], key) + "\n";
+  const gone = (n: number): string => filler(entry(n).length).toString();
   const put = (n: number, line: string): void => writeFileSync(log, lines().map((l, i) => (i === n - 1 ? line : l)).join("\n") + "\n");
 
   it("whoever has the log's key and leaves the notice out: CHANGED; with a notice: ERASED, and the owner's own program stops", async () => {
     await witness(4, 1);
     const good = readFileSync(log);
-    const e = forged(3);
-    put(3, e.line);
-    expect(await auditor()).toMatchObject({ code: 10, first: expect.stringContaining("CHANGED: entry 3 was taken out after") });
+    put(3, gone(3));
+    expect(await auditor()).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: /), out: expect.stringContaining("Entry 3 looks like an erased one, and neither the files given nor the proof file have a notice for it.") });
     expect(await auditor([log], { offline: true })).toMatchObject({ code: 10 });
-    appendFileSync(log, noticeLine(id().header, [e], id().privateKey) + "\n");
+    // In the proof file alone it isn't announced.
+    const honest = readFileSync(proofFileFor(log));
+    appendFileSync(proofFileFor(log), notice(3));
+    expect(await auditor()).toMatchObject({ code: 10, first: expect.stringContaining("CHANGED: entry 3 was taken out after") });
+    writeFileSync(proofFileFor(log), honest);
+    appendFileSync(log, notice(3));
     const c = await auditor();
     expect(c).toMatchObject({ code: 12 });
     expect(c.out).toContain("has no receipt yet, so nobody outside can say when");
     expect((await run(["check", log])).out).toContain("somebody else has this log's key");
     expect(await run([log])).toMatchObject({ code: 10 });
     expect(id().salts.salt(3)).not.toBeNull(); // what shows the theft isn't thrown away
-    // A notice before the entry, or for another line, or by another key, is none.
-    for (const notice of [noticeLine(id().header, [forged(3, "other")], id().privateKey), noticeLine(id().header, [e], newKey())]) {
+    // A notice for another entry, with another leaf or by another key, is none.
+    for (const other of [notice(2, leaf(3)), notice(3, leaf(2)), notice(3, leaf(3), newKey())]) {
       writeFileSync(log, good);
-      put(3, e.line);
-      appendFileSync(log, notice + "\n");
+      put(3, gone(3));
+      appendFileSync(log, other);
       expect((await auditor()).code).toBe(10);
     }
   });
 
-  it("whoever has the key can't give an entry another leaf, place or log, and no byte of the line can be changed", async () => {
+  it("whoever has the key can't give an entry another leaf, place or log, and no byte of the filler can be changed", async () => {
     await witness(5, 1);
     await erase([2, 4]);
     const good = readFileSync(log);
-    const { header, privateKey, logId, erased } = id();
-    const [two, four] = [erased.get(2)!, erased.get(4)!];
-    const wrong = erasedLine(header, 2, four.leaf, undefined, privateKey);
-    appendFileSync(log, noticeLine(header, [wrong], privateKey) + "\n");
-    put(2, wrong.line);
-    expect((await auditor()).code).toBe(10);
+    const { logId, erased } = id();
+    const { line, leaf: two } = erased.get(2)!;
+    const proofs = readFileSync(proofFileFor(log));
+    appendFileSync(log, notice(2, erased.get(4)!.leaf));
+    expect((await auditor()).code).toBe(12); // the first one stands
     writeFileSync(log, good);
-    for (const line of [four.line, two.line + " ", ` ${two.line}`, two.line.replace('"entry":"2"', '"entry":"3"'), two.line.replace(/"signature":"./, '"signature":"x'), JSON.stringify({ ...(JSON.parse(two.line) as object), note: "x" }), entry(2), "{}"]) {
+    writeFileSync(proofFileFor(log), proofs.toString().replace('{"erased"', `${notice(2, erased.get(4)!.leaf)}{"erased"`));
+    expect((await auditor()).code).toBe(10); // in the proof file another one came first
+    writeFileSync(proofFileFor(log), proofs);
+    for (const line of [` ${gone(2)}`.slice(0, -1), gone(2).replace("true", "TRUE"), `${gone(2).slice(0, -1)}\t`, `${gone(2).slice(0, -1)}.`, gone(2).replace("  ", " x"), entry(2), entry(4)]) {
       put(2, line);
       const c = await auditor();
       expect(c.code, line).toBe(10);
-      expect(c.out).toContain("ERASED with this log's key, and named here whatever else is wrong: entry 4.");
+      expect(c.out).toContain("ERASED with this log's key, and named here whatever else is wrong: entries 2, 4.");
       writeFileSync(log, good);
     }
+    // How long it was isn't signed: only the notice says what stood there.
+    put(2, "{}");
+    expect((await auditor()).code).toBe(12);
+    writeFileSync(log, good);
     // Taken out together with its line, or with everything after it.
     writeFileSync(log, lines().filter((_, i) => i !== 1).join("\n") + "\n");
     expect((await auditor()).code).toBe(10);
     writeFileSync(log, lines().slice(0, 3).join("\n") + "\n");
     expect((await auditor()).code).toBeGreaterThanOrEqual(10);
-    expect(readErased(Buffer.from(two.line), logId)).toMatchObject({ entry: 2 });
-    expect(readErased(Buffer.from(two.line), `${logId.startsWith("A") ? "B" : "A"}${logId.slice(1)}`)).toBeNull();
+    expect(readNotice(Buffer.from(line), logId)).toMatchObject([{ entry: 2, leaf: two }, { entry: 4 }]);
+    expect(readNotice(Buffer.from(line), `${logId.startsWith("A") ? "B" : "A"}${logId.slice(1)}`)).toBeNull();
   });
 
-  it("a person whose text reaches the log: a copied erasure line, a notice or anything like it is an entry like the others", async () => {
+  it("a person whose text reaches the log: a filler, a copied or made-up notice or anything like it is an entry like the others", async () => {
     await witness(3, 1);
     await erase(2);
     const [, line, , notice] = lines() as [string, string, string, string];
     const key = newKey();
-    const own = { type: "witness.erased/1", log_id: id().logId, entry: "9", leaf_hash: tagged(Buffer.alloc(32, 7)), public_key: keyHex(key) };
-    appendFileSync(log, [line, notice, jcs({ ...own, signature: signatureOver(own, key) }), '{"type":"witness.erased/1"}', '{"type":"witness.new/9","entry":"9"}', '"witness."'].join("\n") + "\n");
+    const own = noticeLine(id().header, [{ entry: 1, leaf: Buffer.alloc(32, 7) }], key);
+    appendFileSync(log, [line, notice, own, '{"type":"witness.erasure/1"}', '{"type":"witness.new/9","entry":"9"}', '"witness."'].join("\n") + "\n");
     expect((await run([log])).code).toBe(0);
     expect((await auditor()).json).toMatchObject({ exit: 12, coveredThrough: 10, erased: [{ entry: 2, notice: { entry: 4 } }] });
     const last = lines();
@@ -550,8 +557,9 @@ describe("who might misuse it", () => {
   it("an owner who erases before a receipt covers the entry gets nothing signed for it", async () => {
     await witness(2, 1);
     add(1, 3);
-    put(3, forged(3).line);
-    expect(await run([log])).toMatchObject({ code: 10 });
+    put(3, gone(3));
+    appendFileSync(log, notice(3));
+    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining("NOTHING SENT: entry 3 says that it was erased, and no receipt covers it") });
   });
 });
 
@@ -565,8 +573,11 @@ it("random logs, erasures and edits: an edit always reads CHANGED or worse, and 
     const grow = async (): Promise<void> => {
       const n = 1 + rnd(9);
       // Repeated lines, blank ones, other line ends, and texts that look like the package's own.
-      for (let i = 0; i < n; i++) appendFileSync(p, [entry(++total.n), `same ${files.length}`, `{"type":"witness.erased/1","entry":"${files.length}"}`, `Zoë \u{1f600} ${files.length}`][rnd(4)]! + ["\n", "\r\n", "\n\n"][rnd(3)]!);
-      expect(await run([p])).toMatchObject({ code: 0 });
+      for (let i = 0; i < n; i++) appendFileSync(p, [entry(++total.n), `same ${files.length}`, `Zoë \u{1f600} ${files.length}`, `{"type":"witness.erasure/1","erased":"${files.length}"}`, "{}", '{"erased":true}', "7"][rnd(i === 0 ? 3 : 7)]! + ["\n", "\r\n", "\n\n"][rnd(3)]!);
+      let r = await run([p]);
+      // A new file that has much in common with the one before could be that one, edited.
+      if (r.err.includes("isn't certain which files belong to it")) r = await run([p], { rotated: files.at(-1)! });
+      expect(r.code, r.err).toBe(0);
     };
     for (let f = 0, k = 1 + rnd(3); f < k; f++) {
       for (let i = 0, m = 1 + rnd(3); i < m; i++) await grow();
@@ -609,6 +620,8 @@ it("random logs, erasures and edits: an edit always reads CHANGED or worse, and 
         case 4: [now[i], now[j]] = [now[j]!, now[i]!]; break;
         case 5: now[i] = now[gone[rnd(gone.length)]! - 1]!; break;
       }
+      // A filler of another length is still one.
+      if (now.length >= flat.length && gone.every((n) => isFiller(Buffer.from(now[n - 1]!)))) for (const n of gone) now[n - 1] = flat[n - 1]!;
       if (now.join("\n") === flat.join("\n") || (now.length > flat.length && now.slice(0, flat.length).join("\n") === flat.join("\n"))) continue;
       const at = join(dir, `edited-${t}-${e}.log`);
       writeFileSync(at, now.join("\n") + "\n");

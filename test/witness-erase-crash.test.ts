@@ -28,13 +28,16 @@ const { runWitnessCli } = await import("../src/witness-log/command.js");
 const { proofFileFor, readEvidence } = await import("../src/witness-log/prooffile.js");
 const { loadIdentity, stateDirFor } = await import("../src/witness-log/state.js");
 const { contentHash } = await import("../src/witness-log/tree.js");
+const { hurry } = await import("./witness-rotation-ways.js");
 
 const WIT = "witness.test";
 const PARTS = 3; // files of tests that are quiet for minutes are taken for stuck
 let dir: string;
 let start: string;
 let rw: Awaited<ReturnType<typeof startReferenceWitness>>;
+let calm: () => void;
 beforeAll(async () => {
+  calm = hurry();
   dir = mkdtempSync(join(tmpdir(), "wx-"));
   rw = await startReferenceWitness({ dir: join(dir, "witness"), name: WIT });
   start = join(dir, "start");
@@ -49,6 +52,7 @@ beforeAll(async () => {
   rmSync(join(start, "a.log.1"));
 });
 afterAll(async () => {
+  calm();
   await rw.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -63,7 +67,7 @@ async function run(positional: string[], flags: Record<string, string | true> = 
 
 it.each(Array.from({ length: PARTS }, (_, i) => i))("at every write, in the newest file and in a compressed older one, part %i", async (part) => {
   let stops = 0;
-  let nameless = 0;
+  let unread = 0;
   const half = async (k: number): Promise<boolean> => {
     const home = join(dir, `run-${k}`);
     cpSync(start, home, { recursive: true, preserveTimestamps: true });
@@ -79,21 +83,20 @@ it.each(Array.from({ length: PARTS }, (_, i) => i))("at every write, in the newe
       stops++;
       rmSync(join(stateDirFor(log), "lock"), { force: true });
       // Whoever checks at this moment, with a copy of the files or in the owner's folder.
-      const away = files.filter((f) => !existsSync(f));
-      if (away.length > 0) {
-        // Between the two steps of an exchange: the old file is beside its place, whole.
-        nameless++;
-        expect(readdirSync(home).filter((f) => f.startsWith(`.${away[0]!.split("/").at(-1)}.`) && f.endsWith(".erasing-from"))).toHaveLength(1);
-      } else {
-        const at = join(home, "auditor");
-        mkdirSync(at);
-        const copies = files.map((f) => join(at, f.split("/").at(-1)!));
-        files.forEach((f, i) => copyFileSync(f, copies[i]!));
-        copyFileSync(proofFileFor(log), `${copies[1]!}.witness`);
-        expect([5, 7, 12], `stopped at ${k}: ${cut.text}`).toContain((await run(["check", ...copies], { id, offline: true })).code);
-        expect([5, 7, 12], `stopped at ${k}`).toContain((await run(["check", ...files], { offline: true })).code);
-        rmSync(at, { recursive: true });
+      // While a packed file is written its first byte is 0, and the check says what that means.
+      const half = readFileSync(files[0]!)[0] === 0;
+      if (half) unread++;
+      const at = join(home, "auditor");
+      mkdirSync(at);
+      const copies = files.map((f) => join(at, f.split("/").at(-1)!));
+      files.forEach((f, i) => copyFileSync(f, copies[i]!));
+      copyFileSync(proofFileFor(log), `${copies[1]!}.witness`);
+      for (const [given, more] of [[copies, { id }], [files, {}]] as const) {
+        const c = await run(["check", ...given], { ...more, offline: true });
+        expect(half ? [4] : [5, 7, 12], `stopped at ${k}: ${cut.text}`).toContain(c.code);
+        if (half) expect(c.text).toContain("An erasure that was stopped while it wrote a packed file leaves it so. If this is your own log, erase the same again, and it is whole.");
       }
+      rmSync(at, { recursive: true });
       // The log goes on, and once in a while grows before somebody finishes the erasure.
       if (k % 2 === 1) expect(await run([log]), `stopped at ${k}`).toMatchObject({ code: 0 });
       expect(await run(["erase", log, "2", "6"], { yes: true }), `stopped at ${k}`).toMatchObject({ code: 0 });
@@ -111,5 +114,5 @@ it.each(Array.from({ length: PARTS }, (_, i) => i))("at every write, in the newe
   };
   for (let k = part; await half(k); k += PARTS);
   expect(stops).toBeGreaterThan(5);
-  expect(nameless).toBeLessThanOrEqual(2); // one step for each of the two files, in all parts together
+  expect(unread).toBeLessThanOrEqual(2);
 }, 170_000);

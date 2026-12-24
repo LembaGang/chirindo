@@ -10,8 +10,7 @@ import { batchesAfter, checkBatches, keptStatements } from "./batches.js";
 import { compareWithBitcoin } from "./bitcoin.js";
 import { checkFiles, checkSilence, flagsFor, tooMuchFor, unusable, witnessNamed, type FilesResult } from "./check.js";
 import { erase } from "./erase.js";
-import { REASONS, keyLines, readErased } from "./erased.js";
-import { isAway } from "./exchange.js";
+import { REASONS, keyLines, readNotice } from "./erased.js";
 import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
@@ -25,7 +24,7 @@ import { conclude, errorText, inCommand, quoted, refusal, refused, type Finding 
 import { logIdOf, sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
 import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mayLookInto, mayWrite, mustAgree, mustBeALog, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
-import { atOnce, keptContents, keptEntries } from "./store.js";
+import { atOnce, keptEntries } from "./store.js";
 import { succeed } from "./succeed.js";
 import { tagged } from "./tree.js";
 
@@ -147,15 +146,15 @@ Without a recovery key a check can't tell the owner from somebody who has a copy
 From the moment you run this nothing more is written to the old log by this package. If it doesn't get through, run the same command again: it goes on where it stopped.`,
   erase: `chirindo witness erase <log> <number>...
 
-Takes what these entries said out of the log's files, and out of everything beside them that a guess could be tested with. Each entry's line then says that it was erased, signed with the log's key, and a new entry of the log announces it. A check names every erased entry and exits 12. All the others can still be checked.
+Takes what these entries said out of the log's files, and out of everything beside them that a guess could be tested with. A new entry of the log announces it, signed with the log's key, and {"erased":true} and spaces stand in the place of what was erased, so how long it was stays visible. A check names every erased entry and exits 12. All the others can still be checked.
 First it shows what would go, and ends with exit 2. With --yes it can't be undone.
-Stop the program that writes the file, and witness --follow, before you run it. Older files of a rotated log are found beside it, compressed with gzip or not.
-When it is stopped, run the same again. If the log's file is missing then, it is beside its place as .<log>.<number>.erasing-from, and this command puts it back.
-It needs a user who may write the log and its folder.
+Stop witness --follow before you run it. The program that writes the log can go on. Older files of a rotated log are found beside it, compressed with gzip or not.
+When it is stopped, run the same again.
+It needs a user who may write the log's files.
 It can't reach copies, backups and receipts that somebody has already. Copies beside the log are named.
 
   --yes              do it
-  --reason <word>    ${REASONS.join(", ")}. It stands in the line for good
+  --reason <word>    ${REASONS.join(", ")}. It stands in the log for good
   --rotated <file>   an older file of the log that isn't beside it; once for each`,
   keepers: `chirindo witness keepers <log>...
 
@@ -540,7 +539,7 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
   for (let looks = 0; ; looks++) {
     // Between two files of a rotation the program that writes the log makes the next one:
     // made here, it could belong to the wrong user.
-    const there = existsSync(path) || isAway(path);
+    const there = existsSync(path);
     if (!there && !missing) io.err(`${quoted(path)} isn't there at the moment. Waiting for it.\n`);
     missing = !there;
     // A full disk can show here too: then it waits, like one that it meets later.
@@ -837,17 +836,19 @@ async function batches(path: string | undefined, json: boolean, w: WitnessOption
 // log by what the receipt says of it (entry numbers run on across a log's files). Null when
 // the log says that its owner erased that entry.
 async function entryFrom(given: string, doc: { leaf_hash?: unknown; salt?: unknown; log_id?: unknown } | null, limits: boolean): Promise<Buffer | null> {
-  const isErased = (l: Buffer): boolean => typeof doc?.log_id === "string" && tagged(readErased(l, doc.log_id)?.leaf ?? Buffer.alloc(0)) === doc.leaf_hash;
+  const logId = typeof doc?.log_id === "string" ? doc.log_id : "";
+  const isErased = (l: Buffer): boolean => readNotice(l, logId)?.some((e) => tagged(e.leaf) === doc?.leaf_hash) === true;
   if (!existsSync(given)) {
     if (/^\s*[{["]/.test(given)) return isErased(Buffer.from(given)) ? null : Buffer.from(given, "utf8");
     throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(given)}. --entry takes the entry's own line, a file with it, or the log.`);
   }
   const { hashes, first } = await readLog(given, true, limits);
-  if (typeof doc?.log_id === "string" && hashes.erasedLines(doc.log_id).some((e) => tagged(e.leaf) === doc.leaf_hash)) return null;
-  if (hashes.length === 1) return first!;
+  const announced = hashes.notices(1, logId).some((e) => tagged(e.leaf) === doc?.leaf_hash);
+  if (hashes.length === 1 && !announced) return first!;
   const salt = typeof doc?.salt === "string" && /^[0-9a-f]{64}$/.test(doc.salt) ? Buffer.from(doc.salt, "hex") : undefined;
+  if (salt !== undefined) for (let i = 0; i < hashes.length; i++) if (tagged(sealedLeaf(salt, hashes.at(i))) === doc?.leaf_hash) return entryAt(given, i, limits);
+  if (announced) return null;
   if (salt === undefined) throw new WitnessLogError(EXIT.waiting, `NOT COMPARED: the receipt is sealed, so it can't be told which of the ${hashes.length} entries in ${quoted(given)} it is for. Ask for one that isn't, or check the whole log: chirindo witness check.`);
-  for (let i = 0; i < hashes.length; i++) if (tagged(sealedLeaf(salt, hashes.at(i))) === doc?.leaf_hash) return entryAt(given, i, limits);
   throw new WitnessLogError(EXIT.unreadable, `NOT FOUND: none of the ${hashes.length} entries in ${quoted(given)} is the one this receipt is for. It was changed or removed there, or it is in another of the log's files.`);
 }
 

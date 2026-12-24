@@ -9,8 +9,8 @@ that a proof names has that merkle root, is for you to find out.
   verify_receipt.py receipt.json --witness NAME --key-id ID --key HEX [--entry FILE]
 
 Get the witness's name, key ID and key from somewhere you trust, not from the receipt.
---entry holds the entry's bytes, in place of the receipt's own entry_text, or the line that
-now stands at its place in the log: that may say that the log's owner erased the entry.
+--entry holds the entry's bytes, in place of the receipt's own entry_text, or a later line of
+the log that says that its owner erased the entry (its type is witness.erasure/1).
 Exit 0: valid for this entry. 1: invalid. 3: no fault found, but something could not be checked.
 """
 
@@ -76,9 +76,14 @@ def all_strings(obj):
 
 
 def jcs_strings(obj):
-    """RFC 8785 for an object whose values are all strings."""
-    names = sorted(obj, key=lambda name: name.encode("utf-16-be", "surrogatepass"))
-    return json.dumps({name: obj[name] for name in names}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    """RFC 8785 for an object whose values are strings, or lists of such objects."""
+    def in_order(value):
+        if isinstance(value, list):
+            return [in_order(v) for v in value]
+        if isinstance(value, dict):
+            return {name: in_order(value[name]) for name in sorted(value, key=lambda name: name.encode("utf-16-be", "surrogatepass"))}
+        return value
+    return json.dumps(in_order(obj), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def no_constant(name):
@@ -138,25 +143,29 @@ def check_witness_receipt(r, kid, session_id, witness, key_id, key):
 
 
 def erased_leaf(line, log_id, entry):
-    """Section 8: the leaf that a line states for an entry which the log's owner erased, or None
-    for any other line. The second value says whether its signature was checked."""
+    """Section 8.1: the leaf that a notice states for this entry, or None when the line is no
+    notice of this log that names it. The second value says whether its signature was checked."""
     try:
         v = json.loads(line.decode("utf-8"), object_pairs_hook=no_duplicates, parse_constant=no_constant, parse_int=exact)
     except (ValueError, RecursionError, Invalid):
         return None, False
-    if not all_strings(v) or jcs_strings(v) != line:
+    rows = v.get("erased") if isinstance(v, dict) else None
+    if not isinstance(rows, list) or not 0 < len(rows) <= 5000 or not all(all_strings(o) for o in [{**v, "erased": ""}, *rows]) or jcs_strings(v) != line:
         return None, False
-    if v.get("type") != "witness.erased/1" or v.get("log_id") != log_id or v.get("entry") != str(entry):
+    if v.get("type") != "witness.erasure/1" or v.get("log_id") != log_id:
         return None, False
-    leaf, key = HASH.fullmatch(v.get("leaf_hash", "")), v.get("public_key", "")
-    if not leaf or not re.fullmatch(r"[a-z-]{1,32}", v.get("reason", "x")) or not re.fullmatch(r"[0-9a-f]{64}", key):
+    if not all(HASH.fullmatch(o.get("leaf_hash", "")) and re.fullmatch(r"[a-z-]{1,32}", o.get("reason", "x")) and NUMBER.fullmatch(o.get("entry", "")) and 1 <= int(o["entry"]) <= 2**40 for o in rows):
+        return None, False
+    key = v.get("public_key", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", key):
         return None, False
     x = base64.urlsafe_b64encode(bytes.fromhex(key)).rstrip(b"=")
     kid = base64.urlsafe_b64encode(sha256(b'{"crv":"Ed25519","kty":"OKP","x":"' + x + b'"}')).rstrip(b"=")
     signed = signature_holds(v, bytes.fromhex(key))
-    if kid.decode() != log_id.split("/")[0] or signed is False:
+    named = [o for o in rows if o["entry"] == str(entry)]
+    if kid.decode() != log_id.split("/")[0] or signed is False or not named:
         return None, False
-    return bytes.fromhex(leaf.group(1)), signed is True
+    return bytes.fromhex(named[0]["leaf_hash"][7:]), signed is True
 
 
 def root_from_path(leaf, index, size, path):
@@ -313,7 +322,7 @@ def check(text, witness, key_id, key, entry_bytes=None):
     if entry_bytes is not None:
         stated, sure = erased_leaf(entry_bytes, doc["log_id"], entry)
         if stated is not None:
-            need(stated == leaf, "the line given says that another entry was erased here")
+            need(stated == leaf, "the line given names this entry with another leaf")
             erased, entry_bytes = True, None
             if not sure:
                 open_points.append("the line that says that this entry was erased: its signature was NOT checked")

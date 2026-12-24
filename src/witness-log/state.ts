@@ -8,7 +8,8 @@
 //   closed.json      the log that this one goes on in.
 //   pace.json        how many receipts this log may still ask for right now.
 //   quota.json       how many a day the account's plan allows, as the witness says.
-//   erasing.json     the lines of an erasure that was begun and isn't finished.
+//   erasing.json     the erasure that was begun and isn't finished.
+//   writing.json     the file that it writes over at this moment: see overwrite.ts.
 //   lock             held by the one process that asks for receipts.
 //
 // The receipts are in the proof file, <log name>.witness beside the log: see prooffile.ts.
@@ -48,7 +49,7 @@ import { hostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkWitnessBaseUrl, parseWitnessKeyArg } from "../witness.js";
 import { HEADLESS_ORACLE, type PinnedWitness } from "./pins.js";
-import { keyLines, readErased, readKeyLines, type Erased } from "./erased.js";
+import { addTo, keyLines, readKeyLines, readNotice, type Erased } from "./erased.js";
 import { inCommand, quoted, quotedTo } from "./say.js";
 import { SALT_LEVELS, SESSION_ID, SaltSource, checkHeader, checkLogName, keysFromSecret, logIdOf, makeHeader, readingKeyHash, sessionIdOf, wholeTree, type LogHeader } from "./seal.js";
 import { HEX32, TAGGED, keyHash, keyHex, thumbprint } from "./signed.js";
@@ -511,16 +512,17 @@ export function dropSalts(dir: string, id: Identity, erased: readonly Erased[]):
   writeIdentity(dir, id);
 }
 
-// The lines of an erasure that was begun, until all of it is done.
+// The entries of an erasure that was begun, each with the notice that names it, until all of it is done.
 export function writeErasing(dir: string, erased: readonly Erased[]): void {
   if (erased.length === 0) rmSync(file(dir, "erasing.json"), { force: true });
-  else replaceFile(dir, "erasing.json", JSON.stringify(erased.map((e) => e.line)) + "\n", true);
+  else replaceFile(dir, "erasing.json", JSON.stringify({ entries: erased.map((e) => e.entry), notices: [...new Set(erased.map((e) => e.line))] }) + "\n", true);
 }
 
-export function readErasing(dir: string, logId: string): Erased[] {
-  if (!existsSync(file(dir, "erasing.json"))) return [];
-  const lines = JSON.parse(readFileSync(file(dir, "erasing.json"), "utf8")) as string[];
-  return lines.map((l) => readErased(Buffer.from(l), logId)).filter((e) => e !== null);
+export function readErasing(dir: string, logId: string): Map<number, Erased> {
+  if (!existsSync(file(dir, "erasing.json"))) return new Map();
+  const { entries, notices } = readJson(file(dir, "erasing.json")) as unknown as { entries: number[]; notices: string[] };
+  const named = notices.reduce((all, l) => addTo(all, readNotice(Buffer.from(l), logId) ?? []), new Map<number, Erased>());
+  return new Map(entries.flatMap((n) => (named.has(n) ? [[n, named.get(n)!]] : [])));
 }
 
 // Written beside and renamed, so a stopped process never leaves half a file. The
@@ -551,10 +553,12 @@ export function replaceFile(dir: string, name: string, text: string | Buffer, fl
 // Removes what a process that was stopped in replaceFile left: it can hold a key of an entry
 // that is erased later, or a hash that a guess at it could be tested with. Only for whoever
 // holds the log's lock, since nobody else writes these files.
-const LEFT = /^(?:(?:key|state|stopped|closed|pace|quota|erasing|proof-wanted|batches)\.json|leaves)\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const LEFT = /^(?:(?:key|state|stopped|closed|pace|quota|erasing|writing|proof-wanted|batches)\.json|leaves|repacked)\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export function sweep(dir: string): void {
   for (const name of readdirSync(dir)) if (LEFT.test(name)) rmSync(file(dir, name), { force: true });
+  rmSync(besideProof(realPath(join(dirname(dirname(dir)), `${basename(dir)}.witness`))), { force: true });
 }
+const besideProof = (real: string): string => join(dirname(real), `.${basename(real)}.erasing`);
 
 // Writes other content to `tmp`, with the owner, the mode and the time of the file at `path`:
 // rotation goes by that one.
@@ -577,7 +581,7 @@ export function writeLike(path: string, tmp: string, bytes: Buffer): void {
 // or all of the new one.
 export function writeOver(path: string, bytes: Buffer): void {
   const real = realpathSync(path);
-  const tmp = join(dirname(real), `.${basename(real)}.erasing`);
+  const tmp = besideProof(real);
   writeLike(real, tmp, bytes);
   try {
     renameSync(tmp, real);

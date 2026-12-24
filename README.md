@@ -189,29 +189,30 @@ entries that one covers and when it came. We send no alerts.
 
 ### Taking an entry's content out
 
-Sometimes what an entry said has to go: a customer's name, a password that was logged by mistake. Stop the program that writes the log and
-`--follow` (for an entry in an older file `--follow` alone), then:
+Sometimes what an entry said has to go: a customer's name, a password that was logged by mistake. Stop `--follow`, or whatever else gets this log's receipts. The program
+that writes the log can go on. Then:
 
 ```
 chirindo witness erase agent.log 12          shows what would go, and ends with exit 2
 chirindo witness erase agent.log 12 --yes    does it. There is no way back
 ```
 
-The entry's line then says that it was erased, signed with the log's key, and a new entry of the log announces it (one for every 5,000 erased at once). What the entry said is gone
+First a new entry of the log announces it, signed with the log's key (one for every 5,000 erased at once). Then what the entry said is written over where it stands, with
+`{"erased":true}` and spaces up to the same length. It is gone
 from the log's files, also from older ones that were rotated or gzipped, and everything beside them that a guess could be tested with is gone too. Every other entry can
 still be checked. This lets you remove the content; whether that is enough where you are is for you to find out.
 
 - **A check never passes over it.** It begins with `ERASED: the log's owner removed what entry 12 said`, counts and names every erased entry, says between
   which two receipts its announcement came on record, and exits 12. An erasure that no later entry announces reads CHANGED.
+- **What stays visible:** how long the entry was.
 - **What it can't reach:** backups and copies of the log, of `agent.log.witness` and of the private folder; receipts for that entry that you gave out, which still
-  verify and show what it said; and what the disk keeps of deleted files. Whoever has an older `agent.log.witness` can still test guesses at the entry. If you sent
+  verify and show what it said; and what the disk keeps of what it held before. Whoever has an older `agent.log.witness` can still test guesses at the entry. If you sent
   it to TrustNotch too, its proof holds a plain hash of it. Files beside the log that hold some of it and aren't part of the log, `agent.log.bak` for example, are named.
-- **Stopped halfway, or the log was rotated meanwhile:** run the same command again and it goes on where it stopped. No entry but the ones you named goes,
-  and lines that other programs add at that moment stay.
-- **Killed at the one moment at which a file has no name:** a file is never written over. It is moved aside, to `.agent.log.<number>.erasing-from` beside it, and the new
-  one gets its name. A process that is killed between those two steps leaves the log's file under that name. Nothing is lost. The next `erase`, `chirindo witness agent.log`, `record` or `--follow`
-  puts it back. If the log was rotated since, `erase` puts the two files together itself, or prints the command that does.
-- **When the log is written by another user:** `erase` needs a user who may also write the log and its folder. Without that it stops before anything is gone.
+- **Other programs at that moment:** no line that they add is lost, and the log can be rotated meanwhile. `erase` waits for a program that is packing or copying one of the log's files, if it can see it.
+  An editor that has the file open, or another user's packer, can still write the old text back afterwards. Run the same command again then: it looks through all files anew.
+- **Stopped halfway:** run the same command again and it goes on where it stopped. Until then a check says ERASED or NOT ERASED AS ANNOUNCED. If it was stopped in the middle of a long
+  entry it can say CHANGED, and while it wrote a gzipped file NOT CHECKED, each time with a line that says why. The next `erase`, `chirindo witness agent.log`, `record` or `--follow` puts both right.
+- **When the log is written by another user:** `erase` needs a user who may also write the log's files. Without that it says whose they are and changes nothing.
   Name older files that aren't beside the log yourself, with `--rotated <file>`.
 - **Two things it refuses:** an entry that has no receipt yet, and the lines that end a log, name the one before it or announce erasures.
 - **With `CHIRINDO_LOG_SECRET`** whoever has the secret can make the erased keys again. Keep the private folder, stop using that secret and destroy it.

@@ -9,12 +9,12 @@ import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { ed25519PrivateKeyFromSeed, jcs, jcsBytes, signEd25519 } from "../src/vendor/recorder/index.js";
 import { EXIT_TABLE, runWitnessCli } from "../src/witness-log/command.js";
-import { erasedLine, hashOfLine, keyLines, noticeLine, readErased, readNotice } from "../src/witness-log/erased.js";
+import { filler, keyLines, noticeLine, readNotice } from "../src/witness-log/erased.js";
 import { followHandovers, handoverFault, makeHandover } from "../src/witness-log/handover.js";
 import { oneHistory } from "../src/witness-log/history.js";
 import { fileLine, readFileLine } from "../src/witness-log/partial.js";
 import { SaltSource, checkReadingKeyLine, entryHash, keysFromSecret, logIdOf, makeHeader, readingKeyLine, sealedLeaf, wholeTree } from "../src/witness-log/seal.js";
-import { keyHash, keyHex, objectHash, signatureHolds, thumbprint, type Strings } from "../src/witness-log/signed.js";
+import { keyHash, keyHex, objectHash, signatureHolds, signatureOver, thumbprint, type Strings } from "../src/witness-log/signed.js";
 import { EXIT } from "../src/witness-log/state.js";
 import { predecessorLine, readSuccessor, successorLine } from "../src/witness-log/successor.js";
 import { LogTree, tagged } from "../src/witness-log/tree.js";
@@ -84,17 +84,18 @@ describe("the vectors in the spec", () => {
     expect(followHandovers({ name: v.witness.name, url: "", keys: [pin], next: v.witness.pledge }, [v.handover]).eras).toHaveLength(2);
   });
 
-  it("an erased entry: its line, the notice, what the proof file becomes, and a check of the log's leaves with it", () => {
-    const e = erasedLine(h, 2, tree.leaf(1), "request", seed(1));
-    expect(JSON.parse(e.line)).toEqual(v.erased);
-    expect(readErased(Buffer.from(jcs(v.erased)), logIdOf(h))).toEqual(e);
-    expect(JSON.parse(noticeLine(h, [e], seed(1)))).toEqual(v.erasure);
-    expect(readNotice(Buffer.from(jcs(v.erasure)), logIdOf(h))).toEqual([{ entry: 2, lineSha256: hashOfLine(e) }]);
+  it("an erased entry: the notice, the filler, what the proof file becomes, and a check of the log's leaves with it", () => {
+    const row = { entry: 2, leaf: tree.leaf(1), reason: "request" };
+    const line = noticeLine(h, [row], seed(1));
+    const e = { ...row, line };
+    expect(JSON.parse(line)).toEqual(v.erasure);
+    expect(readNotice(Buffer.from(jcs(v.erasure)), logIdOf(h))).toEqual([e]);
+    expect([1, 2, 14, 15, 17].map((n) => filler(n).toString())).toEqual(["0", "{}", `{}${" ".repeat(12)}`, '{"erased":true}', '{"erased":true}  ']);
     const left = new SaltSource([wholeTree(R)]);
     left.drop(2);
     expect(keyLines(h, left, new Map([[2, e]]), 2, 3, seed(1)).map((l) => JSON.parse(l))).toEqual(v.proof_lines_after);
     const some = new SaltSource([...checkReadingKeyLine(readingKeyLine(h, R, 1, 1, seed(1)), h), ...checkReadingKeyLine(v.proof_lines_after[1], h)]);
-    const hashes = [v.log.entries[0], e.line, v.log.entries[2]].map((x) => entryHash(Buffer.from(x)));
+    const hashes = [v.log.entries[0], filler(v.log.entries[1].length), v.log.entries[2]].map((x) => entryHash(Buffer.from(x as string)));
     expect(comparePart(hashes, some, [], v.receipts, () => new Map([[2, e]]))).toEqual({ first: 1, through: 3, entries: 3 });
     expect(comparePart(hashes, some, [], v.receipts)).toMatchObject({ through: 1, noKey: 2 });
   });
@@ -174,22 +175,28 @@ print(json.dumps(out))
     expect(got[0]![1]).toContain("sealed: the entry could not be compared");
   });
 
-  it("knows the line of an entry that its owner erased, and takes any other for the entry itself", () => {
+  it("knows the notice of an entry that its owner erased, and takes any other line for the entry itself", () => {
     const { entry_text: text, ...salted } = action(log, 9, rs[7]!);
     const { salt: _s, ...sealed } = salted;
-    const line = Buffer.from(erasedLine(log.header, 9, log.tree.leaf(8), "request", log.key).line);
+    const rows = [{ entry: 3, leaf: log.tree.leaf(2) }, { entry: 9, leaf: log.tree.leaf(8), reason: "request" }];
+    const line = Buffer.from(noticeLine(log.header, rows, log.key));
     expect(verify([{ doc: sealed, entry: line }, { doc: salted, entry: line }, { doc: { ...salted, entry_text: text }, entry: line }]).map(([c, why]) => [c, why.includes("sealed")])).toEqual([[3, true], [3, true], [VALID, false]]);
     expect(verify([{ doc: { ...salted, entry_text: text }, entry: line }], true)[0]![1]).toContain("the line that says that this entry was erased: its signature was NOT checked");
-    if (!signs) return;
+    const signed = ({ signature: _, ...o }: Record<string, unknown>): string => jcs({ ...o, signature: signatureOver(o, log.key) });
     const others = [
-      erasedLine(log.header, 10, log.tree.leaf(8), undefined, log.key).line,
-      erasedLine(log.header, 9, log.tree.leaf(9), undefined, log.key).line,
+      noticeLine(log.header, [{ entry: 10, leaf: log.tree.leaf(8) }], log.key),
+      noticeLine(log.header, [{ entry: 9, leaf: log.tree.leaf(9) }], log.key),
+      noticeLine(log.header, [...rows, { entry: 10, leaf: log.tree.leaf(9), reason: "two words" }], log.key),
+      noticeLine(log.header, Array.from({ length: 5_001 }, () => rows[1]!), log.key),
+      noticeLine(log.header, [], log.key),
       `${line.toString()} `,
       line.toString().replace("request", "mistake"),
       line.toString().replace('"entry":"9",', '"entry":"9","entry":"9",'),
       JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(line.toString()) as object).reverse())),
     ];
-    expect(verify(others.map((l) => ({ doc: salted, entry: Buffer.from(l) }))).map(([c]) => c)).toEqual(others.map(() => 1));
+    others.push(signed({ ...(JSON.parse(line.toString()) as object), more: 1 }), signed({ ...(JSON.parse(line.toString()) as object), erased: "9" }));
+    for (const l of others) expect(readNotice(Buffer.from(l), log.id)?.some((e) => e.entry === 9 && e.leaf.equals(log.tree.leaf(8))) ?? false, l.slice(0, 200)).toBe(false);
+    if (signs) expect(verify(others.map((l) => ({ doc: salted, entry: Buffer.from(l) }))).map(([c]) => c)).toEqual(others.map(() => 1));
   });
 
   it("without a way to check signatures it never says valid", () => {
@@ -354,7 +361,7 @@ print(json.dumps(out))
     writeFileSync(join(dir, "entry"), entry_text + "\r\n");
     expect(run(rest, "--entry", join(dir, "entry")).status).toBe(VALID);
     expect(run(rest).status).toBe(3);
-    writeFileSync(join(dir, "entry"), jcs(v.erased) + "\n");
+    writeFileSync(join(dir, "entry"), jcs(v.erasure) + "\n");
     expect(run(v.action, "--entry", join(dir, "entry"))).toMatchObject({ status: VALID, stdout: expect.stringMatching(/^ERASED: the log's owner has taken what this entry said out of the log since\.\n/) });
     expect(run({ ...v.action, entry_text: "x" })).toMatchObject({ status: 1, stdout: "INVALID: the entry is not the one this receipt is for\n" });
   }, 30_000);

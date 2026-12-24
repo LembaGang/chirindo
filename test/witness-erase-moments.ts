@@ -18,7 +18,7 @@ import { keptEntries } from "../src/witness-log/store.js";
 import { hurry, type Seen } from "./witness-rotation-ways.js";
 import { startFakeWitness } from "./witness-fake.js";
 
-export const WHERE = ["current", "older", "packed", "both forms", "both files", "no line break", "a link"] as const;
+export const WHERE = ["current", "older", "packed", "both forms", "both files", "no line break", "a link", "long lines"] as const;
 export const EVENTS = ["kill", "kill in the write", "full from here on", "full once", "line", "rotate", "rotate, create", "rotate, write", "write, rotate, write", "pack", "rotate and pack"] as const;
 type Event = (typeof EVENTS)[number];
 
@@ -40,6 +40,11 @@ for (const name of WRITES) {
         if ((name === "writeFileSync" || name === "appendFileSync") && typeof a[0] === "string") {
           const b = Buffer.from(a[1] as string);
           plain(a[0], b.subarray(0, b.length >> 1), ...a.slice(2));
+        } else if (name === "writeSync" && typeof a[4] === "number") {
+          // Over what is there already, a part of a write is whole blocks of the disk.
+          const [fd, b, from, length, at] = a as [number, Buffer, number, number, number];
+          const end = Math.floor((at + length - 1) / 512) * 512;
+          if (end > at) plain(fd, b, from, end - at, at);
         }
       };
       now.on = false;
@@ -78,7 +83,7 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
   const log = join(dir, "agent.log");
   const did: string[] = [];
   let n = 0;
-  const line = (i: number): string => (i % 4 === 0 ? "ok" : `{"n":${i},"who":"SECRET-${i}."}`);
+  const line = (i: number): string => (i % 4 === 0 ? "ok" : `{"n":${i},"who":"SECRET-${i}."${c.where === "long lines" ? `,"x":"${`${i} `.repeat(500)}"` : ""}}`);
   const want: string[] = [];
   const write = (m: number): void => {
     for (let i = 0; i < m; i++) want.push(line(++n)), real.appendFileSync(log, line(n) + "\n");
@@ -123,7 +128,7 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
     write(6);
     await run([log]);
     const id = loadIdentity(stateDirFor(log)).logId;
-    if (c.where !== "current" && c.where !== "no line break") {
+    if (!["current", "no line break", "long lines"].includes(c.where)) {
       rotate();
       write(5);
       await run([log]);
@@ -146,13 +151,11 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
     let r = { code: -1, text: "" };
     // What a person does with an answer that asks for something.
     const asIsSaid = async (text: string): Promise<void> => {
-      const printed = /run this again: (.*&& rm .*)$/m.exec(text)?.[1];
-      if (printed !== undefined) execFileSync("sh", ["-c", printed]), did.push("did as printed");
       const ways = [...text.matchAll(/chirindo witness \S+((?: --rotated \S+)+)/g)].map((m) => m[1]!.split(" --rotated ").slice(1)).sort((a, b) => b.length - a.length);
       // Every line is on record already: then nothing came in between.
       const plain = files().filter((f, _, l) => !(f.endsWith(".gz") && l.includes(f.slice(0, -3)))).map((f) => join(dir, f)).filter((f) => real.existsSync(f));
-      const lines = plain.reduce((n, f) => n + (f.endsWith(".gz") ? gunzipSync(real.readFileSync(f)) : real.readFileSync(f)).toString("utf8").split("\n").filter((l) => l !== "").length, 0);
-      if (ways[0] !== undefined && /If nothing was rotated/.test(text) && lines === keptEntries(stateDirFor(log))) {
+      const lines = (): number => plain.reduce((n, f) => n + (f.endsWith(".gz") ? gunzipSync(real.readFileSync(f)) : real.readFileSync(f)).toString("utf8").split("\n").filter((l) => l !== "").length, 0);
+      if (ways[0] !== undefined && /If nothing was rotated/.test(text) && lines() === keptEntries(stateDirFor(log))) {
         const away = real.mkdtempSync(join(root, "away-"));
         for (const f of files().filter((x) => x !== "agent.log")) real.renameSync(join(dir, f), join(away, f));
         did.push(`none came between: ${(await run([log])).code}`);
@@ -162,7 +165,7 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
     for (let k = 0; ; k++) {
       const hit = c.hits[k];
       // Whoever writes the log makes it again after a rotation.
-      if (!real.existsSync(log) && !real.readdirSync(dir).some((f) => /^\.agent\.log\.\d+(-\d+)?\.erasing-from$/.test(f))) more();
+      if (!real.existsSync(log)) more();
       Object.assign(now, { on: true, n: 0, at: hit?.at ?? -1, event: hit?.event ?? null, dead: false, full: false });
       r = await run(cmd, { yes: true });
       Object.assign(now, { on: false, event: null, dead: false, full: false });
@@ -175,6 +178,11 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
       if (k > c.hits.length + 2) return out(`never done: ${r.text}`, writes, reached);
       if (r.code !== 0) await asIsSaid(r.text);
       if (hit === undefined) continue;
+      // Whoever checks at this moment.
+      const seen = files().map((f) => join(dir, f)).filter((f, _, l) => !(f.endsWith(".gz") && l.includes(f.slice(0, -3))));
+      const { code, text } = real.existsSync(log) ? await run(["check", ...seen], { id }) : { code: 0, text: "" };
+      const half = text.includes("An erasure that was stopped while it wrote a packed file") || (["kill in the write", "full once"].includes(hit.event) && text.includes("An erasure that was stopped in the middle of a line looks the same"));
+      if (![0, 5, 12].includes(code) && !half) return out(`a check after the stop: ${code} ${text}`, writes, reached);
       const next = c.between[k] ?? "nothing";
       if (next !== "nothing") did.push(next);
       if (next === "line") more();
@@ -198,7 +206,7 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
     const text = all.map(textOf).join("");
     // A line that was half there when others came is in as many parts as it was written in.
     if (c.where === "no line break" && (text.split('{"half":').length !== 2 || text.split("1}\n").length !== 2)) return out(`the half line is gone or there twice: ${text}`, writes, reached);
-    const have = text.replace('{"half":', c.where === "no line break" ? "" : "$&").replace(c.where === "no line break" ? /^1\}$|1\}$/m : /$^/, "").split("\n").filter((l) => l !== "" && !l.includes('"witness.'));
+    const have = text.replace('{"half":', c.where === "no line break" ? "" : "$&").replace(c.where === "no line break" ? /^1\}$|1\}$/m : /$^/, "").split("\n").filter((l) => l !== "" && !l.includes('"witness.') && !/^\{"erased":true\} *$/.test(l));
     const left = want.filter((_, i) => !gone.includes(i + 1));
     if ([...have].sort().join("\n") !== left.sort().join("\n")) return out(`lines are ${JSON.stringify(have)}, not ${JSON.stringify(left)}`, writes, reached);
     for (const e of real.readdirSync(dir, { recursive: true, withFileTypes: true })) {

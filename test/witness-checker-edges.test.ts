@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { erasedLine, keyLines, noticeLine, readErased } from "../src/witness-log/erased.js";
+import { keyLines, noticeLine, readNotice } from "../src/witness-log/erased.js";
 import { makeHandover } from "../src/witness-log/handover.js";
 import { KnownWitness } from "../src/witness-log/known.js";
 import { Work, fileLine } from "../src/witness-log/partial.js";
@@ -21,7 +21,7 @@ import { checkLink, predecessorLine, successorLine } from "../src/witness-log/su
 import { contentHash, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
 import { SealedLog, WITNESS, comparePart, newKey, receipt, type Signer } from "./witness-sealed-helpers.js";
-import { cli, proofRows, put, textOf, world, type World } from "./witness-world.js";
+import { announce, cli, proofRows, put, textOf, world, type World } from "./witness-world.js";
 
 let root: string;
 let w: World;
@@ -201,24 +201,18 @@ it("only entries that came together are told as first seen together, not one tha
 
 it("a reason of free words is no reason, so that no line of the log carries them (d03)", () => {
   const l = new SealedLog().add("a", "b");
-  const line = (reason: string): Buffer => {
-    const { signature: _, ...rest } = JSON.parse(erasedLine(l.header, 2, l.tree.leaf(1), "request", l.key).line) as Strings;
-    const v = { ...rest, reason };
-    return Buffer.from(JSON.stringify(Object.fromEntries(Object.entries({ ...v, signature: signatureOver(v, l.key) }).sort(([a], [b]) => (a < b ? -1 : 1)))));
-  };
-  expect(readErased(line("request"), l.id)).toMatchObject({ entry: 2, reason: "request" });
-  expect(readErased(line("Jane Doe asked, call her"), l.id)).toBeNull();
+  const line = (reason: string): Buffer => Buffer.from(noticeLine(l.header, [{ entry: 2, leaf: l.tree.leaf(1), reason }], l.key));
+  expect(readNotice(line("request"), l.id)).toMatchObject([{ entry: 2, reason: "request" }]);
+  expect(readNotice(line("Jane Doe asked, call her"), l.id)).toBeNull();
 });
 
 it("an announcement before the entry that it is about is none (d09)", async () => {
   const l = new SealedLog().add("a");
-  const e = erasedLine(l.header, 3, twin(l, "a", "?", "c").tree.leaf(2), undefined, l.key);
-  l.add(noticeLine(l.header, [e], l.key), "c", "d");
+  const gone = announce(l, [3], undefined, () => twin(l, "a", "?", "c").tree.leaf(2));
+  l.add("c", "d");
   const rs = seen(l, [2, 4]);
-  const text = textOf(l).split("\n");
-  text[2] = e.line;
-  const r = await cli(["check", put(fresh(), "agent.log", text.join("\n"), proofRows(l, rs, new Map([[3, e]])))], { id: l.id }, w, signer);
-  expect(r).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: entry 3 was taken out after /) });
+  const r = await cli(["check", put(fresh(), "agent.log", textOf(l, gone), proofRows(l, rs))], { id: l.id }, w, signer);
+  expect(r).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: Entries 1 to 2 fit .* Something in entries 3 to 4 was changed/) });
 });
 
 it("one endless line of a proof file is given up at 1 MB (l07)", () => {

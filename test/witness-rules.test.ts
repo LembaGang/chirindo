@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { jcsBytes } from "../src/vendor/recorder/index.js";
 import { checkBatches } from "../src/witness-log/batches.js";
 import { checkFiles } from "../src/witness-log/check.js";
-import { erasedLine, noticeLine } from "../src/witness-log/erased.js";
+import { filler, noticeLine } from "../src/witness-log/erased.js";
 import { makeHandover } from "../src/witness-log/handover.js";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { KnownWitness } from "../src/witness-log/known.js";
@@ -24,7 +24,7 @@ import { leafHash, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
 import { CLI_E2E_TIMEOUT_MS, runCli } from "./helpers.js";
 import { SealedLog, WITNESS, newKey, receipt, resign, rnd, type Signer } from "./witness-sealed-helpers.js";
-import { cli, jsonl, proofRows, put, textOf, world, type Ran, type World } from "./witness-world.js";
+import { announce, cli, jsonl, proofRows, put, textOf, world, type Ran, type World } from "./witness-world.js";
 
 let root: string;
 let w: World;
@@ -56,6 +56,8 @@ function honest(l: SealedLog, counts: readonly number[], by = signer): WitnessRe
   return out;
 }
 
+const notice = (l: SealedLog, entry: number, leaf = l.tree.leaf(entry - 1)): string => noticeLine(l.header, [{ entry, leaf, reason: "request" }], l.key);
+
 const ORDER = [10, 11, 12, 2, 4, 6, 3, 9, 5, 8, 7, 0];
 
 describe("nothing handed over makes a verdict better", () => {
@@ -76,7 +78,7 @@ describe("nothing handed over makes a verdict better", () => {
       const k = rnd(size);
       const damage = [
         () => {}, () => (text[k] = "changed"), () => text.splice(k), () => text.splice(0, k), () => text.splice(k, 1), () => text.splice(k, 0, "put in"), () => text.reverse(), () => text.push("later"),
-        () => (text[k] = erasedLine(l.header, k + 1, l.tree.leaf(k), "request", l.key).line),
+        () => (text[k] = filler(text[k]!.length).toString()), () => { text[k] = filler(text[k]!.length).toString(); text.push(notice(l, k + 1)); },
       ];
       damage[rnd(damage.length)]!();
       const given = text.map((t) => `${t}\n`).join("");
@@ -93,7 +95,7 @@ describe("nothing handed over makes a verdict better", () => {
       const extra: (() => void)[] = [
         () => rows.push(...forged), () => rows.unshift(...forged), () => rows.push(hint), () => rows.push({ ...hint, first: String(1 + rnd(size + 3)) }), () => rows.push(steal), () => rows.push(...other),
         () => rows.splice(rnd(rows.length), 1), () => rows.reverse(), () => rows.push({ ...rs[0]!, count: String(text.length) }), () => rows.push({ ...rs.at(-1)!, extends_receipt_sha256: tagged(Buffer.alloc(32)) }),
-        () => rows.push(JSON.parse(erasedLine(l.header, 1 + rnd(size), l.tree.leaf(rnd(size)), "request", l.key).line) as object), () => rows.push({ type: "witness.later/1", first: "1" }), () => rows.push({ type: "witness.anchor-proof/1", receipt: rs[0], batch: {}, path: [], leaf_index: 0, ots: {} }),
+        () => rows.push(JSON.parse(notice(l, 1 + rnd(size), l.tree.leaf(rnd(size)))) as object), () => rows.push({ type: "witness.later/1", first: "1" }), () => rows.push({ type: "witness.anchor-proof/1", receipt: rs[0], batch: {}, path: [], leaf_index: 0, ots: {} }),
         () => rows.push(fileLine(l.tree, Math.min(size, 1 + size - text.length < 1 ? 1 : 1 + size - text.length), "agent.log")),
       ];
       for (let i = 1 + rnd(4); i > 0; i--) extra[rnd(extra.length)]!();
@@ -137,21 +139,19 @@ describe("nothing handed over makes a verdict better", () => {
     const l = new SealedLog().add("a", "b", "c", "d");
     const rs = honest(l, [3, 4]);
     w.rows = rs;
-    const gone = erasedLine(l.header, 2, l.tree.leaf(1), "request", l.key);
-    const rows = proofRows(l, rs);
+    const line = notice(l, 2);
+    const rows = [...proofRows(l, rs), JSON.parse(line) as object];
     const less = rows.filter((x) => (x as Strings)["type"] !== "witness.reading-key/1" || (x as Strings)["from"] === "1");
-    const silent = put(fresh(), "agent.log", `a\n${gone.line}\nc\nd\n`, rows);
+    const silent = put(fresh(), "agent.log", "a\n0\nc\nd\n", rows);
     expect((await check(silent, { id: l.id })).code).toBe(10);
     writeFileSync(`${silent}.witness`, jsonl(less));
     expect(await check(silent, { id: l.id })).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: entry 2 was taken out after /) });
     // Announced in an entry that can't be compared: the first line says which one that is.
     const told = new SealedLog().add("a", "b", "c");
-    const line = erasedLine(told.header, 2, told.tree.leaf(1), "request", told.key);
-    told.entries[1] = Buffer.from(line.line);
-    told.add(noticeLine(told.header, [line], told.key));
+    const gone = announce(told, [2], "request");
     w.rows = honest(told, [3, 4]);
-    const part = proofRows(told, w.rows as WitnessReceipt[], new Map([[2, line]])).filter((x) => (x as Strings)["type"] !== "witness.reading-key/1" || (x as Strings)["through"] !== "4");
-    expect(await check(put(fresh(), "agent.log", textOf(told), part), { id: told.id })).toMatchObject({ code: 12, first: expect.stringMatching(/^ERASED: .* entry 2 said\. .* Entry 4 NOT COMPARED\.$/) });
+    const part = proofRows(told, w.rows as WitnessReceipt[], gone).filter((x) => (x as Strings)["type"] !== "witness.reading-key/1" || (x as Strings)["through"] !== "4");
+    expect(await check(put(fresh(), "agent.log", textOf(told, gone), part), { id: told.id })).toMatchObject({ code: 12, first: expect.stringMatching(/^ERASED: .* entry 2 said\. .* Entry 4 NOT COMPARED\.$/) });
   });
 
   it("the folder beside a log can't name the witness that is asked", async () => {
@@ -348,9 +348,9 @@ describe("one worst finding", () => {
     const l = new SealedLog().add("a", "b", "c", "d");
     w.rows = honest(l, [2, 4]);
     // Erased as it should be, and one more changed.
-    const gone = erasedLine(l.header, 1, l.tree.leaf(0), "request", l.key);
-    const text = [gone.line, "b", "X", "d"].map((t) => `${t}\n`).join("");
-    const rows = proofRows(l, w.rows as WitnessReceipt[], new Map([[1, gone]]));
+    const line = notice(l, 1);
+    const text = ["0", "b", "X", "d", line].map((t) => `${t}\n`).join("");
+    const rows = proofRows(l, w.rows as WitnessReceipt[], new Map([[1, { entry: 1, leaf: l.tree.leaf(0), line }]]));
     const r = await json(put(fresh(), "agent.log", text, rows), { id: l.id });
     expect(r).toMatchObject({ exit: 10, verdict: "CHANGED", text: expect.stringMatching(/^CHANGED/) });
     const of = async (l2: SealedLog, listed: WitnessReceipt[], kept: object[], given: string): Promise<[unknown, unknown, string]> => {

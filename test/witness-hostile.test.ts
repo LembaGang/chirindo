@@ -10,7 +10,7 @@ import { PassThrough } from "node:stream";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createHash, type KeyObject } from "node:crypto";
 import { jcs, jcsBytes } from "../src/vendor/recorder/index.js";
-import { erasedLine, noticeLine } from "../src/witness-log/erased.js";
+import { filler } from "../src/witness-log/erased.js";
 import { makeHandover } from "../src/witness-log/handover.js";
 import { TRUSTNOTCH_KEYS } from "../src/witness-log/keepers.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
@@ -21,7 +21,7 @@ import { predecessorLine, successorLine } from "../src/witness-log/successor.js"
 import { leafHash, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
 import { SealedLog, WITNESS, newKey, receipt, receipts, rnd, type Signer } from "./witness-sealed-helpers.js";
-import { cli, jsonl, proofRows, put, textOf, world, type Ran, type World } from "./witness-world.js";
+import { announce, cli, jsonl, proofRows, put, textOf, world, type Ran, type World } from "./witness-world.js";
 
 let root: string;
 let w: World;
@@ -129,9 +129,8 @@ function pair() {
   const was = receipts(old, [2, 3], signer).map((r, i, a) => receipt(old, Number(r["count"]), i === 0 ? null : a[i - 1]!, signer, ago(300 - i)));
   was[1] = receipt(old, 3, was[0]!, signer, ago(299));
   log.add(predecessorLine("closed", was[1]!), "one", "two", "three");
-  const gone = erasedLine(log.header, 3, log.tree.leaf(2), "request", log.key);
-  log.entries[2] = Buffer.from(gone.line);
-  log.add(noticeLine(log.header, [gone], log.key));
+  const gone = announce(log, [3], "request");
+  log.entries[2] = filler(log.entries[2]!.length);
   const now = [receipt(log, 2, null, signer, ago(100))];
   now.push(receipt(log, 5, now[0]!, signer, ago(90)));
   const b1 = batch(1, null, was[0]!);
@@ -139,7 +138,7 @@ function pair() {
   const next = newKey();
   const handover = makeHandover({ witness: WITNESS, previous: null, from: { id: "w1", hex: keyHex(signer.key) }, toId: "w2", reason: "planned", effectiveAt: ago(5), lastBatch: b2, next: keyHash(keyHex(newKey())) }, next, signer.key);
   const proof = { type: "witness.anchor-proof/1", receipt: now[0]!, leaf_index: 0, path: [], batch: b2, ots: { status: "failed", proof_base64: null } };
-  const rows = [...proofRows(log, now, new Map([[3, gone]])), proof, handover, b1, fileLine(log.tree, 3, "agent.log"), { type: "witness.later/1", text: "x" }];
+  const rows = [...proofRows(log, now, gone), proof, handover, b1, fileLine(log.tree, 3, "agent.log"), { type: "witness.later/1", text: "x" }];
   return { old, log, was, now, rows, b1, b2, handover, proof };
 }
 

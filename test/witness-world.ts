@@ -7,8 +7,7 @@ import type { AddressInfo } from "node:net";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runWitnessCli } from "../src/witness-log/command.js";
-import type { Erased } from "../src/witness-log/erased.js";
-import { keyLines } from "../src/witness-log/erased.js";
+import { filler, keyLines, noticeLine, type Erased } from "../src/witness-log/erased.js";
 import { keyHex } from "../src/witness-log/signed.js";
 import type { WitnessReceipt } from "../src/witness.js";
 import { WITNESS, type SealedLog, type Signer } from "./witness-sealed-helpers.js";
@@ -28,7 +27,16 @@ export function proofRows(log: SealedLog, receipts: readonly WitnessReceipt[], e
   return rows;
 }
 
-export const textOf = (log: SealedLog): string => log.entries.map((e) => e.toString("utf8") + "\n").join("");
+// What the log says, with the filler in the place of the erased entries.
+export const textOf = (log: SealedLog, erased: ReadonlyMap<number, unknown> = new Map()): string => log.entries.map((e, i) => (erased.has(i + 1) ? filler(e.length) : e).toString("utf8") + "\n").join("");
+
+// Adds the notice that these entries were erased, as an entry, and says what it names.
+export function announce(log: SealedLog, entries: readonly number[], reason?: string, leafOf = (n: number): Buffer => log.tree.leaf(n - 1)): Map<number, Erased> {
+  const rows = entries.map((entry) => ({ entry, leaf: leafOf(entry), ...(reason === undefined ? {} : { reason }) }));
+  const line = noticeLine(log.header, rows, log.key);
+  log.add(line);
+  return new Map(rows.map((r) => [r.entry, { ...r, line }]));
+}
 
 export function put(dir: string, name: string, text: string, rows?: readonly (object | string)[]): string {
   mkdirSync(dir, { recursive: true });

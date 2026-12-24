@@ -130,7 +130,7 @@ describe("a process that was open before", () => {
   it("one that waits for its turn writes nothing after the end, and still gives the receipts there are", async () => {
     const a = await openWitnessedLog(log, { witness: opts, onNotice: () => {} });
     const b = await openWitnessedLog(log, { witness: opts, onNotice: () => {} }); // the first one asks for receipts, this one doesn't
-    expect((await b.record("two")).entry).toBe(2);
+    expect((await b.record("two", { timeoutMs: 60_000 })).entry).toBe(2); // its clock runs ahead here, the first one's timer doesn't
     await a.close();
     expect((await run(["successor", log, next])).code).toBe(0);
     const before = now();

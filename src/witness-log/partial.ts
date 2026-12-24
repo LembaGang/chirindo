@@ -71,6 +71,9 @@ export class PartialTree {
   }
 }
 
+// Leaves by the numbers of their entries.
+export type LeafOf = Pick<Leaves, "get">;
+
 // Entries as they were given. `leaves` gives those that are known without the entry, once the
 // number of the first one is, and `stops` the number of the first that can't be read here.
 export interface Given {
@@ -82,7 +85,7 @@ export interface Given {
   salts: SaltSource;
   // The first one's leaf, when it is known without the entry.
   opening(first: number): Buffer | undefined;
-  leaves(first: number): Leaves;
+  leaves(first: number): LeafOf;
   stops(first: number): number | undefined;
 }
 

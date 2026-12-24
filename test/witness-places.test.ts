@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { runWitnessCli } from "../src/witness-log/command.js";
-import { erasedLine, noticeLine } from "../src/witness-log/erased.js";
+import { filler } from "../src/witness-log/erased.js";
 import { fileLine } from "../src/witness-log/partial.js";
 import { sealedLeaf } from "../src/witness-log/seal.js";
 import { keyHex } from "../src/witness-log/signed.js";
@@ -16,7 +16,7 @@ import { predecessorLine, successorLine } from "../src/witness-log/successor.js"
 import { contentHash, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
 import { SealedLog, WITNESS, newKey, receipts, type Signer } from "./witness-sealed-helpers.js";
-import { cli, proofRows, put, world, type Ran, type World } from "./witness-world.js";
+import { announce, cli, proofRows, put, world, type Ran, type World } from "./witness-world.js";
 
 let root: string;
 let w: World;
@@ -313,15 +313,13 @@ it("a file that was cut short and the one after it can't both hold the same entr
 
 it("an announcement in a file that was named too early is found all the same", async () => {
   const l = new SealedLog().add("start", "ok", "start");
-  const text = "to be erased";
-  l.add(text);
-  const e = erasedLine(l.header, 4, l.tree.leaf(3), undefined, l.key);
-  l.add(noticeLine(l.header, [e], l.key));
+  l.add("to be erased");
+  const erased = announce(l, [4]);
   const rs = receipts(l, [4], signer);
   w.rows.push(...rs);
   const dir = mkdtempSync(join(root, "t-"));
-  const [a, b] = [put(dir, "agent.log.2", "start\nok\nstart\n"), put(dir, "agent.log.1", `${e.line}\n`)];
-  const c = put(dir, "agent.log", `${String(l.entries[4])}\n`, [...proofRows(l, rs, new Map([[4, e]])), fileLine(l.tree, 4, "agent.log.1"), fileLine(l.tree, 5, "agent.log")]);
+  const [a, b] = [put(dir, "agent.log.2", "start\nok\nstart\n"), put(dir, "agent.log.1", `${filler(12)}\n`)];
+  const c = put(dir, "agent.log", `${String(l.entries[4])}\n`, [...proofRows(l, rs, erased), fileLine(l.tree, 4, "agent.log.1"), fileLine(l.tree, 5, "agent.log")]);
   const x = await cli(["check", c, b, a], { id: l.id, receipts: `${c}.witness` }, w, signer);
   expect(x, x.out).toMatchObject({ code: 2, first: expect.stringContaining(`oldest first, so: ${a} ${b} ${c}`) });
 });

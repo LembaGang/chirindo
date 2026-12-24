@@ -1,49 +1,59 @@
-// An entry whose content its owner took out (docs/spec/witness-log-1.md section 8). Its line
-// is replaced by one that states the leaf it had, signed with the log's key, and a later
-// entry of the log, the notice, names that line by its hash: so the fact and its time are on
-// record with the witness like any other entry.
+// An entry whose content its owner took out (docs/spec/witness-log-1.md section 8.1). Its bytes
+// are written over where they stand with a filler of the same length, so that nothing else in the
+// file moves. An entry added to the log before that, the notice, names it and the leaf that it had,
+// signed with the log's key: so the fact is on record with the witness like any other entry.
 
 import type { KeyObject } from "node:crypto";
 import { jcs } from "../vendor/recorder/index.js";
 import { HEADER_TYPE, READING_KEY_TYPE, SALT_LEVELS, SaltSource, checkReadingKeyLine, logIdOf, readingKeyLine, type LogHeader, type SaltNode } from "./seal.js";
-import { HEX32, TAGGED, allStrings, decimal, keyHex, readLine, sha256, signatureHolds, signatureOver, thumbprint } from "./signed.js";
+import { HEX32, allStrings, decimal, keyHex, readLine, signatureHolds, signatureOver, thumbprint } from "./signed.js";
 import { PREDECESSOR_TYPE, SUCCESSOR_TYPE } from "./successor.js";
 import { tagged, untag } from "./tree.js";
 
-export const ERASED_TYPE = "witness.erased/1";
 export const NOTICE_TYPE = "witness.erasure/1";
 // One word and no more: a sentence would soon hold again what was to go.
 export const REASONS = ["request", "retention", "mistake", "other"] as const;
+// How many entries one notice names at most: about half of the longest entry.
+export const NOTICE_ENTRIES = 5_000;
 const REASON = /^[a-z-]{1,32}$/;
 const EVERY = 2 ** SALT_LEVELS;
+
+const WORDS = Buffer.from('{"erased":true}');
+
+// What stands in the place of an erased entry of this many bytes.
+export const filler = (length: number): Buffer => Buffer.from((length >= WORDS.length ? WORDS.toString() : length > 1 ? "{}" : "0").padEnd(length));
+
+export const saysErased = (entry: Buffer): boolean => entry.length >= WORDS.length && entry.compare(WORDS, 0, WORDS.length, 0, WORDS.length) === 0;
+export const isFiller = (entry: Buffer): boolean => (entry.length < WORDS.length || saysErased(entry)) && entry.equals(filler(entry.length));
 
 export interface Erased {
   entry: number;
   leaf: Buffer;
   reason?: string;
-  // The whole line, as it stands in the log.
+  // The notice that names it, as it stands in the log.
   line: string;
 }
 
-// The same for the same entry and reason each time it is made.
-export function erasedLine(h: LogHeader, entry: number, leaf: Buffer, reason: string | undefined, key: KeyObject): Erased {
-  const o = { type: ERASED_TYPE, log_id: logIdOf(h), entry: String(entry), leaf_hash: tagged(leaf), ...(reason === undefined ? {} : { reason }), public_key: keyHex(key) };
-  const e = readErased(Buffer.from(jcs({ ...o, signature: signatureOver(o, key) })), logIdOf(h));
-  if (e === null) throw new Error("this key can't erase an entry of this log");
-  return e;
+export function noticeLine(h: LogHeader, erased: readonly Omit<Erased, "line">[], key: KeyObject): string {
+  const rows = erased.map((e) => ({ entry: String(e.entry), leaf_hash: tagged(e.leaf), ...(e.reason === undefined ? {} : { reason: e.reason }) }));
+  const o = { type: NOTICE_TYPE, log_id: logIdOf(h), erased: rows, public_key: keyHex(key) };
+  return jcs({ ...o, signature: signatureOver(o, key) });
 }
 
-// Reads a line that says that an entry of this log was erased, exactly as erasedLine writes
-// it. Null for any other line, also for one that was changed in one byte. Whether it stands
-// at the entry that it names is for the caller.
-export function readErased(line: Buffer, logId: string): Erased | null {
-  const v = readLine(line, ERASED_TYPE);
-  if (!allStrings(v)) return null;
-  const entry = decimal(v["entry"], EVERY);
-  const leaf = untag(v["leaf_hash"]);
-  if (v["log_id"] !== logId || !(entry >= 1) || leaf === null || !(v["reason"] === undefined || REASON.test(v["reason"])) || !signedBy(v, logId)) return null;
-  const text = jcs(v);
-  return Buffer.from(text).equals(line) ? { entry, leaf, ...(v["reason"] === undefined ? {} : { reason: v["reason"] }), line: text } : null;
+// The erased entries that a notice names, or null when the entry is none, or isn't signed with
+// this log's key.
+export function readNotice(line: Buffer, logId: string): Erased[] | null {
+  const v = readLine(line, NOTICE_TYPE);
+  const rows = v?.["erased"];
+  if (v === null || v["log_id"] !== logId || !Array.isArray(rows) || rows.length === 0 || rows.length > NOTICE_ENTRIES || !allStrings({ ...v, erased: "" })) return null;
+  const out: Erased[] = [];
+  const text = line.toString("utf8");
+  for (const x of rows as unknown[]) {
+    const leaf = allStrings(x) ? untag(x["leaf_hash"]) : null;
+    if (!allStrings(x) || leaf === null || !(decimal(x["entry"], EVERY) >= 1) || !(x["reason"] === undefined || REASON.test(x["reason"]))) return null;
+    out.push({ entry: Number(x["entry"]), leaf, ...(x["reason"] === undefined ? {} : { reason: x["reason"] }), line: text });
+  }
+  return jcs(v) === text && signedBy(v, logId) ? out : null;
 }
 
 function signedBy(v: Record<string, unknown>, logId: string): boolean {
@@ -51,35 +61,16 @@ function signedBy(v: Record<string, unknown>, logId: string): boolean {
   return typeof key === "string" && HEX32.test(key) && thumbprint(key) === logId.split("/")[0] && signatureHolds(v, key);
 }
 
-export const hashOfLine = (e: Erased): string => tagged(sha256(e.line));
-
-// The entry that puts erasures on record.
-export function noticeLine(h: LogHeader, erased: readonly Erased[], key: KeyObject): string {
-  const o = { type: NOTICE_TYPE, log_id: logIdOf(h), erased: erased.map((e) => ({ entry: String(e.entry), line_sha256: hashOfLine(e) })), public_key: keyHex(key) };
-  return jcs({ ...o, signature: signatureOver(o, key) });
-}
-
-export interface Announced {
-  entry: number;
-  lineSha256: string;
-}
-
-// What a notice names, or null when the entry is none, or isn't signed with this log's key.
-export function readNotice(line: Buffer, logId: string): Announced[] | null {
-  const v = readLine(line, NOTICE_TYPE);
-  if (v === null || v["log_id"] !== logId || !Array.isArray(v["erased"]) || !signedBy(v, logId)) return null;
-  const out: Announced[] = [];
-  for (const x of v["erased"] as unknown[]) {
-    if (!allStrings(x) || !(decimal(x["entry"], EVERY) >= 1) || !TAGGED.test(x["line_sha256"] ?? "")) return null;
-    out.push({ entry: Number(x["entry"]), lineSha256: x["line_sha256"]! });
-  }
-  return out;
+// Adds what notices say to a list by the entry's number. The first one for an entry counts.
+export function addTo<T extends Erased>(map: Map<number, T>, rows: Iterable<T>): Map<number, T> {
+  for (const e of rows) if (!map.has(e.entry)) map.set(e.entry, e);
+  return map;
 }
 
 // The types of docs/spec/witness-log-1.md. A line of one of these is read, or it is an entry
 // like all the rest.
 const KNOWN: readonly unknown[] = [
-  SUCCESSOR_TYPE, PREDECESSOR_TYPE, ERASED_TYPE, NOTICE_TYPE, HEADER_TYPE, READING_KEY_TYPE,
+  SUCCESSOR_TYPE, PREDECESSOR_TYPE, NOTICE_TYPE, HEADER_TYPE, READING_KEY_TYPE,
   "witness.checkpoint/1", "witness.action/1", "witness.anchor/1", "witness.anchor-proof/1", "witness.key-handover/1", "witness.file/1",
 ];
 
@@ -91,35 +82,54 @@ export function fromLaterVersion(line: Buffer, logId: string): number | null {
   return signedBy(v, logId) ? Number(v["entry"]) : null;
 }
 
-// What lets the entries `from` to `through` be compared: signed keys, and in place of the
-// key of an erased entry the line that says so. As lines of JSON.
-export function keyLines(h: LogHeader, salts: SaltSource, erased: ReadonlyMap<number, Erased>, from: number, through: number, key: KeyObject): string[] {
-  const out: string[] = [];
-  let at = from;
-  for (const n of [...[...erased.keys()].filter((n) => n >= from && n <= through).sort((a, b) => a - b), through + 1]) {
-    if (at < n) out.push(JSON.stringify(readingKeyLine(h, salts, at, n - 1, key)));
-    if (n <= through) out.push(erased.get(n)!.line);
-    at = n + 1;
+export const inOrder = (erased: ReadonlyMap<number, unknown>): number[] => [...erased.keys()].sort((a, b) => a - b);
+
+// Where the first of these numbers stands that is `from` or more.
+export function firstFrom(numbers: readonly number[], from: number): number {
+  let lo = 0;
+  for (let hi = numbers.length; lo < hi; ) {
+    const mid = (lo + hi) >>> 1;
+    if (numbers[mid]! < from) lo = mid + 1;
+    else hi = mid;
   }
-  return out;
+  return lo;
 }
 
-// The other way, for a log's own folder: lines that together reach every entry.
+// What lets the entries `from` to `through` be compared, as lines of JSON: signed keys, and where
+// the key of an erased entry was, a copy of its notice. `said`: the notices that are there already.
+// `gone`: the erased entries' numbers in order.
+export function keyLines(h: LogHeader, salts: SaltSource, erased: ReadonlyMap<number, Erased>, from: number, through: number, key: KeyObject, said = new Set<string>(), gone = inOrder(erased)): string[] {
+  const out: string[] = [];
+  let at = from;
+  for (let i = firstFrom(gone, from); ; i++) {
+    const n = Math.min(gone[i] ?? Infinity, through + 1);
+    if (at < n) out.push(JSON.stringify(readingKeyLine(h, salts, at, n - 1, key)));
+    if (n > through) return out;
+    const { line } = erased.get(n)!;
+    if (!said.has(line)) out.push(line);
+    said.add(line);
+    at = n + 1;
+  }
+}
+
+// The other way, for a log's own folder: lines that together reach every entry. An entry that has
+// no key there is an erased one, and a notice has to name it.
 export function readKeyLines(lines: unknown, h: LogHeader): { salts: SaltSource; erased: Map<number, Erased> } {
   const nodes: SaltNode[] = [];
+  const named = new Map<number, Erased>();
+  for (const v of lines as Record<string, unknown>[]) {
+    if (v["type"] === NOTICE_TYPE) addTo(named, readNotice(Buffer.from(jcs(v)), logIdOf(h)) ?? []);
+    else nodes.push(...checkReadingKeyLine(v, h));
+  }
   const erased = new Map<number, Erased>();
   let next = 1;
-  for (const v of lines as Record<string, unknown>[]) {
-    if (v["type"] === READING_KEY_TYPE) {
-      nodes.push(...checkReadingKeyLine(v, h));
-      if (v["from"] !== String(next)) break;
-      next = Number(v["through"]) + 1;
-    } else {
-      const e = readErased(Buffer.from(jcs(v)), logIdOf(h));
-      if (e?.entry !== next) break;
-      erased.set(next++, e);
+  for (const { from, entries } of [...nodes, { from: EVERY + 1, entries: 0 }]) {
+    for (; next < from; next++) {
+      const e = named.get(next);
+      if (e === undefined) throw new Error("the keys don't reach every entry");
+      erased.set(next, e);
     }
+    next += entries;
   }
-  if (next !== EVERY + 1) throw new Error("the keys don't reach every entry");
   return { salts: new SaltSource(nodes), erased };
 }

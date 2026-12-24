@@ -275,9 +275,19 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
 // `erase` looks for a while whether somebody still writes. Here nobody does.
 export function hurry(): () => void {
   const real = globalThis.setTimeout;
-  const quick = ((f: () => void, ms?: number, ...a: unknown[]) => real(f, ms === 1_500 || ms === 100 ? 1 : ms, ...(a as []))) as typeof setTimeout;
+  const { now } = Date;
+  let ahead = 0;
+  Date.now = () => now() + ahead;
+  const quick = ((f: () => void, ms = 0, ...a: unknown[]) => {
+    if (![100, 300, 1_500].includes(ms)) return real(f, ms, ...(a as []));
+    ahead += ms;
+    return real(f, 1, ...(a as []));
+  }) as typeof setTimeout;
   globalThis.setTimeout = Object.assign(quick, real);
-  return () => void (globalThis.setTimeout = real);
+  return () => {
+    globalThis.setTimeout = real;
+    Date.now = now;
+  };
 }
 
 if (process.argv[1]?.endsWith("witness-rotation-ways.ts") === true) {
