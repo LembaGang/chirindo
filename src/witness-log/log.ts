@@ -514,11 +514,9 @@ export class LogWriter {
       this.differs(now);
     }
     if (more.length > 0) this.unsure(beside, readings, now);
-    if (r.fresh.length === 0) {
-      const copies = beside.files.filter(copied).map((f) => quoted(basename(f.path)));
-      if (sameFile && copies.length > 0) this.onNotice(`${copies.join(", ")} came since the last run and says what ${quoted(basename(this.path))} begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
-      return yield* this.add(now.slice(same));
-    }
+    const copies = beside.files.filter((f) => !r.fresh.includes(f) && copied(f)).map((f) => quoted(basename(f.path)));
+    if ((sameFile || r.byId) && copies.length > 0) this.onNotice(`${copies.join(", ")} came since the last run and says what the log's newest file begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
+    if (r.fresh.length === 0) return yield* this.add(now.slice(same));
     if (!r.byId && (seg.length === 0 || this.looksEdited(now))) this.unsure(beside, readings, now);
     if (r.fresh.slice(1).some((f) => !this.place.next.includes(f.id))) this.unsure(beside, readings, now);
     yield* this.goOnWith(r.fresh.map((f) => f.path), now);
@@ -526,8 +524,8 @@ export class LogWriter {
 
   private beside(files: readonly Rotated[]): Beside {
     const { size } = this.tree;
-    const { start, starts } = this.place;
-    return new Beside({ logId: this.logId, size, start, starts, contents: (from, to) => this.tree.contents(from, to) }, files);
+    const { start, starts, here, written } = this.place;
+    return new Beside({ logId: this.logId, size, start, starts, here, written: written === undefined ? undefined : BigInt(written), contents: (from, to) => this.tree.contents(from, to) }, files);
   }
 
   // Refuses files with --rotated that can't be meant.
@@ -606,7 +604,7 @@ export class LogWriter {
       if (r.fresh.length === 0) return `If nothing was rotated, and the log was only moved, copied or saved anew: ${aside}`;
       const out = others(r);
       const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${from} on${out === "" ? "" : `, and ${out} nothing of them`}`;
-      return `If ${those}: ${out === "" || command(r) === undefined ? "" : `move ${out} to another folder, not one beside the log, and run: `}${command(r) ?? "that can't be told apart from what is on record. Bring the older files back beside the log, from entry 1 on, and run this again."}`;
+      return `If ${those}: ${out === "" || command(r) === undefined ? "" : `move ${out} to another folder, not one beside the log, and run: `}${command(r) ?? `that can't be told apart from what is on record. Bring the older files back beside the log, from entry 1 on, and run this again. If they are gone for good, go on in a new log that names this one: chirindo witness successor --overtaken ${inCommand(this.path)} <new log>`}`;
     });
     throw new WitnessLogError(EXIT.usage, `${head} Run once what is true. A wrong answer can't be taken back, so ask somebody who knows if you don't:\n${lines.join("\n")}`);
   }
@@ -1132,7 +1130,9 @@ export class LogWriter {
     // Its time says up to when no file can have been missed: not while another one waits.
     const state = join(this.dir, "state.json");
     const at = this.next.length === 0 ? undefined : statSync(state, { throwIfNoEntry: false })?.mtimeMs;
+    this.place.written = String(fstatSync(this.fd, { bigint: true }).mtimeNs);
     writePlace(this.dir, this.identity, this.place);
+    this.place.here = true;
     if (at !== undefined) utimesSync(state, (at - 1) / 1000, (at - 1) / 1000);
   }
 

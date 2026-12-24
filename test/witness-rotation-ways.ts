@@ -25,6 +25,8 @@ export interface Told {
   said: boolean;
   // Copied and emptied in place: lines can be lost without a word. The README says so.
   silent: boolean;
+  // Nothing can tell files that say the same apart: the command said so, and a new log went on.
+  ended: boolean;
 }
 
 export type Seen = { url: string; opts: { url: string; key: string } };
@@ -47,22 +49,24 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const log = join(dir, "agent.log");
   const names = pick("number", "number", "date", "inside", "newest highest", "olddir");
   const pack = pick("no", "gzip", "gzip later", "gzip -k", "gzip -k later");
-  const cut = pick("exact", "exact", "us", "ms", "s", "2 s", "Node");
+  const cut = pick("exact", "exact", "us", "ms", "s", "2 s", "Node", "of the packing");
   const create = rnd(3) > 0;
   const copies = rnd(12) === 0; // logrotate's `copy`: the log itself is never emptied
   const empties = !copies && rnd(12) === 0; // copied and emptied in place, with nothing written in between
-  const repeats = pick("never", "first line", "often");
+  const repeats = pick("never", "first line", "often", "always");
+  const keep = pick(0, 0, 1, 2, 3); // how many older files stay, all with 0
   const watching = empties ? "no" : pick("no", "no", "yes", "at times");
   const equal = rnd(5) === 0; // the times of what is written between two looks are the same
-  const told: Told = { seed, way: `${copies ? "copy, " : ""}${empties ? "copy and empty, " : ""}${names}, ${pack}, time ${cut}${equal ? ", equal times" : ""}, ${create ? "create" : "nocreate"}, repeats ${repeats}, watched ${watching}`, did: [], asked: 0, erased: 0, wrong: null, said: false, silent: false };
+  const told: Told = { seed, way: `${copies ? "copy, " : ""}${empties ? "copy and empty, " : ""}${names}, ${pack}, time ${cut}${equal ? ", equal times" : ""}, ${create ? "create" : "nocreate"}, repeats ${repeats}, keeps ${keep === 0 ? "all" : keep}, watched ${watching}`, did: [], asked: 0, erased: 0, wrong: null, said: false, silent: false, ended: false };
   const { did } = told;
 
   // The log's older files in their true order, each by the path of its plain or packed form.
   let old: string[] = [];
   let looked = 0; // files that were there when it was last looked at
+  let gone = 0; // entries in files that the rotation has deleted since
   let n = 0;
   let day = 0;
-  const line = (first: boolean): string => (repeats === "first line" && first ? "service started" : repeats === "often" && rnd(5) < 4 ? pick("ok", "ok", "alive") : `{"n":${++n}}`);
+  const line = (first: boolean): string => (repeats === "first line" && first ? "service started" : repeats === "always" ? "ok" : repeats === "often" && rnd(5) < 4 ? pick("ok", "ok", "alive") : `{"n":${++n}}`);
   const write = (m: number): void => {
     const first = !existsSync(log) || statSync(log).size === 0;
     for (let i = 0; i < m; i++) appendFileSync(log, line(first && i === 0) + (rnd(12) === 0 ? "\r\n" : "\n"));
@@ -78,7 +82,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     const { mtimeNs } = statSync(f, { bigint: true });
     writeFileSync(`${f}.gz`, gzipSync(readFileSync(f)));
     if (cut === "Node") utimesSync(`${f}.gz`, new Date(), statSync(f).mtime);
-    else setTime(`${f}.gz`, mtimeNs - (mtimeNs % CUT[cut]!));
+    else if (cut !== "of the packing") setTime(`${f}.gz`, mtimeNs - (mtimeNs % CUT[cut]!));
     if (pack.startsWith("gzip -k")) return f;
     rmSync(f);
     return `${f}.gz`;
@@ -88,7 +92,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const rotate = (): void => {
     let to: string;
     if (names === "date") to = `${log}-202612${String(++day).padStart(2, "0")}`;
-    else if (names === "newest highest") to = at(old.length + 1);
+    else if (names === "newest highest") to = at(++day);
     else {
       old = old.map((f, i) => [f, old.length - i + 1] as const).map(([f, i]) => move(f, at(i)));
       to = at(1);
@@ -102,6 +106,13 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     }
     old.push(to);
     if (pack === "gzip" || pack === "gzip -k") old.push(packIt(old.pop()!));
+    // One that nobody has looked at yet would be lost whatever the command does.
+    while (keep > 0 && old.length > keep && looked > 0) {
+      const f = old.shift()!;
+      if (!copies) gone += countOf(f);
+      for (const x of forms(f)) rmSync(x);
+      looked--;
+    }
   };
 
   let live: LogWriter | null = null;
@@ -115,15 +126,18 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const fail = (what: string): Told => ({ ...told, silent: empties, wrong: empties ? null : `${what}\n   ${told.way}\n   ${did.join("; ")}\n   ${readdirSync(dir, { recursive: true }).filter((f) => /agent[^/]*\.(log|\d)/.test(String(f)) && !String(f).includes(".witness")).map((f) => `${String(f)} ${statSync(join(dir, String(f)), { bigint: true }).mtimeNs}`).join(", ")}` });
 
   const files = (): string[] => (copies ? [log] : [...old, log]).filter((f) => existsSync(f));
-  const total = (): number => files().reduce((a, f) => a + countOf(f), 0);
+  const total = (): number => files().reduce((a, f) => a + countOf(f), gone);
   const plain = (f: string): string => f.replace(/\.gz$/, "");
   // Which answer is the true one: exactly the log's files that came since, in their order.
   const answer = (text: string): { command: string; away: string[] } | null => {
-    const since = (copies ? [] : old.slice(Math.min(old.length, looked))).filter((f) => countOf(f) > 0).map(plain);
+    const since = (copies ? [] : old.slice(Math.min(old.length, looked))).filter((f) => existsSync(f) && countOf(f) > 0).map(plain);
     const all = (copies ? [] : old).map(plain);
     for (const l of text.split("\n")) {
       const command = /chirindo witness \S+(?: --rotated \S+)*$/.exec(/^NOT DONE/.test(l) ? (/once: (.*?)(?: If ".*)?$/.exec(l)?.[1] ?? "") : l)?.[0];
       if (command === undefined) continue;
+      // What the line says has to be so, and not only what its command names.
+      const says = /^If (.*?) holds? the log's entries/.exec(l)?.[1];
+      if (says !== undefined && [...says.matchAll(/"([^"]+)"/g)].map((m) => plain(join(dir, m[1]!))).join() !== since.join()) continue;
       const named = [...command.matchAll(/--rotated (\S+)/g)].map((m) => plain(m[1]!));
       const fresh = named.filter((f) => since.includes(f));
       const known = named.filter((f) => !since.includes(f));
@@ -157,7 +171,11 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     for (let i = 0; r.code === 2 && i < 3; i++) {
       told.asked++;
       const a = answer(r.out);
-      if (a === null) return `no true answer in: ${r.out}`;
+      if (a === null) {
+        // Files that say the same, and the older ones deleted: only a new log goes on.
+        const { code } = gone > 0 && /can't be told apart .* successor --overtaken/.test(r.out) ? await run(["successor", log, `${log}2`], { overtaken: true }) : { code: -1 };
+        return code === 0 ? ((told.ended = true), "ended") : `no true answer in: ${r.out}`;
+      }
       did.push(`asked, answered ${a.command.replaceAll(dir, "").replace("chirindo witness ", "")}${a.away.length > 0 ? ` without ${a.away.map((f) => basename(f)).join()}` : ""}`);
       for (const f of a.away) {
         const to = join(mkdtempSync(join(root, "away-")), basename(f));
@@ -180,7 +198,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     write(rnd(4));
     if (!existsSync(log)) writeFileSync(log, "");
     let bad = await look();
-    if (bad !== null) return told.said ? told : fail(bad);
+    if (bad !== null) return told.said || told.ended ? told : fail(bad);
     for (let step = 0, steps = 3 + rnd(5); step < steps; step++) {
       if (live === null && (watching === "yes" || (watching === "at times" && rnd(2) === 0)) && existsSync(log)) {
         try {
@@ -223,7 +241,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       if (half !== null) writeFileSync(half, gzipSync(readFileSync(newest!)).subarray(0, rnd(2) === 0 ? 0 : 14)), did.push("packing");
       bad = await look();
       if (half !== null) rmSync(half, { force: true });
-      if (bad !== null) return told.said ? told : fail(bad);
+      if (bad !== null) return told.said || told.ended ? told : fail(bad);
       const size = keptEntries(stateDirFor(log));
       if (rnd(4) === 0 && size > 0 && size === total() && existsSync(log)) {
         live?.close();
@@ -233,18 +251,19 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
         did.push(`erase ${e}: ${r.code}`);
         // Asked here as `witness` would ask, and the next look answers it.
         if (r.code === 2 && /it isn't certain which files/.test(r.out) && answer(r.out) !== null) told.asked++;
-        else if (r.code !== 0 && !/fits? two parts|says? exactly|announces erasures/.test(r.out)) return fail(`erase ${e}: ${r.out}`);
+        else if (r.code !== 0 && !/fits? two parts|says? exactly|announces erasures/.test(r.out) && !(gone > 0 && /isn't beside the log/.test(r.out))) return fail(`erase ${e}: ${r.out}`);
         if (r.code === 0) told.erased++;
       }
     }
     if (!existsSync(log)) write(1);
-    if ((bad = await look()) !== null) return told.said ? told : fail(bad);
+    if ((bad = await look()) !== null) return told.said || told.ended ? told : fail(bad);
     const now = live as LogWriter | null;
     now?.close();
     live = null;
     if (keptEntries(stateDirFor(log)) === 0) return told;
     const c = await run(["check", ...files()], { id: loadIdentity(stateDirFor(log)).logId });
-    if (c.code !== (told.erased > 0 ? 12 : 0)) return fail(`check ${c.code}: ${c.out}`);
+    // Without the oldest files it says that they are missing.
+    if (gone > 0 ? ![0, 5, 11, 12].includes(c.code) : c.code !== (told.erased > 0 ? 12 : 0)) return fail(`check ${c.code}: ${c.out}`);
     return told;
   } catch (e) {
     return fail(`threw ${(e as Error).stack}`);
@@ -267,7 +286,7 @@ if (process.argv[1]?.endsWith("witness-rotation-ways.ts") === true) {
   hurry();
   const root = mkdtempSync(join(tmpdir(), "ways-"));
   const w = await startFakeWitness();
-  const sum = { logs: 0, asked: 0, erased: 0, said: 0, silent: 0, wrong: 0 };
+  const sum = { logs: 0, asked: 0, erased: 0, said: 0, silent: 0, ended: 0, wrong: 0 };
   const ways = new Map<string, number>();
   for (let i = first; i < first + logs; i++) {
     const t = await oneLog(i, w, root);
@@ -276,6 +295,7 @@ if (process.argv[1]?.endsWith("witness-rotation-ways.ts") === true) {
     sum.erased += t.erased;
     sum.said += Number(t.said);
     sum.silent += Number(t.silent);
+    sum.ended += Number(t.ended);
     if (t.wrong !== null) {
       sum.wrong++;
       ways.set(t.wrong.slice(0, 60).replace(/\d+/g, "#"), (ways.get(t.wrong.slice(0, 60).replace(/\d+/g, "#")) ?? 0) + 1);

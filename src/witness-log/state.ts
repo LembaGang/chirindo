@@ -525,6 +525,10 @@ export interface Place {
   // and its receipts were last compared from their first byte.
   askedAll: number;
   comparedAll: number;
+  // Whether the private folder is the one this was written in, not a copy of it: a copy's files
+  // can all look newer than the record.
+  here: boolean;
+  written?: string | undefined; // the current file's time then, in nanoseconds
 }
 
 export interface Sealed {
@@ -536,18 +540,23 @@ export interface Sealed {
 
 export function readPlace(dir: string, id?: Identity): Place {
   const path = file(dir, "state.json");
-  if (!existsSync(path)) return { start: 0, file: null, next: [], starts: [], askedAll: 0, comparedAll: 0 };
+  if (!existsSync(path)) return { start: 0, file: null, next: [], starts: [], askedAll: 0, comparedAll: 0, here: false };
   const { mac, ...o } = readJson(path);
   const n = o["segment_start"];
   if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged.`);
   const place = { start: n, file: typeof o["file"] === "string" ? o["file"] : null };
-  if (id === undefined || mac !== macOf(id, o)) return { ...place, next: [], starts: [], askedAll: 0, comparedAll: 0 };
-  return { ...place, next: o["next"] as string[], starts: o["starts"] as number[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number };
+  if (id === undefined || mac !== macOf(id, o)) return { ...place, next: [], starts: [], askedAll: 0, comparedAll: 0, here: false };
+  return { ...place, next: o["next"] as string[], starts: o["starts"] as number[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number, here: o["folder"] === folderId(dir), written: o["written"] as string | undefined };
 }
 
 export function writePlace(dir: string, id: Identity, p: Place): void {
-  const o = { segment_start: p.start, file: p.file, next: p.next, starts: p.starts.slice(-1000), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll };
+  const o = { segment_start: p.start, file: p.file, next: p.next, starts: p.starts.slice(-1000), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll, folder: folderId(dir), written: p.written };
   replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n", true);
+}
+
+function folderId(dir: string): string {
+  const { ino, birthtimeNs } = statSync(dir, { bigint: true });
+  return `${ino}.${birthtimeNs}`;
 }
 
 function macOf(id: Identity, o: object): string {
