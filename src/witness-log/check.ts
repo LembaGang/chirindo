@@ -1198,7 +1198,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
         return true;
       };
       if (unsure()) return [run];
-      const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, q.from !== undefined || q.through !== undefined, l?.order) : undefined;
+      const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, l?.order) : undefined;
       if (other !== undefined) return [other];
       while (l !== undefined) {
         const pieces = await apart(some, l, run, against);
@@ -1307,10 +1307,6 @@ function arranged(files: readonly NamedFile[], some: readonly { file: NamedFile;
   return { order: [...order, ...files.map((f) => f.path).filter((p) => !order.includes(p) && !copies.some((c) => c.path === p))], parts, copies };
 }
 
-// Whether a receipt shows what these entries say, and not only that some were erased: those look alike
-// everywhere.
-const shows = ({ coveredThrough, erased = [] }: Facts, from: number, to: number): boolean => Math.min(to, coveredThrough) - from + 1 > erased.filter((e) => e.entry >= from && e.entry <= Math.min(to, coveredThrough)).length;
-
 const OUT_OF_PLACE = "NOT CHECKED: the files don't fit as they were given, and each by itself does.";
 
 // The answer when each file fits by itself, and together they don't as they were given: some are
@@ -1318,7 +1314,7 @@ const OUT_OF_PLACE = "NOT CHECKED: the files don't fit as they were given, and e
 // the receipts say of them as they were given.
 async function apart(files: readonly NamedFile[], { order, parts, copies, told }: Laid, given: Run, against: Against): Promise<Run[] | undefined> {
   const unlike = files.map((f) => f.path).filter((p) => order.includes(p)).join("\0") !== order.join("\0");
-  if (given.seen.place?.changed === false && parts.length === 1 && !unlike) return undefined;
+  if (given.whole || (given.seen.place?.changed === false && parts.length === 1 && !unlike)) return undefined;
   const runs: Run[] = [];
   for (const { files: some, at } of parts) {
     const run = await against(some, { noAnchor: true, apart: { at }, told });
@@ -1327,17 +1323,6 @@ async function apart(files: readonly NamedFile[], { order, parts, copies, told }
   }
   const { found, notes, facts, place } = given.seen;
   const spots = runs.map(({ seen: { facts: f } }) => f);
-  // When they are all of the log's files, one stands elsewhere only if a receipt shows it there.
-  const own = (f: NamedFile): number => (given.all.seams[files.findIndex((x) => x.path === f.path) - 1] ?? 0) + 1;
-  const shown = ({ files: some, at }: Laid["parts"][number], f: Facts): boolean => {
-    let n = at.first;
-    return some.some((x) => {
-      const from = n;
-      n += x.hashes.length;
-      return from !== own(x) && shows(f, from, n - 1);
-    });
-  };
-  if (given.whole && !parts.some((p, i) => shown(p, spots[i]!))) return undefined;
   const top = facts.witnessed!;
   const gone: string[] = [];
   let next = 1;
@@ -1461,8 +1446,7 @@ const ERASED_NOTE = /^(ERASED with|ANNOUNCED AS ERASED|Entr\S+ [\d ,to]+ erased)
 // either receipts reach into every file, or it is the one that the files' names say and the order
 // given isn't. A file that was changed could pass for one that comes later: that is told, and
 // the answer for the order given stands.
-// `asked`: whoever checks wants to look at a part only.
-async function otherOrder(files: readonly NamedFile[], newest: string | undefined, given: Run, against: Against, asked: boolean, noted: readonly string[] = []): Promise<Run | undefined> {
+async function otherOrder(files: readonly NamedFile[], newest: string | undefined, given: Run, against: Against, noted: readonly string[] = []): Promise<Run | undefined> {
   const { found, place } = given.seen;
   if (place == null) return undefined;
   const paths = files.map((f) => f.path);
@@ -1473,12 +1457,10 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
   const named = namedOrder(paths, newest);
   const inThe = (order: readonly string[], how?: How): Promise<Run> => against(order.map((p) => files[paths.indexOf(p)]!), how);
   // What counts of the right order beside the word that it is the right one: that something is missing
-  // in it, erased, or was taken out without a word.
-  const wrongOrder = async (run: Run, order: readonly string[], why = "NOT CHECKED: the files look to be in the wrong order: in another order the entries fit the witness's receipts."): Promise<Run> => {
-    const { facts, found, notes, place, signed } = asked ? (await inThe(order, { noAnchor: true })).seen : run.seen;
+  // in it, erased, or was taken out without a word. The part that was asked for is one of the order given.
+  const wrongOrder = (run: Run, order: readonly string[], why = "NOT CHECKED: the files look to be in the wrong order: in another order the entries fit the witness's receipts."): Run => {
+    const { facts, found, notes, place, signed } = run.seen;
     const counts = found.filter((f) => ([EXIT.changed, EXIT.shorter, EXIT.erased] as number[]).includes(f.exit));
-    // That what comes before some entry doesn't count was said of the order given.
-    if (run.seen.place!.at.first > 1 && !counts.some((f) => f.exit === EXIT.shorter)) addAll(counts, run.seen.found.filter((f) => f.exit === EXIT.shorter));
     return { ...run, seen: { facts, place, ...(signed === undefined ? {} : { signed }), found: [{ exit: EXIT.usage, verdict: "NOT CHECKED", first: `${why} ${inOrder(order)}` }, ...counts], notes: notes.filter((n) => ERASED_NOTE.test(n)) } };
   };
   if (!found.some((f) => ([EXIT.readingKey, EXIT.shorter, EXIT.changed] as number[]).includes(f.exit))) {
@@ -1488,7 +1470,7 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
     const run = await inThe(order, { plain: true });
     const fits = run.seen.place != null && !run.seen.place.changed && run.seen.place.doubt === undefined;
     const first = `NOT CHECKED: ${quoted(basename(home))} is the log's newest file, by the name of its proof file, and it wasn't named last.`;
-    return fits ? await wrongOrder(run, order, first) : { ...given, seen: { ...given.seen, found: [{ exit: EXIT.usage, verdict: "NOT CHECKED", first: `${first} Name the files oldest first.` }], notes: [] } };
+    return fits ? wrongOrder(run, order, first) : { ...given, seen: { ...given.seen, found: [{ exit: EXIT.usage, verdict: "NOT CHECKED", first: `${first} Name the files oldest first.` }], notes: [] } };
   }
   const orders = [noted, ...(named === null ? [] : [named]), ...(noted.length === paths.length ? [] : [[...others, last], [...others].reverse().concat(last), [...paths].reverse()])].filter((o) => o.length === paths.length);
   const kept = (p: Place): number => reaches(p.at) - p.at.first + 1;
