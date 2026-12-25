@@ -10,16 +10,20 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { LogWriter } from "../src/witness-log/log.js";
 import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
+import { hurry } from "./witness-rotation-ways.js";
 
 let root: string;
 let w: FakeWitness;
 let dir: string;
 let log: string;
+let calm: () => void;
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "wlr-"));
   w = await startFakeWitness();
+  calm = hurry(); // a command waits some seconds for the lines of a program that writes on in a renamed file
 });
 afterAll(() => {
+  calm();
   w.close();
   rmSync(root, { recursive: true, force: true });
 });
@@ -36,7 +40,8 @@ async function run(positional: string[], flags: Record<string, string> = {}, rot
   return { code, out, err };
 }
 const open = (notes: string[] = []) => LogWriter.open({ path: log, witness: w.opts, onNotice: (t) => void notes.push(t) });
-const later = (path: string, ms = 0) => utimesSync(path, new Date(), new Date(Date.now() + ms));
+const { now } = Date; // before hurry() sets it ahead
+const later = (path: string, ms = 0) => utimesSync(path, now() / 1000, (now() + ms) / 1000);
 const zip = (from: string) => {
   writeFileSync(from + ".gz", gzipSync(readFileSync(from)));
   utimesSync(from + ".gz", new Date(), statSync(from).mtime); // as gzip and logrotate do
@@ -240,7 +245,7 @@ describe("rotation", () => {
     expect(said).toContain("isn't there at the moment. Waiting for it.");
     expect(existsSync(log)).toBe(false);
     writeFileSync(log, "b\n");
-    for (let i = 0; i < 200 && !said.includes("receipt signed"); i++) await pause(25);
+    for (let i = 0; i < 200 && !said.includes("receipt signed"); i++) await pause(20);
     expect(said).toContain("entry 2: receipt signed");
     stop();
     expect(await done).toBe(0);

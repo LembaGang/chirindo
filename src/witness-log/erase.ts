@@ -7,9 +7,10 @@
 import { accessSync, closeSync, constants, existsSync, openSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { spans } from "./check.js";
+import { clock, sleep } from "./clock.js";
 import { filler, firstFrom, readNotice } from "./erased.js";
 import { fileId, hasOlderName, lookInto, readable, rotatedFiles, type Looked } from "./files.js";
-import { LogWriter, ONCE_MS, Pump, ROTATE_GRACE_MS, explain, sentence, type Fit } from "./log.js";
+import { LogWriter, ONCE_MS, Pump, explain, inTime, sentence, type Fit } from "./log.js";
 import { finishWriting, overwrite } from "./overwrite.js";
 import { proofFileFor } from "./prooffile.js";
 import { inCommand, quoted } from "./say.js";
@@ -32,7 +33,6 @@ export interface Erase {
 const COPY_MS = 600_000; // as long as a packer may need
 const READ_MS = 1_000;
 const SETTLE_MS = 300;
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 // One of the log's files, and what has to go from it.
 interface Found extends Looked, Fit {
@@ -110,9 +110,9 @@ export async function erase(o: Erase): Promise<number> {
 
     let by: number[] = [];
     if (!nothing) {
+      // Lines that a program still writes to a file that was rotated just now come before the notice.
+      await inTime(() => log.enter());
       try {
-        // Lines that a program still writes to a file that was rotated just now come before the notice.
-        for (const until = Date.now() + ROTATE_GRACE_MS + 1_000; log.readNew(), (log.rotating || !existsSync(path)) && Date.now() < until; ) await sleep(SETTLE_MS);
         const named = new Set(known.map((e) => e.entry));
         const fresh = [...gone.keys()].filter((n) => !named.has(n)).map((entry) => ({ entry, leaf: log.tree.leaf(entry - 1), ...(o.reason === undefined ? {} : { reason: o.reason }) }));
         by = await log.beginErasure(fresh, known);
@@ -227,11 +227,11 @@ export async function erase(o: Erase): Promise<number> {
   // Waits while another process copies or packs one of these files, and a moment for one that only
   // reads one: it may be about to.
   async function nobodyCopies(inodes: ReadonlySet<number>): Promise<void> {
-    const from = Date.now();
+    const from = clock();
     for (let told = false; ; ) {
       await sleep(SETTLE_MS);
       const by = copierOf(inodes, (f) => (/\.(gz|bz2|xz|zst)\b/.test(basename(f)) && basename(f).startsWith(basename(path)) ? "packed" : hasOlderName(path, basename(f)) ? "copy" : null));
-      const waited = Date.now() - from;
+      const waited = clock() - from;
       if (by === null || (!by.copies && waited > READ_MS)) return;
       if (waited > COPY_MS) throw new WitnessLogError(EXIT.waiting, `process ${by.pid} is still copying or packing one of the log's files. Let it end.`);
       if (!told && waited > READ_MS) {

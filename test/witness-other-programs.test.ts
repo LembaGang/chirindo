@@ -1,0 +1,210 @@
+// The log's own program is at work while a command runs: it is in the middle of a line, or still
+// writes to the file that was renamed a moment ago. None of its lines may be cut in two, and what it
+// does later may never make an honest log read CHANGED.
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { appendFileSync, chmodSync, chownSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { runWitnessCli } from "../src/witness-log/command.js";
+import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
+import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
+import { hurry } from "./witness-rotation-ways.js";
+
+let root: string;
+let w: FakeWitness;
+const running: ChildProcess[] = [];
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "wo-"));
+  w = await startFakeWitness();
+});
+afterEach(() => {
+  for (const c of running.splice(0)) c.kill();
+});
+afterAll(() => {
+  w.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+const fresh = (): string => join(mkdtempSync(join(root, "t-")), "agent.log");
+const rest = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const linesOf = (f: string): string[] => readFileSync(f, "utf8").split("\n").filter((l) => l !== "");
+async function run(positional: string[], flags: Record<string, string | true> = {}): Promise<{ code: number; text: string }> {
+  let text = "";
+  const say = (t: string): void => void (text += t);
+  const code = await runWitnessCli({ positional, flags: new Map<string, string | true>(Object.entries({ witness: w.url, "witness-key": w.opts.key, ...flags })) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
+  return { code, text };
+}
+// A program that opened the log once, and writes there what it is told, wherever the file is by now.
+async function program(log: string): Promise<{ write(t: string): Promise<void>; end(): Promise<void>; pid: number }> {
+  const c = spawn("sh", ["-c", 'exec 3>>"$0"; while IFS= read -r l; do printf "%b" "$l" >&3; echo ok; done', log], { stdio: ["pipe", "pipe", "inherit"] });
+  running.push(c);
+  const told = (): Promise<void> => new Promise((r) => c.stdout.once("data", () => r()));
+  const write = async (t: string): Promise<void> => {
+    const done = told();
+    c.stdin.write(`${t.replaceAll("\n", "\\n")}\n`);
+    await done;
+  };
+  await write(""); // it has opened the log now
+  return { write, pid: c.pid!, end: () => new Promise((r) => (c.once("exit", () => r()), c.stdin.end())) };
+}
+// The waits of some seconds pass at once.
+const quickly = async <T>(f: () => Promise<T>): Promise<T> => {
+  const calm = hurry();
+  return f().finally(calm);
+};
+
+describe("another program is in the middle of a line", () => {
+  it("record waits for the end of it", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const p = await program(log);
+    await p.write("half of");
+    setTimeout(() => void p.write(" a line\n"), 400);
+    expect(await run(["record", log, "mine"])).toMatchObject({ code: 0, text: expect.stringContaining('"entry":3') });
+    expect(linesOf(log).slice(0, 2)).toEqual(["one", "half of a line"]);
+  }, 15_000);
+
+  it("when it doesn't come, nothing is written, and what is said puts it right", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\nhalf");
+    await run([log]);
+    for (const l of [null, await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} })]) {
+      const got = await quickly(() => (l === null ? run(["record", log, "mine"]) : l.record("mine").then(() => "written", (e: Error) => ({ code: 2, text: e.message }))));
+      expect(got).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT RECORDED: another program is in the middle of a line at the end of /) });
+      expect((got as { text: string }).text).toContain(`end it: echo >> ${log}`);
+      expect((got as { text: string }).text).not.toContain("The entry is in the log");
+      expect(readFileSync(log, "utf8")).toBe("one\nhalf");
+      await l?.close();
+    }
+    appendFileSync(log, "\n");
+    expect(await run(["record", log, "mine"])).toMatchObject({ code: 0, text: expect.stringContaining('"entry":3') });
+  }, 15_000);
+
+  it("a part of a line that this package had to leave, on a full disk, is an entry of its own", async () => {
+    const log = fresh();
+    writeFileSync(log, 'one\n{"time":"2026-12-25T03:00:17.810Z","action":{"refund":"R-10');
+    await quickly(async () => {
+      expect(await run(["record", log, "mine"])).toMatchObject({ code: 0, text: expect.stringContaining('"entry":3') });
+    });
+  });
+
+  it("successor refuses, and the log goes on", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\nhalf");
+    await run([log]);
+    expect(await quickly(() => run(["successor", log, `${log}-b`]))).toMatchObject({ code: 2, text: expect.stringContaining(`end it and run this again: echo >> ${log}`) });
+    expect(readFileSync(log, "utf8")).toBe("one\nhalf");
+    appendFileSync(log, " a line\n");
+    expect((await run(["record", log, "mine"])).code).toBe(0);
+  }, 15_000);
+});
+
+describe.skipIf(process.platform !== "linux")("the log was renamed, and its program hasn't opened the new file yet", () => {
+  const rotated = async (): Promise<{ log: string; id: string; p: Awaited<ReturnType<typeof program>> }> => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const id = (await run(["id", log])).text.trim();
+    const p = await program(log);
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, "");
+    return { log, id, p };
+  };
+
+  it("record waits for it", async () => {
+    const { log, id, p } = await rotated();
+    const got = run(["record", log, "mine"]);
+    await rest(700);
+    expect(statSync(log).size).toBe(0);
+    await p.write("two\n");
+    await p.end();
+    expect(await got).toMatchObject({ code: 0, text: expect.stringContaining('"entry":3') });
+    expect(await run(["check", `${log}.1`, log], { id })).toMatchObject({ code: 0, text: expect.stringContaining("entries 1 to 3") });
+  }, 20_000);
+
+  it("while it doesn't, each command says which process it is, and the log never reads CHANGED", async () => {
+    const { log, id, p } = await rotated();
+    const check = (): Promise<{ code: number; text: string }> => run(["check", `${log}.1`, log], { id });
+    await quickly(async () => {
+      expect(await run(["record", log, "mine"])).toMatchObject({ code: 5, text: expect.stringMatching(new RegExp(`is in the log and has no receipt yet: .*process ${p.pid} \\("sh"\\) still has the older file open for writing`)) });
+      await p.write("two\n");
+      expect(await run([log])).toMatchObject({ code: 5, text: expect.stringMatching(/WITNESSED: 2 entries[^]*NOT ALL: the entries in "agent\.log" aren't among them: the log was rotated, and process \d+/) });
+      expect((await check()).code).toBe(5);
+      await p.write("three\n");
+      expect(await run(["successor", log, `${log}-b`])).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: process \d+ \("sh"\) has "[^"]*agent\.log\.1" open for writing\. Stop it first/) });
+      await p.end();
+      expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 4 entries") });
+      expect(await check()).toMatchObject({ code: 0, text: expect.stringContaining("entries 1 to 4") });
+    });
+    expect(linesOf(`${log}.1`)).toEqual(["one", "two", "three"]);
+  }, 30_000);
+
+  it("one that watches goes on in the new file when it has let go of the old one, and says once what it waits for", async () => {
+    const { log, p } = await rotated();
+    const said: string[] = [];
+    const l = await LogWriter.open({ path: log, witness: w.opts, onNotice: (t) => void said.push(t) });
+    try {
+      await quickly(async () => {
+        writeFileSync(log, "new\n");
+        for (let i = 0; i < 400; i++) l.readNew(), await rest(25);
+        expect(l.tree.size).toBe(1);
+        expect(said.filter((t) => t.includes("still has the older file open"))).toHaveLength(1);
+        await p.write("two\n");
+        await p.end();
+        for (let i = 0; i < 300; i++) l.readNew(), await rest(25);
+        expect(l.tree.size).toBe(3);
+        await l.cover();
+      });
+    } finally {
+      l.close();
+    }
+    expect(await run(["check", `${log}.1`, log], { id: l.logId })).toMatchObject({ code: 0 });
+  }, 30_000);
+
+  it("files named with --rotated wait for it too", async () => {
+    const { log, p } = await rotated();
+    writeFileSync(log, "new\n");
+    await quickly(async () => {
+      expect(await run([log], { rotated: `${log}.1` })).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: .*a program may still write to "[^"]*agent\.log\.1"\. Nothing was sent\./) });
+      await p.end();
+      expect((await run([log], { rotated: `${log}.1` })).code).toBe(0);
+    });
+  }, 30_000);
+});
+
+it("a program that has the log open makes the next file like the last, for its user and with its mode", async () => {
+  const log = fresh();
+  const l = await openWitnessedLog(log, { witness: w.opts, onNotice: () => {} });
+  try {
+    await l.record("one");
+    chmodSync(log, 0o640);
+    if (process.getuid?.() === 0) chownSync(log, 0, 12);
+    const was = statSync(log);
+    renameSync(log, `${log}.1`);
+    await quickly(async () => expect((await l.record("two")).entry).toBe(2));
+    expect(statSync(log)).toMatchObject({ mode: was.mode, uid: was.uid, gid: was.gid });
+  } finally {
+    await l.close();
+  }
+});
+
+it("a clock that is set back holds nothing up", async () => {
+  const log = fresh();
+  const down = { witness: { ...w.opts, url: "http://127.0.0.1:9" }, onNotice: () => {} };
+  const asks = await openWitnessedLog(log, down);
+  const l = await openWitnessedLog(log, down); // waits for the receipt that the other one gets
+  const real = Date.now;
+  try {
+    const got = l.record("one", { timeoutMs: 700 });
+    vi.spyOn(Date, "now").mockImplementation(() => real() - 3_600_000);
+    expect(await Promise.race([got, rest(4_000).then(() => "still waiting")])).toMatchObject({ entry: 1, receipt: null });
+    expect(existsSync(log)).toBe(true);
+  } finally {
+    vi.restoreAllMocks();
+    await l.close();
+    await asks.close();
+  }
+}, 15_000);

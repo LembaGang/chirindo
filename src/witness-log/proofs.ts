@@ -74,7 +74,7 @@ export class ProofKeeper {
   }
 
   tick(now = Date.now()): void {
-    if (this.busy !== null || now < this.lookAt || this.stop.signal.aborted) return;
+    if (this.busy !== null || (now < this.lookAt && this.lookAt - now <= LOOK_MS) || this.stop.signal.aborted) return;
     this.lookAt = now + LOOK_MS;
     this.busy = this.step(now)
       .catch(() => {})

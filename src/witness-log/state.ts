@@ -48,6 +48,7 @@ import {
 import { hostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkWitnessBaseUrl, parseWitnessKeyArg } from "../witness.js";
+import { clock, longAgo, sleep } from "./clock.js";
 import { HEADLESS_ORACLE, type PinnedWitness } from "./pins.js";
 import { addTo, keyLines, readKeyLines, readNotice, type Erased } from "./erased.js";
 import { inCommand, quoted, quotedTo } from "./say.js";
@@ -259,10 +260,11 @@ export function belongTo(fd: number, like: Stats): void {
 export function makeFile(path: string, like: Stats | null, mode = 0o600): void {
   const fd = openSync(path, "wx", mode);
   try {
-    if (like !== null) {
-      fchmodSync(fd, mode);
-      belongTo(fd, like);
-    }
+    fchmodSync(fd, mode);
+    if (like !== null) belongTo(fd, like);
+  } catch (e) {
+    rmSync(path, { force: true });
+    throw e;
   } finally {
     closeSync(fd);
   }
@@ -815,7 +817,7 @@ function startOf(pid: number): string {
 function abandoned(held: string, touchedAt: number): boolean {
   const [pidText, token, host, start] = held.split(" ");
   const pid = Number(pidText);
-  if (host !== here() || !Number.isInteger(pid) || pid < 1) return Date.now() - touchedAt > STALE_MS;
+  if (host !== here() || !Number.isInteger(pid) || pid < 1) return longAgo(touchedAt, STALE_MS);
   if (pid === process.pid && mineNow.has(token!)) return false;
   try {
     process.kill(pid, 0);
@@ -826,7 +828,7 @@ function abandoned(held: string, touchedAt: number): boolean {
   if (now !== "" && start) return now !== start; // the number was used again
   // This process's own number, not taken by this thread, on a system that doesn't
   // tell start times: another thread, or an earlier process.
-  return pid === process.pid && Date.now() - touchedAt > STALE_MS;
+  return pid === process.pid && longAgo(touchedAt, STALE_MS);
 }
 
 export interface Lock {
@@ -937,11 +939,11 @@ export function tryLock(dir: string): Lock | null {
 }
 
 export async function takeLock(dir: string, waitMs: number): Promise<Lock> {
-  const deadline = Date.now() + waitMs;
+  const deadline = clock() + waitMs;
   for (;;) {
     const l = tryLock(dir);
     if (l !== null) return l;
-    if (Date.now() >= deadline) throw new WitnessLogError(EXIT.waiting, "Another process is already getting receipts for this log (for example `witness --follow`, or your service). It covers new entries by itself, so there is nothing to do here.");
-    await new Promise((r) => setTimeout(r, 50));
+    if (clock() >= deadline) throw new WitnessLogError(EXIT.waiting, "Another process is already getting receipts for this log (for example `witness --follow`, or your service). It covers new entries by itself, so there is nothing to do here.");
+    await sleep(50);
   }
 }

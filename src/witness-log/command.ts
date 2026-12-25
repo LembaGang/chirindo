@@ -14,7 +14,7 @@ import { REASONS, keyLines, readNotice } from "./erased.js";
 import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
-import { LogWriter, NOT_RECORDED, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
+import { LogWriter, NOT_RECORDED, NotNow, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
 import { olderFiles } from "./older.js";
 import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLimit, proofFileLogId, readEvidence } from "./prooffile.js";
@@ -437,7 +437,7 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
   const pump = new Pump(log);
   try {
     for (const t of log.news) io.err(t + "\n");
-    if (log.tree.size === 0) {
+    if (log.tree.size === 0 && !log.rotating) {
       io.out(`NOTHING TO WITNESS YET: there are no finished entries (an entry ends with a newline).\n${idText(log, path, true)}`);
       return EXIT.ok;
     }
@@ -455,6 +455,10 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
         (log.unfinished ? "The last line has no newline yet, so it isn't covered.\n" : "") +
         `Entries added after this need a new receipt: run this again, or leave it running with --follow.\n`,
     );
+    if (log.rotating) {
+      io.err(`NOT ALL: the entries in ${quoted(basename(path))} aren't among them: ${log.between}. Run this again then.\n`);
+      return EXIT.waiting;
+    }
     await new ProofKeeper(log.dir, log.witness, log.kept, () => log.holdsLock(), (t) => io.err(t + "\n")).step(Date.now(), 5_000).catch(() => {});
     await log.lookThroughAll(AbortSignal.timeout(LIST_MS));
     return EXIT.ok;
@@ -552,7 +556,7 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
         return await watch(path, older, witness, naming, lock, () => stop, io);
       } catch (e) {
         ran ||= e instanceof Reopen;
-        if (existsSync(path) && (e instanceof WitnessLogError || !ran)) throw e;
+        if (existsSync(path) && !(e instanceof NotNow) && (e instanceof WitnessLogError || !ran)) throw e;
         const { message } = e as Error;
         if (!(e instanceof TakenOver) && message !== trouble) io.err(`waiting: ${sentence((trouble = message))} Entries get no receipts until that is over.\n`);
         looks = 0;

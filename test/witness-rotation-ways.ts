@@ -279,10 +279,12 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
 export function hurry(): () => void {
   const real = globalThis.setTimeout;
   const { now } = Date;
+  const passed = performance.now.bind(performance);
   let ahead = 0;
   Date.now = () => now() + ahead;
+  performance.now = () => passed() + ahead;
   const quick = ((f: () => void, ms = 0, ...a: unknown[]) => {
-    if (![100, 300, 1_500].includes(ms)) return real(f, ms, ...(a as []));
+    if (![25, 100, 300, 1_500].includes(ms)) return real(f, ms, ...(a as []));
     ahead += ms;
     return real(f, 1, ...(a as []));
   }) as typeof setTimeout;
@@ -290,6 +292,7 @@ export function hurry(): () => void {
   return () => {
     globalThis.setTimeout = real;
     Date.now = now;
+    performance.now = passed;
   };
 }
 

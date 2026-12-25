@@ -201,6 +201,9 @@ describe("chirindo witness successor", () => {
       }
       appendFileSync(log, "c\nd"); // and a last line without its end
       const flags = { [how]: true as const, "recovery-key": key };
+      const half = await run(["successor", log, next], flags);
+      expect(half).toMatchObject({ code: 2, err: expect.stringContaining(`isn't finished, and a line put there now would cut it in two. If no program is writing it any more, end it and run this again: echo >> ${log}`) });
+      appendFileSync(log, "\n");
       const r = await run(["successor", log, next], flags);
       expect(r).toMatchObject({ code: 0, out: expect.stringContaining("signed with its recovery key, confirms that") });
       expect(linesOf(log).slice(0, 4)).toEqual(["a", "b", "c", "d"]);
