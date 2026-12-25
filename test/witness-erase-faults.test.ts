@@ -6,10 +6,11 @@ import { appendFileSync, chmodSync, chownSync, copyFileSync, cpSync, existsSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
 
+vi.setConfig({ testTimeout: 60_000 }); // the first run after a rotation waits for whoever still writes the older file
 let root: string;
 let w: FakeWitness;
 let dir: string;

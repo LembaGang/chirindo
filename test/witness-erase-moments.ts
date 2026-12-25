@@ -165,8 +165,11 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
     let writes = 0;
     let reached = false;
     let r = { code: -1, text: "" };
+    let ended = c.where !== "no line break";
     // What a person does with an answer that asks for something.
     const asIsSaid = async (text: string): Promise<void> => {
+      const open = /in the middle of a line at the end of "([^"]+)"/.exec(text)?.[1];
+      if (open !== undefined && !ended) real.appendFileSync(open, "1}\n"), (ended = true);
       const ways = [...text.matchAll(/chirindo witness \S+((?: --rotated \S+)+)/g)].map((m) => m[1]!.split(" --rotated ").slice(1)).sort((a, b) => b.length - a.length);
       // Every line is on record already: then nothing came in between.
       const plain = files().filter((f, _, l) => !(f.endsWith(".gz") && l.includes(f.slice(0, -3)))).map((f) => join(dir, f)).filter((f) => real.existsSync(f));
@@ -210,7 +213,7 @@ export async function oneErasure(c: Case, w: Seen, root: string): Promise<{ wron
         if (x.code !== 0) await asIsSaid(x.text);
       }
     }
-    if (c.where === "no line break") real.appendFileSync(log, "1}\n");
+    if (!ended) real.appendFileSync(log, "1}\n");
     if (!real.existsSync(log)) more();
     let last = await run([log]);
     if (last.code === 2) await asIsSaid(last.text), (last = await run([log]));

@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signReceipt, importWitnessKey } from "../src/reference-witness/core.js";
 import { PRIVATE_KEY_FILE, startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
 import { runWitnessCli, type WitnessCliIo } from "../src/witness-log/command.js";
@@ -23,6 +23,7 @@ import { buildCheckpointFromHead } from "../src/checkpoint.js";
 import { publicKeyBase64Url } from "../src/vendor/recorder/index.js";
 import type { WitnessReceipt } from "../src/witness.js";
 
+vi.setConfig({ testTimeout: 30_000 }); // the first run after a rotation waits for whoever still writes the older file
 const WIT = "witness.test";
 type Opts = { url: string; key: string; name: string; next?: string };
 let dir: string;
@@ -103,7 +104,7 @@ describe("a log that ends and goes on in another", () => {
     closers.push(() => holder.kill());
     await new Promise((r) => holder.stdout.once("data", r));
     if (process.platform !== "linux") return;
-    expect(await run(["successor", log, next()])).toMatchObject({ code: 2, first: expect.stringContaining(`process ${holder.pid} has`) });
+    expect(await run(["successor", log, next()])).toMatchObject({ code: 2, first: expect.stringContaining(`process ${holder.pid} ("node") has`) });
     expect(readFileSync(log, "utf8")).toBe(lines(1));
   });
   it("with the key lost, goes on from the last receipt and says that nothing confirms it", async () => {
