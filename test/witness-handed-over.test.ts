@@ -376,6 +376,18 @@ describe("files that were named", () => {
       for (const paths of [[a, b, c], [c, b, a], [b, a, c]]) expect((await check(t, paths)).code, counts.join()).not.toBe(10);
     }
 
+    // The same, when no receipt is for what these files say, and when a file in the middle is missing.
+    for (const first of ["start", undefined]) {
+      const some = parts.map((p, i) => [first ?? `start ${i}`, ...p.slice(1)]);
+      const s = made(some, [3, 9]);
+      const old = s.rows.split("\n").filter((l) => !l.includes('"first":"7"') && !l.includes('"count":"9"'));
+      writeFileSync(s.proof, old.join("\n"));
+      if (first === undefined) w.rows.pop();
+      expect((await check(s, s.paths.slice(1))).code, first).not.toBe(10);
+      const t = made(some, [5]);
+      expect((await check(t, [t.paths[0]!, t.paths[2]!])).code, first).not.toBe(10);
+    }
+
     // In another order they are what the log says from entry 2 on: what came before is missing then, though
     // the entries before 2 of the order given don't count.
     const u = made([["1"], ["{}", "0", "0"], ["1", "0", "0", "x"]], [2, 3, 7]);

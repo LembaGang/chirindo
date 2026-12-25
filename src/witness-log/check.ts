@@ -1140,13 +1140,15 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
       for (const f of files) yield* f.hashes.named(logId);
     };
     const sorted = new Map<boolean, Promise<Sorted>>();
+    // Of all receipts at hand, whatever they are worth.
+    const top = [...list.rows, ...(ev?.receipts ?? [])].reduce((n: number, r) => Math.max(n, Number((r as WitnessReceipt | null)?.["count"]) || 0), 0);
     const noted = (first: number, { seams }: Joined): boolean => seams.every((s) => starts.some((x) => x.first === first + s));
     // `plain`: whatever whoever checks wants to look at.
     const against: Against = async (given, { plain = false, noAnchor = plain, apart, told = erased } = {}) => {
       const all = joined(given);
       const paths = given.map((f) => f.path);
       const copy = (f: FileEntries): boolean => given.some((x) => x !== f && f.hashes.sameUpTo(x.hashes) === f.hashes.length);
-      const whole = salts !== null && !given.some(copy) && starts.every((x) => all.seams.includes(x.first - 1)) && namedOrder(paths, newest)?.join("\0") === paths.join("\0") &&
+      const whole = salts !== null && all.hashes.length + (all.unfinished.length > 0 ? 1 : 0) >= top && !given.some(copy) && starts.every((x) => all.seams.includes(x.first - 1)) && namedOrder(paths, newest)?.join("\0") === paths.join("\0") &&
         all.seams.every((s, i) => starts.some((x) => x.first === s + 1 && given[i + 1]!.hashes.length > 0 && beginsAt(givenOf({ erased }, given[i + 1]!.hashes, false, salts, logId), x) !== false));
       const seen = await compared({
         ...q, ...(plain ? { from: undefined, through: undefined } : {}), noAnchor, id, witness, salts, erased: told, apart, begins, sorted,
