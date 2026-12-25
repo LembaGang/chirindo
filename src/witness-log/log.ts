@@ -658,8 +658,7 @@ export class LogWriter {
     if (older.length > 0) return yield* this.takeNamed(beside, older, readings, now);
     const [r, ...more] = readings;
     if (r === undefined) {
-      const packed = files.find((f) => surelyOurs(f) && beside.entries(f) === null);
-      if (packed !== undefined) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(relative(dirname(resolve(this.path)), packed.path))} can't be read here, and the log's entries from number ${this.place.start + 1} on may be in it. Nothing was sent. Unpack it, or pack it with gzip, and run this again.`);
+      this.mayBeIn(files, beside);
       this.differs(now);
     }
     if (more.length > 0) this.unsure(beside, readings, now);
@@ -815,6 +814,12 @@ export class LogWriter {
     this.save(true); // before its entries: they must not be taken for the last file's
     yield* this.add(now);
     if (next > 1) this.onNotice(`The log was rotated${how === "" ? "" : ` (${how})`}. The same record goes on from entry ${next}. Keep the older files: whoever checks the log needs them all.${ending}`);
+  }
+
+  // Refuses when the log's entries may be in a file that can't be read here.
+  private mayBeIn(files: readonly Rotated[], beside: Beside): void {
+    const packed = files.find((f) => surelyOurs(f) && beside.entries(f) === null);
+    if (packed !== undefined) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(relative(dirname(resolve(this.path)), packed.path))} can't be read here, and the log's entries from number ${this.place.start + 1} on may be in it. Nothing was sent. Unpack it, or pack it with gzip, and run this again.`);
   }
 
   private differs(now: Entries): never {
@@ -1231,24 +1236,25 @@ export class LogWriter {
     const from = this.ino;
     const since = fstatSync(this.fd, { bigint: true }).mtimeNs;
     const gone = fateOf(this.fd, this.path) === "gone";
-    const seg = this.segment;
     const rest = yield* this.read();
     rest.append(Entries.of(this.splitter.end()));
     this.old.push({ fd: this.fd, offset: this.offset, until: clock() + WATCH_OLD_MS, told: false, foreign: this.foreign, start: this.place.start, atLine: this.atLine });
     this.openFile(fd);
     this.place.next.shift();
     const now = yield* this.whole();
-    let packed: Entries | undefined;
+    const kept = gone ? this.keptOf(rest, before === "rotated" ? null : now) : rest.length;
+    if (kept < rest.length) this.onNotice(LOST);
+    yield* this.add(rest.slice(0, kept));
+    const seg = this.segment;
+    let packed = false;
     if (gone && seg.length > 0) {
       const beside = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== this.ino));
       const readings = yield* beside.readings(now, false, null, [], 0n);
       if (readings.length > 1 || (readings[0]?.fresh.length ?? 0) > 1) this.unsure(beside, readings, now);
-      const one = readings[0]?.fresh[0];
-      packed = one && beside.entries(one)!.slice(seg.length);
-      if (packed !== undefined && packed.length < rest.length) this.onNotice(LOST);
+      packed = readings[0]?.fresh.length === 1;
+      if (!packed && this.same(now) < seg.length) this.mayBeIn(beside.files, beside);
     }
-    if (packed !== undefined || before === "rotated") yield* this.add(packed ?? rest);
-    else {
+    if (before !== "rotated" && !packed) {
       // The file was written anew under the same name, as an editor or `sed -i` does it,
       // or removed. Was the log edited?
       const same = this.same(now);
@@ -1258,7 +1264,6 @@ export class LogWriter {
         return this.save();
       }
       if (seg.length > 0 && (gone || this.looksEdited(now))) this.differs(now);
-      yield* this.add(rest);
     }
     // Rotated more than once between two looks: another file was written since, and was never
     // seen at the log's path.
@@ -1271,6 +1276,17 @@ export class LogWriter {
     }
     yield* this.newFile(now, last === undefined ? "" : `${quoted(basename(last.path))} read to the end`, "");
     this.save();
+  }
+
+  // How many of the last lines of a file that is gone are in a packed one, or in the one that was saved
+  // in its place. All of them when neither says so: it was deleted, or packed in a way that isn't read.
+  private keptOf(rest: Entries, saved: Entries | null): number {
+    const all = new HashList(Buffer.concat([this.segment.bytes, rest.bytes]));
+    const least = all.length - rest.length;
+    const packed = rotatedFiles(this.path).filter((f) => f.path.endsWith(".gz")).map((f) => readable(f.path));
+    const fit = packed.filter((e) => e.length >= least && e.length > 0 && e.sameUpTo(all) === e.length).map((e) => e.length - least);
+    if (fit.length > 0) return Math.max(...fit);
+    return saved === null ? rest.length : Math.max(0, saved.sameUpTo(all) - least);
   }
 
   private lateLines(): void {

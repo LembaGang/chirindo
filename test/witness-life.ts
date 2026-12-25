@@ -262,6 +262,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
       evidence: (l) => ["evidence", l.path],
     };
     let recording = 0;
+    let paused = 0;
     const work = async (l: Log): Promise<void> => {
       for (let k = 1 + rnd(3); k > 0; k--) {
         const job = pick(["run", "record", "record", "record", "follow", "evidence"]);
@@ -279,7 +280,9 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
           const args = jobs[job]!(l);
           if (job === "record") l.mine.set(args[2]!, -1);
           if (job === "record") recording++;
+          if (trouble === "paused at a write") paused++;
           const r = await cli(args, options);
+          if (trouble === "paused at a write") paused--;
           if (job === "record") recording--;
           if (job === "record" && !r.killed) l.mine.set(args[2]!, r.text.includes("NOT RECORDED") ? 0 : 1);
           did.push(`${job} ${r.killed ? "killed" : `exit ${r.code}`}`);
@@ -298,6 +301,8 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
           const name = pick(["rotate", "rotate", "gzip", "gzip", "save by rename", "restore", "check", "check"]);
           // Whatever writes between such a program's two steps loses its line, a record too.
           if (recording > 0 && (name === "save by rename" || (name === "rotate" && (how.copy || how.compress === "compress")))) continue;
+          // What was copied and emptied more than once between two looks can't be told (README).
+          if (paused > 0 && name === "rotate" && how.copy) continue;
           did.push(name);
           await ops[name]!(pick(logs));
         }

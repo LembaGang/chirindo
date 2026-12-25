@@ -369,6 +369,20 @@ describe("logrotate packs the older file at once (compress without delaycompress
     l.close();
     expect((await run(["check", `${log}.1.gz`, log])).code).toBe(0);
   });
+
+  it("packed in a way that isn't read here: nothing is called changed, and the text says what to do", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    const l = await LogWriter.open({ path: log, make: true, witness: w.opts, onNotice: () => {} });
+    try {
+      writeFileSync(`${log}.1.xz`, "\xfd7zXZ\0", "latin1");
+      rmSync(log);
+      writeFileSync(log, "two\n");
+      expect(() => l.readNew()).toThrow(/^NOT DONE: "agent\.log\.1\.xz" can't be read here.* Unpack it, or pack it with gzip, and run this again\.$/);
+    } finally {
+      l.close();
+    }
+  });
 });
 
 it("what is found while the files are being renamed is looked at again, and only then said", async () => {
