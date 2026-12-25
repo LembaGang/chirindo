@@ -1213,7 +1213,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     // takes the keys after the content. A packed file is written anew.
     const erasing = beside.read !== read || beside.erased.size > 0 || runs[0]!.all.hashes.notices(1, logId).length > 0;
     const moving = seen.found.some((f) => (f.exit === EXIT.changed && erasing) || (q.offline !== true && ((f.exit === EXIT.shorter && seen.facts.witnessed! > seen.facts.entries) || (f.exit === EXIT.readingKey && salts !== null))));
-    if (again || !(moving || files.some((f) => f.fault instanceof Broken)) || seen.found.some((f) => f.exit === EXIT.usage)) break;
+    if (again || !(moving || files.some((f) => f.fault instanceof Broken))) break;
     await new Promise((r) => setTimeout(r, SETTLE_MS));
     if (states() === was) break;
   }
@@ -1466,7 +1466,7 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
     const first = `NOT CHECKED: ${quoted(basename(home))} is the log's newest file, by the name of its proof file, and it wasn't named last.`;
     return fits ? await wrongOrder(run, order, first) : { ...given, seen: { ...given.seen, found: [{ exit: EXIT.usage, verdict: "NOT CHECKED", first: `${first} Name the files oldest first.` }], notes: [] } };
   }
-  const orders = noted.length === paths.length ? [noted] : [...(named === null ? [] : [named]), [...others, last], [...others].reverse().concat(last), [...paths].reverse()];
+  const orders = [...(noted.length === paths.length ? [noted] : []), ...(named === null ? [] : [named]), [...others, last], [...others].reverse().concat(last), [...paths].reverse()];
   const kept = (p: Place): number => reaches(p.at) - p.at.first + 1;
   let could: readonly string[] | undefined;
   for (const order of new Map(orders.map((o) => [o.join("\0"), o])).values()) {

@@ -14,7 +14,7 @@ import { Entries, joined } from "../src/witness-log/files.js";
 import { checkKeepers, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { olderFiles } from "../src/witness-log/older.js";
-import { Work, fileLine, lay, type Given } from "../src/witness-log/partial.js";
+import { Work, fileLine, lay, place, type Given } from "../src/witness-log/partial.js";
 import { SaltSource, readingKeyLine } from "../src/witness-log/seal.js";
 import { inCommand, wordInCommand } from "../src/witness-log/say.js";
 import { keyHash, keyHex, readJson } from "../src/witness-log/signed.js";
@@ -188,6 +188,18 @@ describe("limits", () => {
     const little = new Work(25);
     lay([given(31, 40), given(11, 20)], starts, signed, Infinity, little);
     expect(little.over).toBe(true);
+    // The same where one file is placed: for its entries, for the places that it doesn't fit, and for
+    // those that are looked at only because a later receipt contradicts it.
+    const later = { receipts: receipts(l, [10, 40], signer), contradictions: [] };
+    const wrong = given(1, 30);
+    for (const t of texts(1, 10)) wrong.hashes.push(contentHash(Buffer.from(t)));
+    for (const [g, s, through, takes] of [[given(1, 40), signed, Infinity, 40], [given(1, 1), signed, Infinity, 1 + 3 * 10], [wrong, later, 10, 40 + 3 * 10]] as const) {
+      for (const [most, over] of [[takes, false], [takes - 1, true]] as const) {
+        const w = new Work(most);
+        place(g, starts, s, through, w);
+        expect(w.over, `${takes} ${most}`).toBe(over);
+      }
+    }
   });
 
   it("on keys that lie in each other: they are contradictory, or end what is computed", () => {
