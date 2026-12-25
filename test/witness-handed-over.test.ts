@@ -152,7 +152,26 @@ describe("limits", () => {
     expect(exit).toBe(4);
     expect(aside.length).toBeLessThan(1_010);
     expect(aside.at(-1)!.why).toContain("the rest wasn't looked at");
+    // All that the witness itself lists is looked at.
+    const good = w.rows.splice(0);
+    w.rows.push(...Array.from({ length: 1_500 }, () => false_), ...good);
+    alter(r);
+    writeFileSync(r.proof, rowsText(proofRows(r.l, good as never).slice(0, -1)));
+    expect(await check(r)).toMatchObject({ code: 10 });
   });
+
+  it("on notices, in the logs and the proof file together", async () => {
+    const r = made([texts(1, 5)], [5]);
+    alter(r);
+    const long = "y".repeat(1_000_000);
+    const some = `{"type":"witness.erasure/1","x":"${long}"}\n`.repeat(35);
+    writeFileSync(r.proof, r.rows + some);
+    expect((await check(r)).out).not.toContain("64 MB of notices");
+    appendFileSync(r.paths[0]!, `{"witness.":"${long}"}\n`.repeat(35));
+    over(await check(r), "there are more than 64 MB of notices and other lines of this package's own kind up to this place", 10);
+    writeFileSync(r.proof, r.rows + some + some);
+    over(await check(r), "there are more than 64 MB of notices and other lines of this package's own kind up to this place", 10);
+  }, 60_000);
 
   it("on places where a file could belong", () => {
     const l = new SealedLog().add(...texts(1, 40));
@@ -408,7 +427,17 @@ describe("the owner's own check", () => {
     const going = run(["check", `${path}.1.gz`, path]);
     setTimeout(() => writeFileSync(`${path}.1.gz`, gz), 200);
     expect(await going).toMatchObject({ code: 0 });
-  });
+    // Once more, and not for as long as somebody goes on writing.
+    let n = 0;
+    const write = (): void => writeFileSync(`${path}.1.gz`, gz.subarray(0, 30 + (n++ % 9)));
+    write();
+    const writing = setInterval(write, 20);
+    try {
+      expect(await Promise.race([run(["check", `${path}.1.gz`, path]), new Promise((r) => setTimeout(r, 8_000, "still reading"))])).toMatchObject({ code: 4 });
+    } finally {
+      clearInterval(writing);
+    }
+  }, 15_000);
 });
 
 describe("two keepers", () => {
