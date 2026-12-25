@@ -100,16 +100,16 @@ describe("what a check says of erased entries", () => {
   it("names each in the first line, with its reason and the two receipts between which its announcement came on record", async () => {
     const o = new Owned().witness(3).witness(4).erase([5], "request").sign();
     const c = await auditor(o);
-    expect(c).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what entry 5 said. The other entries, 1 to 8, are what the witness saw." });
+    expect(c).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what entry 5 said. The other 7 entries up to entry 8 are what the witness saw." });
     expect(c.out).toContain(`Entry 5 erased (reason given: "request"): announced in entry 8, which was on record by ${o.rs[2]!["received_at"]} and not yet at ${o.rs[1]!["received_at"]}.`);
     expect(c.out).not.toMatch(/^UNCHANGED/m);
     expect(c.json).toMatchObject({ verdict: "ERASED", exit: 12, coveredThrough: 8, erased: [{ entry: 5, reason: "request", notice: { entry: 8 } }] });
-    expect(await auditor(o.witness(2))).toMatchObject({ code: 12, first: expect.stringContaining("The other entries, 1 to 10,") });
+    expect(await auditor(o.witness(2))).toMatchObject({ code: 12, first: expect.stringContaining("The other 9 entries up to entry 10 are") });
   });
 
   it("counts them all in the first line, whatever their number", async () => {
     const o = new Owned().witness(12).erase([3, 7, 8, 9, 10, 11, 12]).sign().erase([1, 2]).sign();
-    expect((await auditor(o)).first).toBe("ERASED: the log's owner removed what 9 of 14 entries said (entries 1 to 3, 7 to 12). The other entries, 1 to 14, are what the witness saw.");
+    expect((await auditor(o)).first).toBe("ERASED: the log's owner removed what 9 of 14 entries said (entries 1 to 3, 7 to 12). The other 5 entries up to entry 14 are what the witness saw.");
     expect((await auditor(o.erase([4]).sign())).first).toMatch(/^ERASED: the log's owner removed what 10 of 15 entries said \(entries 1 to 4, 7 to 12\)\./);
   });
 
@@ -141,10 +141,10 @@ describe("what a check says of erased entries", () => {
     writeFileSync(`${files[0]!}.gz`, gzipSync(readFileSync(files[0]!)));
     rmSync(files[0]!);
     files[0] += ".gz";
-    expect(await auditor(o, files)).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what 3 of 12 entries said (entries 2, 5, 9). The other entries, 1 to 12, are what the witness saw." });
-    expect(await auditor(o, files.slice(1))).toMatchObject({ code: 11, first: "SHORTER: entries 5 to 12 are unchanged, but for entries 5, 9, which the log's owner erased. Entries 1 to 4 are not in the files you gave.", out: expect.stringContaining("\nApart from that: ERASED: the log's owner removed what 2 of 8 entries said (entries 5, 9). The other entries, 5 to 12, are what the witness saw.\n") });
+    expect(await auditor(o, files)).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what 3 of 12 entries said (entries 2, 5, 9). The other 9 entries up to entry 12 are what the witness saw." });
+    expect(await auditor(o, files.slice(1))).toMatchObject({ code: 11, first: "SHORTER: entries 5 to 12 are unchanged, but for entries 5, 9, which the log's owner erased. Entries 1 to 4 are not in the files you gave.", out: expect.stringContaining("\nApart from that: ERASED: the log's owner removed what 2 of 8 entries said (entries 5, 9). The other 6 entries up to entry 12 are what the witness saw.\n") });
     expect(await auditor(o, files.slice(2))).toMatchObject({ code: 11, out: expect.stringContaining("removed what entry 9 said") });
-    expect(await auditor(o, files.slice(1), { from: "5" })).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what 2 of 8 entries said (entries 5, 9). The other entries, 5 to 12, are what the witness saw." });
+    expect(await auditor(o, files.slice(1), { from: "5" })).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what 2 of 8 entries said (entries 5, 9). The other 6 entries up to entry 12 are what the witness saw." });
     // An edit beside an erased entry shows in each of these views.
     writeFileSync(files[2]!, readFileSync(files[2]!, "utf8").replace("Doe 10", "Doe 11"));
     for (let k = 0; k < 3; k++) expect((await auditor(o, files.slice(k))).code).toBe(10);
@@ -163,7 +163,9 @@ describe("what a check says of erased entries", () => {
     const kept = await run(["verify", at("old.json", full)]);
     expect(kept).toMatchObject({ code: 0, first: expect.stringContaining("VALID: this entry was number 2"), out: expect.stringContaining("Jane Doe 2") });
     expect(await run(["verify", at("old.json", full)], { entry: files[0]! })).toMatchObject({ code: 0, out: expect.stringContaining("The log's owner has erased this entry in the log since. This receipt still shows what it said.") });
-    for (const given of [files[0]!, o.lines[3]!]) expect(await run(["verify", at("sealed.json", sealed)], { entry: given })).toMatchObject({ code: 5, out: expect.stringContaining("The log's owner has erased this entry in the log since.") });
+    expect(await run(["verify", at("sealed.json", sealed)], { entry: files[0]! })).toMatchObject({ code: 5, out: expect.stringContaining("The log's owner has erased this entry in the log since.") });
+    // The notice alone doesn't show what stands in the log.
+    expect(await run(["verify", at("sealed.json", sealed)], { entry: o.lines[3]! })).toMatchObject({ code: 5, out: expect.not.stringContaining("has erased") });
     expect((bare as { note?: string }).note).toContain("erased this entry");
     expect((await run(["verify", at("now.json", bare)])).code).toBe(5);
   });

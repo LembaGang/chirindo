@@ -10,13 +10,13 @@ import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { filler, noticeLine, type Erased } from "../src/witness-log/erased.js";
-import { Counted, Entries, joined, piecesOf } from "../src/witness-log/files.js";
+import { Counted, Entries, MAX_SIGNED, joined, piecesOf } from "../src/witness-log/files.js";
 import { checkKeepers, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { olderFiles } from "../src/witness-log/older.js";
 import { Work, fileLine, lay, place, type Given } from "../src/witness-log/partial.js";
 import { readEvidence } from "../src/witness-log/prooffile.js";
-import { SaltSource, readingKeyLine, sealedLeaf } from "../src/witness-log/seal.js";
+import { SaltSource, keysFor, readingKeyLine, sealedLeaf } from "../src/witness-log/seal.js";
 import { inCommand, wordInCommand } from "../src/witness-log/say.js";
 import { keyHash, keyHex, readJson } from "../src/witness-log/signed.js";
 import { predecessorLine, successorLine } from "../src/witness-log/successor.js";
@@ -133,21 +133,21 @@ describe("limits", () => {
   it("on the package's own lines hold for all files together", async () => {
     const r = made([texts(1, 3), texts(4, 6), texts(7, 9)], [3, 6, 9]);
     alter(r);
-    for (const p of r.paths.slice(1)) appendFileSync(p, '"witness.\n'.repeat(60_000));
-    over(await check(r), "there are more than 100000 signatures up to this place in", 10);
+    for (const p of r.paths.slice(1)) appendFileSync(p, '"witness.\n'.repeat(0.6 * MAX_SIGNED));
+    over(await check(r), `there are more than ${MAX_SIGNED} signatures up to this place in`, 10);
   }, 60_000);
 
   it("on signatures: the rest of the proof file isn't read, and what was changed is said all the same", async () => {
     const r = made([texts(1, 5)], [5]);
-    const many = '{"type":"witness.anchor/1"}\n'.repeat(100_000);
+    const many = '{"type":"witness.anchor/1"}\n'.repeat(MAX_SIGNED);
     writeFileSync(r.proof, r.rows + many);
-    over(await check(r), "there are more than 100000 signatures up to this place", 4);
+    over(await check(r), `there are more than ${MAX_SIGNED} signatures up to this place`, 4);
     alter(r);
-    over(await check(r), "there are more than 100000 signatures up to this place", 10);
+    over(await check(r), `there are more than ${MAX_SIGNED} signatures up to this place`, 10);
     // Lines of the package's own kind in the log are signed, too.
     writeFileSync(r.proof, r.rows + many.slice(0, many.length / 2));
-    appendFileSync(r.paths[0]!, '"witness.\n'.repeat(60_000));
-    over(await check(r), "there are more than 100000 signatures up to this place", 10);
+    appendFileSync(r.paths[0]!, '"witness.\n'.repeat(0.6 * MAX_SIGNED));
+    over(await check(r), `there are more than ${MAX_SIGNED} signatures up to this place`, 10);
   }, 60_000);
 
   it("on what is read", async () => {
@@ -229,14 +229,22 @@ describe("limits", () => {
     }
   });
 
-  it("on keys that lie in each other: they are contradictory, or end what is computed", () => {
+  it("on keys that lie in each other: however many, only one that isn't the key of its entries contradicts them (round 7, reader 1)", () => {
     const l = new SealedLog();
     const inside = l.salts;
     const nodes = Array.from({ length: 20_000 }, (_, i) => ({ from: i + 1, entries: 1, key: inside.salt(i + 1)! }));
     const bad: Error[] = [];
     const s = new SaltSource([{ from: 1, entries: 2 ** 40, key: l.readingKey }, ...nodes], (e) => void bad.push(e));
     expect(s.salt(7)).toEqual(inside.salt(7));
-    expect(bad.length).toBe(20_000 - 12_500);
+    expect(bad).toEqual([]);
+    // Of every width, in any order, twice, and one of them false.
+    const some = [...keysFor(l.readingKey, 1, 700), ...keysFor(l.readingKey, 300, 1_300), ...keysFor(l.readingKey, 5, 9), ...nodes.slice(0, 40), ...nodes.slice(20, 60)];
+    for (const wide of [[], keysFor(l.readingKey, 1, 2 ** 40)]) {
+      new SaltSource([...some, ...wide].reverse(), (e) => void bad.push(e));
+      expect(bad).toEqual([]);
+      new SaltSource([...some, { from: 33, entries: 8, key: Buffer.alloc(32) }, ...wide], (e) => void bad.push(e));
+      expect(bad.splice(0).map(String)).toEqual([expect.stringContaining("given for entry 33 contradict")]);
+    }
   }, 60_000);
 
   it("on what is there, and not on how often it is read because somebody writes to it", async () => {
@@ -336,7 +344,8 @@ describe("files that were named", () => {
     for (const paths of [files([]), files([]).reverse()]) expect(await run(paths)).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: entry 2 was taken out /) });
     expect((await run(files([]).reverse())).out).toContain(`Name them oldest first, so: ${files([]).join(" ")}`);
     // Announced as it should be.
-    for (const paths of [files([line]), files([line]).reverse()]) expect(await run(paths)).toMatchObject({ code: 12, first: expect.stringMatching(/^ERASED: the log's owner removed what entry 2 said\./) });
+    const ordered = files([line]);
+    for (const paths of [ordered, [...ordered].reverse()]) expect(await run(paths)).toMatchObject(paths === ordered ? { code: 12, first: expect.stringMatching(/^ERASED: the log's owner removed what entry 2 said\./) } : { code: 2, out: expect.stringContaining("Apart from that: ERASED: the log's owner removed what entry 2 said.") });
     expect((await run(files([line]).reverse())).out).toContain(`Name them oldest first, so: ${files([line]).join(" ")}`);
   });
 

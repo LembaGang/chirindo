@@ -5,6 +5,7 @@
 
 import type { WitnessReceipt } from "../witness.js";
 import { Counted, type Counts } from "./files.js";
+import { late, pause } from "./limit.js";
 import { MAX_COUNT, sealedLeaf, type Leaves, type SaltSource } from "./seal.js";
 import { TAGGED, decimal, isObject } from "./signed.js";
 import { nodeHash, tagged, untag, type HashList, type HashTree } from "./tree.js";
@@ -68,6 +69,11 @@ export class PartialTree {
     this.size++;
   }
 
+  // What the lines of the proof file note of a file that begins after these.
+  get before(): Buffer[] {
+    return [...this.peaks];
+  }
+
   root(): Buffer {
     if (this.peaks.length === 0) throw new Error("the tree is empty");
     return this.peaks.reduceRight((right, left) => nodeHash(left, right));
@@ -95,6 +101,9 @@ export interface Given {
   // These are all of the log's files in the right order, by their names and by where the proof file
   // says that each begins and with what.
   whole?: boolean | undefined;
+  // False: by the files' names, or by the order given, others come before it. Then it begins with entry 1
+  // only when a receipt shows that.
+  oldest?: boolean;
 }
 
 export interface Signed {
@@ -118,7 +127,7 @@ function lastOf(receipts: readonly WitnessReceipt[], through: number): number | 
 
 // How much a check may still compute: one for each entry that is put into a tree.
 export class Work {
-  // Whether something wasn't looked at for that reason.
+  // Whether something wasn't looked at for that reason, or because the check took too long (limit.ts).
   over = false;
   // What was read of all the files so far.
   readonly read = new Counted();
@@ -137,7 +146,7 @@ export class Work {
   }
 
   take(n = 1): boolean {
-    if ((this.left -= n) >= 0) return true;
+    if ((this.left -= n) >= 0 && !late()) return true;
     this.over = true;
     return false;
   }
@@ -170,14 +179,19 @@ export const upTo = (r: Reading, through = Infinity): number => lastOf(r.fits, t
 export const contradicted = (r: Reading, through = Infinity): boolean => r.misfit !== undefined && count(r.misfit) <= through;
 
 export function readFrom(g: Given, { first, before }: Pick<FileStart, "first" | "before">, { receipts, contradictions }: Signed, work = new Work(), roots?: Roots): Reading {
+  pause(1_000);
   const tree = new PartialTree(first - 1, before);
   const whole = g.hashes.length - (g.open ? 1 : 0);
   const out: Reading = { first, entries: first - 1 + whole, closed: false, fits: [], looked: new Map(), voided: new Set(), like: false };
   const looked = new Map<WitnessReceipt, boolean>();
   const both = new Set(contradictions.flat());
   let borne: WitnessReceipt | undefined;
-  let at = receipts.findIndex((r) => count(r) >= Math.max(first - 1, 1));
-  if (at < 0) at = receipts.length;
+  let at = 0;
+  for (let to = receipts.length; at < to; ) {
+    const mid = (at + to) >>> 1;
+    if (count(receipts[mid]!) < Math.max(first - 1, 1)) at = mid + 1;
+    else to = mid;
+  }
   // False when nothing after this place can change what is known.
   const look = (): boolean => {
     let go = true;
@@ -311,7 +325,10 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
   // When all that fits at a place are erased entries, which look alike everywhere, nothing speaks for it.
   const empty = (r: Reading): boolean => {
     const leaves = g.leaves(r.first);
-    for (let n = r.first; n <= upTo(r, through); n++) if (leaves.get(n) === undefined) return false;
+    for (let n = r.first, to = upTo(r, through); n <= to; n++) {
+      pause();
+      if (leaves.get(n) === undefined) return false;
+    }
     return true;
   };
   if (g.whole === true && rest.every(empty)) rest.length = 0;
@@ -335,9 +352,10 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
   const fit = alive.filter((r) => (kept(r) > 0 || (reached(r) && r.fits.length > 0)) && !(other && later(r) === 1 && empty(r))).sort((a, b) => later(a) - later(b) || Number(reached(b)) - Number(reached(a)) || (reached(a) ? 0 : kept(b) - kept(a)) || a.first - b.first)[0];
   // A receipt for what came right before them shows where they belong.
   if (fit === undefined && apart !== undefined && shown.length === 0) return null;
-  const at = fit ?? (one !== undefined && alive.includes(one) && (apart === undefined || !shown.some((r) => alive.includes(r))) ? one : likeliest(alive)!);
+  const living = new Set(alive);
+  const at = fit ?? (one !== undefined && living.has(one) && (apart === undefined || !shown.some((r) => living.has(r))) ? one : likeliest(alive)!);
   if (at === one || one === undefined) {
-    const told = kept(at) > 0 ? undefined : (likeliest(rest.filter((r) => alive.includes(r))) ?? shown[0]);
+    const told = kept(at) > 0 ? undefined : (likeliest(rest.filter((r) => living.has(r))) ?? shown[0]);
     return { ...base, at, changed: false, ...(told === undefined ? {} : { told }) };
   }
   // Older files are missing, so a newer one may be, too.
@@ -382,6 +400,7 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
   const placesOf = (g: Given, from: number, to = at.length): Ranks => {
     const [good, full, short, odd]: Ranks = [[], [], [], []];
     at.slice(0, to).forEach((s, i) => {
+      pause();
       if (i < from) return;
       const next = at[i + 1];
       const room = roomAt(i);
@@ -389,6 +408,7 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
       const noted: Roots = new Map(next === undefined || g.hashes.length < room ? [] : [[next.first - 1, { root: tagged(new PartialTree(next.first - 1, next.before).root()), at: "" }]]);
       const here = noted.size === 0 ? g : { ...g, open: false };
       const r = readFrom(here, s, signed, work, noted);
+      if (s.first === 1 && g.oldest === false && r.fits.length === 0 && !r.like) return;
       if (!contradicted(r, through)) (s.first <= (g.after ?? 0) ? odd : r.like || upTo(r, through) === s.first - 1 + g.hashes.length ? good : noted.size > 0 ? full : short).push(i);
       else if (noted.size > 0 && !contradicted(readFrom(here, s, signed, work), through)) odd.push(i);
     });
@@ -413,6 +433,7 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
   const seat = (file: number, seen: Set<number>): boolean =>
     [false, true].some((move) =>
       can[file]!.some((i) => {
+        pause();
         if (seen.has(i) || taken.has(i) !== move) return false;
         seen.add(i);
         if (move && !seat(taken.get(i)!, seen)) return false;

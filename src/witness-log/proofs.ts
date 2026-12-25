@@ -5,6 +5,7 @@
 import type { WitnessReceipt } from "../witness.js";
 import { BatchMemory, type Signed } from "./batches.js";
 import type { KnownWitness } from "./known.js";
+import { look } from "./limit.js";
 import type { ProofFile } from "./prooffile.js";
 import { checkAnchor, countOf, fetchAnchor, type AnchorCheck } from "./receipt.js";
 import { readProofState, writeProofState } from "./state.js";
@@ -39,6 +40,7 @@ export function usableProofs(proofs: readonly unknown[], receipts: readonly Witn
   let wrong: string | undefined;
   for (const { p, receipt } of all) {
     if (through !== undefined && good.length > 0) break;
+    look();
     try {
       if (receipt === undefined) throw new Error("it is for a receipt that isn't here");
       const check = checkAnchor(p, receipt, w);

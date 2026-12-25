@@ -98,13 +98,26 @@ export class SaltSource {
   // In order and apart from each other.
   readonly nodes: SaltNode[] = [];
 
-  constructor(nodes: Iterable<SaltNode>, bad: (e: Error) => void = (e) => { throw e; }) {
-    // Honest keys lie apart, or are the same. How much is computed to compare others has an end.
-    let hashes = 500_000;
+  // `pause`: called while they are compared. A stranger's file can hold a great many.
+  constructor(nodes: Iterable<SaltNode>, bad: (e: Error) => void = (e) => { throw e; }, pause: (n: number) => void = () => {}) {
+    // The keys above the last one that was compared, the widest first: the next one needs few others.
+    let above: SaltNode[] = [];
     for (const n of [...nodes].sort((a, b) => a.from - b.from || b.entries - a.entries)) {
       const last = this.nodes.at(-1);
-      if (last === undefined || n.from >= last.from + last.entries) this.nodes.push(n);
-      else if ((hashes -= Math.log2(last.entries / n.entries)) < 0 || !below(last, n.from, n.entries).equals(n.key)) bad(new Error(`the reading keys given for entry ${n.from} contradict each other`));
+      if (last === undefined || n.from >= last.from + last.entries) {
+        pause(1);
+        this.nodes.push(n);
+        above = [n];
+        continue;
+      }
+      while (above.at(-1)!.entries < n.entries || n.from >= above.at(-1)!.from + above.at(-1)!.entries) above.pop();
+      for (let at = above.at(-1)!; at.entries > n.entries; ) {
+        pause(4);
+        const entries = at.entries / 2;
+        const right = n.from >= at.from + entries;
+        above.push((at = { from: right ? at.from + entries : at.from, entries, key: child(at.key, right ? 1 : 0) }));
+      }
+      if (!above.at(-1)!.key.equals(n.key)) bad(new Error(`the reading keys given for entry ${n.from} contradict each other`));
     }
   }
 

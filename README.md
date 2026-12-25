@@ -132,7 +132,7 @@ written before. `--id <log ID>` refuses that: it goes on with this ID or not at 
 ### What a check says
 
 `check` reads the log and compares it with every receipt. A copy, the ID and the proof file are enough. These are the
-exit codes of every command. When several apply, the first of 10, 11, 12, 2, 4, 6, 3, 9, 5, 8, 7 counts, and the first line is about that one:
+exit codes of every command. When several apply, the first of 10, 11, 2, 4, 6, 3, 9, 12, 5, 8, 7 counts, and the first line is about that one. Erased entries (12) are named whatever the code is:
 
 | exit | |
 |---|---|
@@ -147,7 +147,7 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 2, 4, 
 | 9 | QUIET: `check --max-age`, and the newest receipt is older than that |
 | 10 | CHANGED (`batches`: the witness's own record is broken) |
 | 11 | SHORTER: the witness signed for entries that are not here, or nothing certain shows where those given begin |
-| 12 | ERASED: the log's owner took the content of some entries out. The others are unchanged as far as compared |
+| 12 | ERASED: the log's owner took the content of some entries out. The others are unchanged, and none that a receipt covers was left uncompared |
 
 - **CHANGED** names the first range that no longer fits: `Entries 1 to 11 fit the receipt of 09:14. Something in entries 12
   to 13 was changed, removed, added or moved after 09:21.` Whoever holds a receipt for one of those entries can show what it said. When a file of a rotated
@@ -167,7 +167,7 @@ exit codes of every command. When several apply, the first of 10, 11, 12, 2, 4, 
 
 What was handed over with the log can make the answer worse, or name a cause, and not better. `check` asks Headless Oracle's witness, or the
 one that you name yourself, and never one that a file beside the log names. With `--id` the private folder isn't read at all. Names, entries and
-other text from outside stand in quotes. A file so large that a check would take very long (more than three million entries; a proof file over 256 MB, over a million lines or with a line over 1 MB; a log that unpacks to more than 1 GB; an entry over 64 MB)
+other text from outside stand in quotes. A file so large that a check would take very long (more than three million entries; a proof file over 256 MB, over a million lines or with a line over 1 MB; a log that unpacks to more than 1 GB; an entry over 64 MB; altogether more than 5 minutes of computing)
 is compared up to that limit and reads NOT CHECKED. If you expect it: `--no-limits`. `evidence` tells the log's owner when that is needed.
 
 `--json` gives the same as fields.

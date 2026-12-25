@@ -12,12 +12,13 @@ import { findDuplicateMember } from "../vendor/recorder/index.js";
 import { createHash, verify as cryptoVerify } from "node:crypto";
 import { witnessPubFromRaw } from "../witness.js";
 import { checkFiles, spans, withoutProofFile, type CheckRequest, type FilesResult } from "./check.js";
-import { Counted, EntrySplitter, MAX_SIGNED, TooMuch, limitsOf, piecesOf, readOrdinary } from "./files.js";
+import { Counted, EntrySplitter, MAX_SIGNED, TooMuch, limitsOf, piecesOf, readOrdinary, withoutCr, type Joined } from "./files.js";
+import { pause, within } from "./limit.js";
 import { readOts } from "./ots.js";
 import { countOf } from "./receipt.js";
 import { conclude, quoted, refused, type Finding } from "./say.js";
 import { EXIT, WitnessLogError } from "./state.js";
-import { leafHash, rootFromPath } from "./tree.js";
+import { contentHash, leafHash, rootFromPath } from "./tree.js";
 
 // As served at https://api.trustnotch.com/v1/keys and as shipped in their package.
 export const TRUSTNOTCH_KEYS: Readonly<Record<number, string>> = {
@@ -128,26 +129,41 @@ function sorted(names: string[]): string[] {
 const MAX_DOCUMENT = 1 << 25;
 
 // Proofs from a file: one JSON document, a list, or one to a line.
-export function readProofs(path: string, limits = true): TrustNotchProof[] {
-  const text = readOrdinary(path, limits).toString("utf8");
+export function* readProofs(path: string, limits = true): Generator<TrustNotchProof> {
+  const bytes = readOrdinary(path, limits);
   const proof = (d: unknown, i: number): TrustNotchProof => {
     const p = readTrustNotch(d);
     if (p === undefined) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: number ${i + 1} in ${quoted(path)} is not a TrustNotch proof.`);
     return p;
   };
-  let docs: unknown[];
+  let docs: unknown[] | undefined;
   try {
-    if (limits && text.length > MAX_DOCUMENT) throw new Error("read line by line");
-    const one: unknown = JSON.parse(text);
+    if (limits && bytes.length > MAX_DOCUMENT) throw new Error("read line by line");
+    const one: unknown = JSON.parse(bytes.toString("utf8"));
     docs = Array.isArray(one) ? one : [one];
   } catch {
-    try {
-      return text.split("\n").filter((l) => l.trim() !== "").map((l, i) => proof(limits && l.length > MAX_COMPARED ? undefined : JSON.parse(l), i));
-    } catch (e) {
-      throw e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} holds no JSON proofs.`);
-    }
+    /* one to a line */
   }
-  return docs.map(proof);
+  if (docs !== undefined) {
+    for (const [i, d] of docs.entries()) yield proof(d, i);
+    return;
+  }
+  let i = 0;
+  for (let at = 0; at < bytes.length; ) {
+    pause();
+    const nl = bytes.indexOf(10, at);
+    const line = bytes.subarray(at, nl < 0 ? bytes.length : nl);
+    at += line.length + 1;
+    const text = limits && line.length > MAX_COMPARED ? "null" : line.length === 0 ? "" : line.toString("utf8");
+    if (text.trim() === "") continue;
+    let d: unknown;
+    try {
+      d = JSON.parse(text);
+    } catch {
+      throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} holds no JSON proofs.`);
+    }
+    yield proof(d, i++);
+  }
 }
 
 // True when a number in this JSON has a fraction or an exponent.
@@ -189,10 +205,14 @@ function parsed(line: Buffer): { text: string; entry: Obj } | undefined {
   }
 }
 
-// TrustNotch's answers that an entry holds.
+// Whether an entry can hold one of TrustNotch's answers: by the names of its members, or by letters
+// that are written as escapes, which can spell any name.
+const mayHold = (line: Buffer): boolean => (line.includes("content_hash") && (line.includes("receipt_signature") || line.includes("leaf_format"))) || (line.includes("\\u00") && /\\u00(5f|[67][0-9a-f])/i.test(line.toString("latin1")));
+
+// Those that it holds.
 function heldBy(line: Buffer): TrustNotchProof[] {
   const held: TrustNotchProof[] = [];
-  const entry = line.includes("content_hash") || line.includes("\\u") ? parsed(line)?.entry : undefined;
+  const entry = mayHold(line) ? parsed(line)?.entry : undefined;
   const walk = (x: unknown, depth: number): void => {
     if (!isObj(x) || depth > 4) return;
     try {
@@ -300,12 +320,15 @@ export interface KeepersResult {
   witness: FilesResult;
 }
 
-export async function checkKeepers(given: KeepersRequest): Promise<KeepersResult> {
+export const checkKeepers = (given: KeepersRequest): Promise<KeepersResult> => within(given.noLimits !== true, () => bothKeepers(given));
+
+async function bothKeepers(given: KeepersRequest): Promise<KeepersResult> {
   const q = withoutProofFile(given);
-  const w = await checkFiles(q);
+  let read: Joined | undefined;
+  const w = await checkFiles({ ...q, onRead: (all) => (read = all) });
   // What the log's own check found stands, whatever is wrong with TrustNotch's part.
   try {
-    return await besides(q, w);
+    return await besides(q, w, read!);
   } catch (e) {
     const found: Finding[] = [{ ...refused(e), more: ["", `The witness: ${w.text}`] }];
     if (w.exit !== EXIT.ok) found.push({ exit: w.exit, verdict: w.verdict, first: w.text.split("\n")[0]! });
@@ -313,7 +336,8 @@ export async function checkKeepers(given: KeepersRequest): Promise<KeepersResult
   }
 }
 
-async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult> {
+// `read`: the entries that the witness's part is about. Whoever writes to the files now changes nothing.
+async function besides(q: KeepersRequest, w: FilesResult, read: Joined): Promise<KeepersResult> {
   const keys = q.keys ?? TRUSTNOTCH_KEYS;
   const bad: string[] = [];
   const good = new Map<string, TrustNotchProof>(); // by TrustNotch's id
@@ -321,6 +345,7 @@ async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult
   let account = q.account;
   let tried = 0;
   const take = (given: TrustNotchProof): string | null => {
+    pause(32);
     if (good.has(given.id)) return good.get(given.id)!.contentHash === given.contentHash ? given.id : null;
     if (++tried > MAX_SIGNED && q.noLimits !== true) throw new TooMuch(`there are more than ${MAX_SIGNED} TrustNotch receipts`);
     const p = { ...given, account: given.account ?? account };
@@ -345,28 +370,50 @@ async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult
     return p.id;
   };
   if (q.proofs !== undefined) {
-    const given = readProofs(q.proofs, q.noLimits !== true);
-    if (given.length === 0) bad.push(`there is none in ${quoted(q.proofs)}`);
-    for (const p of given) take(p);
+    let none = true;
+    for (const p of readProofs(q.proofs, q.noLimits !== true)) {
+      none = false;
+      take(p);
+    }
+    if (none) bad.push(`there is none in ${quoted(q.proofs)}`);
   }
 
+  const changed = (): WitnessLogError => new WitnessLogError(EXIT.unreadable, "NOT CHECKED: the log's files were changed while they were read. Check again when only new entries come to them.");
+  // What is written out or parsed of the entries, all together.
+  let bytes = 0;
+  const count = (e: Buffer): void => {
+    if ((bytes += e.length) > MAX_WRITTEN && q.noLimits !== true) throw new TooMuch("there are more than 128 MB of entries to compare with TrustNotch's receipts");
+  };
   // Nothing of them is kept: there can be millions.
   const entries = async (each: (e: Buffer, i: number) => void): Promise<number> => {
     let n = 0;
-    const count = new Counted();
+    const next = (e: Buffer, hash: Buffer | undefined): void => {
+      pause(4);
+      if (hash === undefined) return; // came since
+      if (!contentHash(e).equals(hash)) throw changed();
+      each(e, n++);
+    };
+    const counted = new Counted();
     for (const [i, path] of q.paths.entries()) {
       const s = new EntrySplitter();
       const before = n;
-      const fits = limitsOf(path, q.noLimits !== true, count);
-      for await (const c of piecesOf(path, q.noLimits !== true, count)) {
-        for (const e of s.push(c)) each(e, n++);
+      const fits = limitsOf(path, q.noLimits !== true, counted);
+      for await (const c of piecesOf(path, q.noLimits !== true, counted)) {
+        for (const e of s.push(c)) next(e, n < read.hashes.length ? read.hashes.at(n) : undefined);
         fits(n - before, s.waiting);
       }
-      if (i < q.paths.length - 1 || w.coveredThrough === w.first + n) for (const e of s.end()) each(e, n++);
+      if (i < q.paths.length - 1) for (const e of s.end()) next(e, n < read.hashes.length ? read.hashes.at(n) : undefined);
+      else if (w.coveredThrough === w.first + n) for (const e of s.end()) next(e, contentHash(withoutCr(read.unfinished)));
     }
+    if (n < read.hashes.length) throw changed();
     return n;
   };
-  await entries((e) => heldBy(e).forEach(take));
+  await entries((e) => {
+    if (!mayHold(e)) return;
+    count(e);
+    heldBy(e).forEach(take);
+  });
+  bytes = 0;
 
   // Entries whose older files weren't given are left out of the comparison.
   const from = w.first - 1;
@@ -382,18 +429,17 @@ async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult
   const used = new Set<string>();
   const early: string[] = [];
   const before = seenBefore(w);
-  let bytes = 0;
   const total = from + await entries((e, i) => {
     const n = from + i + 1;
     if (gone.has(n)) return; // nobody can vouch any more for what it said
     const alone = n <= covered ? groups.witnessOnly : groups.neither;
     if (good.size === used.size) return void alone.push(n);
-    if ((bytes += e.length) > MAX_WRITTEN && q.noLimits !== true) throw new TooMuch("there are more than 128 MB of entries to compare with TrustNotch's receipts");
+    count(e);
     // One receipt stands for one entry; the one the entry holds comes first.
     const own = heldBy(e).filter((p) => good.has(p.id) && !used.has(p.id)).map((p) => p.id);
     let match: { id: string; s: Sent; why: string | null } | undefined;
     for (const s of sentAs(e)) {
-      const ids = (byHash.get(s.hash) ?? []).filter((x) => !used.has(x)).sort((a, b) => Number(own.includes(b)) - Number(own.includes(a)));
+      const ids = (byHash.get(s.hash) ?? []).filter((x) => (pause(), !used.has(x))).sort((a, b) => Number(own.includes(b)) - Number(own.includes(a)));
       for (const id of ids) {
         if (match?.why === null) break;
         const why = tooEarly(good.get(id)!, s, before(n));

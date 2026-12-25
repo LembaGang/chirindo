@@ -6,6 +6,7 @@
 import type { KeyObject } from "node:crypto";
 import { jcs } from "../vendor/recorder/index.js";
 import { HEADER_TYPE, READING_KEY_TYPE, SALT_LEVELS, SaltSource, checkReadingKeyLine, logIdOf, readingKeyLine, type LogHeader, type SaltNode } from "./seal.js";
+import { pause } from "./limit.js";
 import { HEX32, allStrings, decimal, keyHex, readLine, signatureHolds, signatureOver, thumbprint } from "./signed.js";
 import { PREDECESSOR_TYPE, SUCCESSOR_TYPE } from "./successor.js";
 import { tagged, untag } from "./tree.js";
@@ -118,6 +119,7 @@ export function readKeyLines(lines: unknown, h: LogHeader): { salts: SaltSource;
   const nodes: SaltNode[] = [];
   const named = new Map<number, Erased>();
   for (const v of lines as Record<string, unknown>[]) {
+    pause(16);
     if (v["type"] === NOTICE_TYPE) addTo(named, readNotice(Buffer.from(jcs(v)), logIdOf(h)) ?? []);
     else nodes.push(...checkReadingKeyLine(v, h));
   }
@@ -131,5 +133,5 @@ export function readKeyLines(lines: unknown, h: LogHeader): { salts: SaltSource;
     }
     next += entries;
   }
-  return { salts: new SaltSource(nodes), erased };
+  return { salts: new SaltSource(nodes, undefined, pause), erased };
 }

@@ -82,7 +82,8 @@ export class HashList {
     const n = Math.min(this.length, o.length);
     const step = 1024;
     let i = 0;
-    while (i < n && this.slice(i, Math.min(i + step, n)).bytes.equals(o.slice(i, Math.min(i + step, n)).bytes)) i += step;
+    const same = (to: number): boolean => this.buf.compare(o.buf, i * HASH, to * HASH, i * HASH, to * HASH) === 0;
+    while (i < n && same(Math.min(i + step, n))) i += step;
     while (i < n && this.buf.compare(o.buf, i * HASH, (i + 1) * HASH, i * HASH, (i + 1) * HASH) === 0) i++;
     return Math.min(i, n);
   }

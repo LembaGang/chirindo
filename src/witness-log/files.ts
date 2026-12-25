@@ -3,13 +3,14 @@
 // a date behind it or before its ending, compressed or not. So may another log's name
 // look: a name alone never makes a file part of a log.
 
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync, type BigIntStats } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync, type BigIntStats } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, createGunzip, gunzipSync } from "node:zlib";
-import { fromLaterVersion, isFiller, readNotice, saysErased, type Erased } from "./erased.js";
+import { firstFrom, fromLaterVersion, isFiller, readNotice, saysErased, type Erased } from "./erased.js";
 import { quoted } from "./say.js";
 import type { Leaves, LogHeader } from "./seal.js";
-import { EXIT, WitnessLogError } from "./state.js";
+import { look, pause } from "./limit.js";
+import { EXIT, WitnessLogError, openOrdinary } from "./state.js";
 import { atOnce, type Work } from "./store.js";
 import { SUCCESSOR_TYPE, readSuccessor } from "./successor.js";
 import { HASH, HashList, contentHash } from "./tree.js";
@@ -29,25 +30,17 @@ const MAX_PACKED = MAX_UNPACKED + (1 << 26);
 const MAX_READ = 2 ** 34;
 // The longest entry that a check takes in, and the most of all files together.
 const MAX_ENTRY = 1 << 26;
-const MAX_ENTRIES = 3_000_000;
+export const MAX_ENTRIES = 3_000_000;
 // The longest line that is read as one of the package's own (spec section 0), and how many of
 // those a check reads.
 const MAX_OWN = 1 << 20;
-// Each signature takes time to check, about as much as twenty entries, and each entry that a notice
+// Each signature takes time to check, about as much as twenty entries (a log has two for each
+// receipt, and 480 receipts a day without a plan), and each entry that a notice
 // names takes many times its size in memory. These are for all of them, in the proof files and in the logs.
-export const MAX_SIGNED = 100_000;
+export const MAX_SIGNED = 250_000;
 const MAX_OWN_BYTES = 1 << 26;
 
-// Opens a file that somebody named, or that lies where one is looked for: a pipe or a device
-// would keep whoever reads it waiting, or never end.
-export function openOrdinary(path: string): number {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-  if (fstatSync(fd).isFile()) return fd;
-  closeSync(fd);
-  throw new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: it is no ordinary file. Only those are read.`);
-}
-
-// All of such a file, when it isn't too large for one that is read at once.
+// All of an ordinary file, when it isn't too large for one that is read at once.
 export function readOrdinary(path: string, limits = true, most = MAX_WHOLE): Buffer {
   const fd = openOrdinary(path);
   try {
@@ -179,7 +172,6 @@ export class Entries extends HashList {
   private readonly own: { at: number; text: OwnText }[] = [];
   private readonly fillers: number[] = [];
   private readonly inWords: number[] = []; // those of them that can hardly be a program's own line
-  private places: Set<number> | undefined;
   private ownBytes = 0;
   private read: { logId: string; own: number; rows: Map<number, number | number[]>; later: Map<number, number> } | undefined;
 
@@ -229,6 +221,7 @@ export class Entries extends HashList {
       const rows = new Map<number, number | number[]>();
       const later = new Map<number, number>();
       for (const [i, { at, text }] of this.own.entries()) {
+        pause(16);
         const { notice, later: n } = text.read(logId);
         if (n !== null && !later.has(n - at)) later.set(n - at, n);
         for (const { entry } of notice ?? []) {
@@ -271,6 +264,7 @@ export class Entries extends HashList {
     const out = new Map<number, Erased>();
     if (this.lines(logId).rows.size === 0 && (told?.size ?? 0) === 0) return out;
     for (const at of this.fillers) {
+      pause();
       const e = this.erasedAt(at, first, logId, told);
       if (e !== undefined) out.set(first + at, e);
     }
@@ -285,23 +279,29 @@ export class Entries extends HashList {
 
   // The entries that the notices among these name.
   *named(logId: string): Generator<Erased> {
-    for (const { text } of this.own) yield* text.read(logId).notice ?? [];
+    for (const { text } of this.own) for (const e of text.read(logId).notice ?? []) {
+      pause();
+      yield e;
+    }
   }
 
   // The same, each with the number of the entry that names it.
   notices(first: number, logId: string): Announced[] {
     const out: Announced[] = [];
-    for (const { at, text } of this.own) for (const e of text.read(logId).notice ?? []) out.push({ ...e, by: first + at });
+    for (const { at, text } of this.own) for (const e of text.read(logId).notice ?? []) {
+      pause();
+      out.push({ ...e, by: first + at });
+    }
     return out;
   }
 
   // The entries that say that they were erased and that nothing names.
   unannounced(first: number, logId: string, told?: ReadonlyMap<number, Erased>): number[] {
-    return this.inWords.filter((at) => this.erasedAt(at, first, logId, told) === undefined).map((at) => first + at);
+    return this.inWords.filter((at) => (pause(), this.erasedAt(at, first, logId, told) === undefined)).map((at) => first + at);
   }
 
   isFiller(at: number): boolean {
-    return (this.places ??= new Set(this.fillers)).has(at);
+    return this.fillers[firstFrom(this.fillers, at)] === at;
   }
 
   // As they are kept beside the log: an erased entry by the leaf that `gone` has for it.
@@ -433,25 +433,30 @@ const STOPPED = "can't be unpacked. It begins with zeros: whatever wrote it was 
 
 const cantRead = (path: string, e: unknown): WitnessLogError => (e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: ${(e as NodeJS.ErrnoException).code ?? quoted((e as Error).message)}.`));
 
-// The hashes of one file's entries, a gzipped file's too.
-export function* entriesOf(path: string, closed: boolean): Work<FileEntries> {
+// The hashes of one file's entries, a gzipped file's too. `longest`: an entry of more bytes ends it.
+export function* entriesOf(path: string, closed: boolean, longest = Infinity): Work<FileEntries> {
   const r = new Reading();
   let fd = -1;
   try {
     packed(path);
-    if (!statSync(path).isFile()) throw new Error("not a file");
+    const st = statSync(path);
+    if (!st.isFile()) throw new Error("not a file");
     if (path.endsWith(".gz")) {
+      if (st.size > MAX_PACKED) throw new Error("it holds more than 1 GB");
       const raw = readFileSync(path);
       if (raw[0] === 0) throw new Broken(path, false, STOPPED);
       const all = gunzipSync(raw, { maxOutputLength: MAX_UNPACKED });
       for (let at = 0; at < all.length; at += CHUNK) {
+        look();
         r.push(all.subarray(at, at + CHUNK));
         yield;
       }
     } else {
       fd = openSync(path, "r");
       for (const c of chunksOf(fd)) {
+        look();
         r.push(c);
+        if (r.waiting > longest) throw new Error("it has a line of more than 64 MB");
         yield;
       }
     }
@@ -473,12 +478,14 @@ export async function* piecesOf(path: string, limits: boolean, all = new Counted
     fd = openOrdinary(path);
     if (!path.endsWith(".gz")) {
       for (const c of chunksOf(fd)) {
+        look();
         if ((all.bytes += c.length) > MAX_READ && limits) throw new TooMuch(`the files hold more than 16 GB up to this place in ${quoted(path)}`);
         yield c;
       }
       return;
     }
     const took = (n: number): void => {
+      look();
       if ((all.packed += n) > MAX_PACKED && limits) throw new TooMuch(`the packed files hold more than 1 GB up to this place in ${quoted(path)}`);
     };
     for await (const c of unpacked(path, fd, took)) {
@@ -634,8 +641,10 @@ export function firstOf(path: string): Entries {
   try {
     fd = openOrdinary(path);
     for (const c of chunksOf(fd)) {
+      look();
       const [first] = s.push(c);
       if (first !== undefined) return Entries.of([first]);
+      if (s.waiting > MAX_ENTRY) break;
     }
   } catch {
     /* said where it matters */
@@ -648,7 +657,7 @@ export function firstOf(path: string): Entries {
 // The entries of a file, or none when it can't be read: that is said where it matters.
 export function readable(path: string): Entries {
   try {
-    return atOnce(entriesOf(path, true)).hashes;
+    return atOnce(entriesOf(path, true, MAX_ENTRY)).hashes;
   } catch {
     return new Entries();
   }

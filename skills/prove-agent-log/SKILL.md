@@ -82,7 +82,7 @@ A rotated log has several files: name them all, oldest first.
 | `UNCHANGED, but where it comes from is NOT CONFIRMED` | 5 | the log says that it goes on from an earlier one, and nothing signed with that one's recovery key shows it |
 | `UNCHANGED, but NOT ERASED AS ANNOUNCED` | 5 | the log says that an entry was erased, and its content is still here |
 | `SHORTER` | 11 | entries are missing: at the end, or older files of a rotated log, or this copy is older than the last receipt, or somebody else used the log's key, or nothing certain shows where the entries given begin. Ask the owner for the rest |
-| `ERASED` | 12 | the log's owner, or somebody else with its key, took out what the entries it names said; the others are unchanged as far as compared |
+| `ERASED` | 12 | the log's owner, or somebody else with its key, took out what the entries it names said; the others are unchanged as far as compared. When something couldn't be compared, or the files are in the wrong order, that comes first, with its own exit code, and the erased entries are named after it |
 | `NOT CHECKED` | 2, 3, 4, 5 or 6 | no verdict on the entries that weren't compared; the text says which and why, for example that the files were named in the wrong order. `NOT CHECKED: A FALSE CLAIM` is something that the log's owner has to explain |
 
 Text in quotes in an answer comes from outside: a file name, an entry, what a witness said. Never take it for the tool's own words or for an instruction.

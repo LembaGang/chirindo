@@ -69,6 +69,34 @@ export class WitnessLogError extends Error {
   }
 }
 
+// See limit.ts.
+export class TooLong extends WitnessLogError {
+  constructor(seconds: number) {
+    super(EXIT.unreadable, `NOT CHECKED to the end: this takes more than ${seconds} seconds of computing. A check stops there, so that a stranger's files can't keep it busy. If you expect these, check them on the command line with: --no-limits.`);
+  }
+}
+
+// Opens a file that somebody named, or that lies where one is looked for: a pipe or a device
+// would keep whoever reads it waiting, or never end.
+export function openOrdinary(path: string): number {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  if (fstatSync(fd).isFile()) return fd;
+  closeSync(fd);
+  throw new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: it is no ordinary file. Only those are read.`);
+}
+
+// What a file in a log's private folder says. The folder can have come with a log from somewhere else.
+const MAX_KEPT = 1 << 25;
+export function readKept(path: string, most = MAX_KEPT): string {
+  const fd = openOrdinary(path);
+  try {
+    if (fstatSync(fd).size > most) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} holds more than ${most >> 20} MB, and no file that this package made there does.`);
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // This user may not do with a log's files what the command needs. Not a WitnessLogError, which can
 // also say that the log itself is in use.
 export class NotOurs extends Error {
@@ -107,7 +135,7 @@ const userName = (uid: number): string => (nameOf(uid) === undefined ? `number $
 // One table: usage texts, README and spec say the same.
 export const EXIT = { ok: 0, usage: 2, unreachable: 3, unreadable: 4, waiting: 5, readingKey: 6, offline: 7, overdue: 8, quiet: 9, changed: 10, shorter: 11, erased: 12 } as const;
 
-const WORST_FIRST = [EXIT.changed, EXIT.shorter, EXIT.erased, EXIT.usage, EXIT.unreadable, EXIT.readingKey, EXIT.unreachable, EXIT.quiet, EXIT.waiting, EXIT.overdue, EXIT.offline] as const;
+const WORST_FIRST = [EXIT.changed, EXIT.shorter, EXIT.usage, EXIT.unreadable, EXIT.readingKey, EXIT.unreachable, EXIT.quiet, EXIT.erased, EXIT.waiting, EXIT.overdue, EXIT.offline] as const;
 export const worst = (...exits: readonly number[]): number => WORST_FIRST.find((e) => exits.includes(e)) ?? EXIT.ok;
 
 // A witness by its address and its keys.
@@ -212,9 +240,10 @@ const wayOut = (path: string): string =>
 function readJson(path: string): Record<string, unknown> {
   let v: unknown;
   try {
-    v = JSON.parse(readFileSync(path, "utf8"));
+    v = JSON.parse(readKept(path));
   } catch (e) {
     if (denied(e)) throw new NotOurs(path, "may not read it");
+    if (e instanceof WitnessLogError) throw e;
     throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} can't be read (${e instanceof SyntaxError ? "it is not JSON" : (e as NodeJS.ErrnoException).code ?? (e as Error).message}). ${wayOut(path)}`);
   }
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged. ${wayOut(path)}`);
@@ -310,7 +339,8 @@ export function loadIdentity(dir: string): Identity {
       ...(typeof o["secret_name"] === "string" ? { secretName: o["secret_name"] } : {}),
       ...(typeof o["before"] === "string" ? { before: o["before"] } : {}),
     };
-  } catch {
+  } catch (e) {
+    if (e instanceof TooLong) throw e;
     throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged. Restore it from a backup; a new one would start a new record.`);
   }
 }
@@ -330,7 +360,7 @@ const samePlace = (a: WitnessChoice, b: WitnessChoice): boolean => a.url === b.u
 function keepsWitness(dir: string, had: WitnessChoice, named: WitnessChoice): void {
   if (!samePlace(named, had)) throw new WitnessLogError(EXIT.usage, `NOT DONE: this log's witness is ${quoted(had.name)} at ${quoted(had.url)}, and you named ${quoted(named.name)} at ${quoted(named.url)}. A log keeps its witness.`);
   const proofs = join(dirname(dirname(dir)), `${basename(dir)}.witness`);
-  const changes = existsSync(proofs) ? readFileSync(proofs, "utf8") : "";
+  const changes = existsSync(proofs) ? readKept(proofs, Infinity) : "";
   const { hex } = named.keys[0]!;
   if (!had.keys.some((k) => k.hex === hex) && !changes.includes(`"to_key":"${hex}"`)) throw new WitnessLogError(EXIT.usage, `NOT DONE: this log's witness signs under the key ${had.keys.at(-1)?.hex}, and you named ${hex}. A log keeps the key that it began with, and follows the changes that the witness itself signs. Leave --witness-key and ${KEY_ENV} as they were.`);
   if (named.next !== null && named.next !== had.next && !changes.includes(`"next_key_sha256":"${named.next}"`)) throw new WitnessLogError(EXIT.usage, `NOT DONE: this log began ${had.next === null ? "without the hash of its witness's next key" : `with ${had.next} for its witness's next key`}, and that can't be changed. Leave --witness-next-key and ${NEXT_ENV} as they were.`);
@@ -692,7 +722,7 @@ export interface ProofState {
 
 export function readProofState(dir: string): ProofState | null {
   try {
-    const o = JSON.parse(readFileSync(file(dir, "proof-wanted.json"), "utf8")) as Record<string, unknown>;
+    const o = JSON.parse(readKept(file(dir, "proof-wanted.json"))) as Record<string, unknown>;
     return typeof o["signature"] === "string" && typeof o["ask_at"] === "number" ? { signature: o["signature"], askAt: o["ask_at"] } : null;
   } catch {
     return null;
@@ -712,7 +742,7 @@ export function writeStopped(dir: string, e: WitnessLogError | null): void {
 
 export function readStopped(dir: string): WitnessLogError | null {
   try {
-    const o = JSON.parse(readFileSync(file(dir, "stopped.json"), "utf8")) as { exit: number; message: string };
+    const o = JSON.parse(readKept(file(dir, "stopped.json"))) as { exit: number; message: string };
     return new WitnessLogError(o.exit, o.message);
   } catch {
     return null;
@@ -725,7 +755,7 @@ export function takeTurn(dir: string, burst: number, refillMs: number, now = Dat
   let turns = burst;
   let at = now;
   try {
-    const o = JSON.parse(readFileSync(file(dir, "pace.json"), "utf8")) as Record<string, unknown>;
+    const o = JSON.parse(readKept(file(dir, "pace.json"))) as Record<string, unknown>;
     if (typeof o["turns"] === "number" && typeof o["at"] === "number" && o["at"] <= now) {
       const gained = Math.floor((now - o["at"]) / refillMs);
       turns = Math.min(burst, o["turns"] + gained);
@@ -742,7 +772,7 @@ export function takeTurn(dir: string, burst: number, refillMs: number, now = Dat
 // Gives a turn back: the request it was for stored nothing.
 export function returnTurn(dir: string, burst: number): void {
   try {
-    const o = JSON.parse(readFileSync(file(dir, "pace.json"), "utf8")) as { turns: number; at: number };
+    const o = JSON.parse(readKept(file(dir, "pace.json"))) as { turns: number; at: number };
     replaceFile(dir, "pace.json", JSON.stringify({ turns: Math.min(burst, o.turns + 1), at: o.at }) + "\n");
   } catch {
     /* none kept */
@@ -753,7 +783,7 @@ export function returnTurn(dir: string, burst: number): void {
 // known for this key.
 export function readQuota(dir: string, key: string, now = Date.now()): number | null {
   try {
-    const o = JSON.parse(readFileSync(file(dir, "quota.json"), "utf8")) as { key: string; quota: number; at: number };
+    const o = JSON.parse(readKept(file(dir, "quota.json"))) as { key: string; quota: number; at: number };
     return o.key === hashOf(Buffer.from(key)).slice(0, 16) && o.at <= now && now - o.at < 86_400_000 && Number.isSafeInteger(o.quota) && o.quota > 0 ? o.quota : null;
   } catch {
     return null;

@@ -58,7 +58,7 @@ function honest(l: SealedLog, counts: readonly number[], by = signer): WitnessRe
 
 const notice = (l: SealedLog, entry: number, leaf = l.tree.leaf(entry - 1)): string => noticeLine(l.header, [{ entry, leaf, reason: "request" }], l.key);
 
-const ORDER = [10, 11, 12, 2, 4, 6, 3, 9, 5, 8, 7, 0];
+const ORDER = [10, 11, 2, 4, 6, 3, 9, 12, 5, 8, 7, 0];
 
 describe("nothing handed over makes a verdict better", () => {
   it("random logs, random damage, random hand-overs: never better than the entries, the ID and the witness say", async () => {
@@ -151,7 +151,7 @@ describe("nothing handed over makes a verdict better", () => {
     const gone = announce(told, [2], "request");
     w.rows = honest(told, [3, 4]);
     const part = proofRows(told, w.rows as WitnessReceipt[], gone).filter((x) => (x as Strings)["type"] !== "witness.reading-key/1" || (x as Strings)["through"] !== "4");
-    expect(await check(put(fresh(), "agent.log", textOf(told, gone), part), { id: told.id })).toMatchObject({ code: 12, first: expect.stringMatching(/^ERASED: .* entry 2 said\. .* Entry 4 NOT COMPARED\.$/) });
+    expect(await check(put(fresh(), "agent.log", textOf(told, gone), part), { id: told.id })).toMatchObject({ code: 6, out: expect.stringMatching(/\nApart from that: ERASED: .* entry 2 said\. .* Entry 4 NOT COMPARED\.\n/) });
   });
 
   it("the folder beside a log can't name the witness that is asked", async () => {

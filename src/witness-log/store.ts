@@ -12,7 +12,7 @@
 
 import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { EXIT, WitnessLogError, belongTo, named, replaceFile } from "./state.js";
+import { EXIT, WitnessLogError, belongTo, named, openOrdinary, replaceFile } from "./state.js";
 import { sealedLeaf, type SaltSource } from "./seal.js";
 import { HASH, HashList, HashTree, nodeHash } from "./tree.js";
 
@@ -221,7 +221,7 @@ export function keptEntries(dir: string): number {
 // SHA-256 of the entries from+1 to `to` as `leaves` has them now, or of all.
 export function keptContents(dir: string, from = 0, to = keptEntries(dir)): HashList {
   if (to <= from) return new HashList();
-  const fd = openSync(join(dir, LEAVES), "r");
+  const fd = openOrdinary(join(dir, LEAVES));
   try {
     return new HashList(read(fd, from, to - from, join(dir, LEAVES)));
   } finally {

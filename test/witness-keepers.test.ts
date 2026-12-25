@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
+import { MAX_SIGNED } from "../src/witness-log/files.js";
 import { type KeepersRequest, checkKeepers, readProofs, readTrustNotch, trustNotchFault, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
 import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
 import { LogTree } from "../src/witness-log/tree.js";
@@ -92,9 +93,9 @@ describe("TrustNotch's format", () => {
     await written([{ a: 1 }]);
     const path = `${log}.proofs`;
     const row = (p: object) => `${JSON.stringify(p)}\n`;
-    writeFileSync(path, row({ ...trustNotch(sha("x")).answer, receipt_signature: "x" }).repeat(100_001));
+    writeFileSync(path, row({ ...trustNotch(sha("x")).answer, receipt_signature: "x" }).repeat(MAX_SIGNED + 1));
     const run = () => checkKeepers({ paths: [log], witness: opts, proofs: path, account, keys });
-    expect(await run()).toMatchObject({ exit: 4, text: expect.stringMatching(/^NOT CHECKED: there are more than 100000 TrustNotch receipts\.[^]*UNCHANGED/) });
+    expect(await run()).toMatchObject({ exit: 4, text: expect.stringMatching(new RegExp(`^NOT CHECKED: there are more than ${MAX_SIGNED} TrustNotch receipts\\.[^]*UNCHANGED`)) });
     writeFileSync(path, row(trustNotch(sha("x")).proof));
     const long = Buffer.alloc(16 << 20, "y");
     for (let i = 0; i < 9; i++) appendFileSync(log, Buffer.concat([long, Buffer.from("\n")]));
@@ -106,9 +107,9 @@ describe("TrustNotch's format", () => {
     const row = JSON.stringify({ ...proof, note: "y".repeat(1_000_000) });
     for (const [text, limits, n] of [[row, true, 1], [JSON.stringify([proof, proof]), true, 2], [`${row}\n`.repeat(40), true, 40], [`[${row}${`,${row}`.repeat(39)}]`, false, 40]] as const) {
       writeFileSync(path, text);
-      expect(readProofs(path, limits)).toHaveLength(n);
+      expect([...readProofs(path, limits)]).toHaveLength(n);
     }
-    expect(() => readProofs(path)).toThrow(/number 1 in .* is not a TrustNotch proof/);
+    expect(() => [...readProofs(path)]).toThrow(/number 1 in .* is not a TrustNotch proof/);
   });
   it("hashes a payload as Python's json.dumps(sort_keys, no spaces, ensure_ascii=False) does", () => {
     // Computed with Python 3 for these payloads.

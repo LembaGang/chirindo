@@ -4,6 +4,7 @@
 
 import type { KeyObject } from "node:crypto";
 import type { WitnessReceipt } from "../witness.js";
+import { pause } from "./limit.js";
 import { KEY_ID, type PinnedKey, type PinnedWitness } from "./pins.js";
 import { quoted } from "./say.js";
 import { HEX32, TAGGED, allStrings, decimal, isTime, keyHash, keyHex, objectHash, signatureHolds, signatureOver, type Strings } from "./signed.js";
@@ -204,6 +205,7 @@ export function judgeReceipts(h: KeyHistory, receipts: readonly WitnessReceipt[]
   }
   const inTime = (e: Era, time: string): boolean => e.end === undefined || (e.end.reason !== "key_stolen" && Date.parse(time) < Date.parse(e.end.at));
   const batchCounts = (s: Strings): boolean => {
+    pause(16);
     if (genuine.has(objectHash(s))) return true;
     const e = h.eras.find((x) => x.id === s["public_key_id"]);
     return e !== undefined && s["type"] === "witness.anchor/1" && s["witness"] === h.witness && signatureHolds(s, e.hex) && inTime(e, s["created_at"] ?? "");
@@ -214,6 +216,7 @@ export function judgeReceipts(h: KeyHistory, receipts: readonly WitnessReceipt[]
   const waiting = new Map<string, { receipt: WitnessReceipt; era: Era }>();
   const accept: WitnessReceipt[] = [];
   for (const r of new Map(receipts.map((x) => [objectHash(x), x])).values()) {
+    pause(16);
     const era = h.eras.find((e) => e.id === r["public_key_id"]);
     if (era === undefined) out.unusable.push({ receipt: r, why: `it was signed under a key that isn't known here (${quoted(r["public_key_id"])})` });
     else if (r["type"] !== "witness.checkpoint/1" || r["witness"] !== h.witness || !isTime(r["received_at"])) out.unusable.push({ receipt: r, why: "it is not a receipt of this witness" });

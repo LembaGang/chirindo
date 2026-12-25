@@ -3,6 +3,7 @@
 // missing one and a witness that signed two versions. No log is needed.
 
 import type { WitnessReceipt } from "../witness.js";
+import { pause } from "./limit.js";
 import { MAX_COUNT } from "./seal.js";
 import { TAGGED, decimal, objectHash } from "./signed.js";
 
@@ -49,6 +50,7 @@ export function oneHistory(receipts: readonly WitnessReceipt[]): History {
   const linked: { r: WitnessReceipt; hash: string; count: number; ext: Extends }[] = [];
   const log = receipts[0] === undefined ? "" : `${receipts[0]["kid"]}/${receipts[0]["session_id"]}`;
   for (const [hash, r] of new Map(receipts.map((x) => [objectHash(x), x]))) {
+    pause(8);
     if (`${r["kid"]}/${r["session_id"]}` !== log) throw new Error("the receipts are for different logs");
     const ext = extendsIn(r);
     if (ext === null) throw new Error(`what the receipt for ${r["count"]} entries says it extends is malformed`);

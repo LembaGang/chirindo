@@ -69,9 +69,10 @@ export interface Finding<V extends string = string> {
 export function conclude<V extends string>(found: readonly Finding<V>[], notes: readonly string[] = []): { exit: number; verdict: V; text: string } {
   const order = [...found].sort((a, b) => (a.exit === b.exit ? 0 : worst(a.exit, b.exit) === a.exit ? -1 : 1));
   const lines: string[] = [];
+  const said = new Set<string>();
   for (const [i, f] of order.entries()) {
-    if (i === 0) lines.push(f.first);
-    else if (order.findIndex((g) => g.first === f.first) === i) lines.push(`Apart from that: ${f.first}`);
+    if (!said.has(f.first)) lines.push(i === 0 ? f.first : `Apart from that: ${f.first}`);
+    said.add(f.first);
     for (const m of f.more ?? []) lines.push(m);
   }
   const { exit, verdict } = order[0]!;

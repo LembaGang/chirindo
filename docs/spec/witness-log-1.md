@@ -448,7 +448,7 @@ from one to the next visits none twice and at most 100.
 Beside the log `agent.log` its owner keeps `agent.log.witness`, and hands both over together. It is JSON, one object to a line, and only
 grows, with one exception: an erasure takes keys out of it (section 8.1). It holds no secret beyond the salts of the entries that it covers. Its lines:
 
-- the header (section 2), first;
+- the header (section 2), first. A checker that finds other lines before it takes them for lines that can't be used, and all the rest counts;
 - for each new receipt, in one write: a `witness.reading-key/1` line with the keys for exactly the entries that this receipt adds, then the
   receipt. Never R, and never keys for entries without a receipt;
 - `witness.anchor-proof/1` (section 4), which holds its receipt too;
@@ -508,18 +508,20 @@ was unpacked of a part that its own checksum or its unpacker shows to be damaged
 
 **What an answer looks like.** Its first words are the verdict, and the first line, the exit code and the verdict in JSON are about the same finding: the
 worst one. The others follow. Any text from outside, such as a file name, an entry, a name of a witness or its error, stands in quotes on one line, with
-control characters and marks that reorder text shown as escapes, and cut at 200 characters. So does the reason in a notice. No file name stands in a command that is printed to be copied when a shell could take a character in it for more than text, or when one doesn't print:
+control characters and marks that reorder text shown as escapes, and cut at 200 characters. A list of entries ends after 1,000 ranges with how many there are in all; JSON has each. So does the reason in a notice. No file name stands in a command that is printed to be copied when a shell could take a character in it for more than text, or when one doesn't print:
 the tool then says which file to rename.
 
 **Limits.** So that a small file can't stop a check, each of these holds for everything together that was handed over for one check, the files of earlier logs too, however many orders are tried: 3,000,000 entries; 16 GB
-of files; packed files that hold or unpack to more than 1 GB; 100,000 signatures, a line of this format's own kinds in a log counted as one; 64 MB of such lines in the logs and of erasure notices in proof files; proof files and reading keys of 256 MB, 1,000,000 lines, or 1,000 lines or receipts that can't
-be used; and as much work as putting about 3,000,000 entries into a tree. And for one thing alone: an entry over 64 MB; a line of a proof file over 1 MB; a packed file that unpacks to more entries than 1,000,000 and one for each packed byte; a
-receipt for one entry over 8 MB; a list from the witness that is longer than its newest count allows. An entry over 1 MB is never a line of this format's own, whatever it says. Only ordinary files are read: a pipe or a device can keep a reader for ever.
+of files; packed files that hold or unpack to more than 1 GB; 250,000 signatures, a line of this format's own kinds in a log counted as one; 64 MB of such lines in the logs and of erasure notices in proof files; proof files and reading keys of 256 MB, 1,000,000 lines, or 1,000 lines or receipts that can't
+be used; as much work as putting about 3,000,000 entries into a tree; and 5 minutes of computing, in which waiting for a witness or a disk doesn't count. And for one thing alone: an entry over 64 MB; a line of a proof file over 1 MB; a packed file that unpacks to more entries than 1,000,000 and one for each packed byte; a
+file in the log's private folder over 32 MB, but for the list of hashes; a receipt for one entry over 8 MB; a list from the witness that is longer than its newest count allows. An entry over 1 MB is never a line of this format's own, whatever it says. Only ordinary files are read, in the log's private folder too: a pipe or a device can keep a reader for ever.
+A check always ends: every loop over what was handed over looks at the time that was computed. When that is up, the answer is "not checked to the end", exit 4, and a change or missing entries that were found by then come first (exit 10 or 11). The other
+limits are such that an honest log within them stays far from it.
 Nothing is read or verified twice. What comes before the limit is compared; the rest is "not checked", exit 4, with the reason. The limits on files protect whoever checks a stranger's; only the checker's own user can lift them, and the owner's tool
 says when a log is over one.
 
-**Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 12, 2, 4, 6,
-3, 9, 5, 8, 7 counts:
+**Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 2, 4, 6,
+3, 9, 12, 5, 8, 7 counts. Whoever accepts erasures can so accept 12: nothing worse was found. Erased entries are named in the text and in JSON whatever the code is:
 
 | exit | |
 |---|---|
@@ -534,7 +536,7 @@ says when a log is over one.
 | 9 | quiet: the newest receipt is older than the caller allows |
 | 10 | changed |
 | 11 | shorter: the witness signed for entries that are not here, or nothing certain shows where those given begin |
-| 12 | erased: the log's owner took the content of some entries out. The others are unchanged as far as compared |
+| 12 | erased: the log's owner took the content of some entries out. The others are unchanged, and none that a receipt covers was left uncompared |
 
 What its user gives a tool, an option, a file or a number, is used, or the tool says that it isn't, with an exit code other than 0. An earlier log that entry 1
 doesn't lead to is such a thing, exit 4. A proof file among the log's own files, as a shell's `agent.log*` has it, is used as the proof file; a second one is refused, exit 2. Each earlier log that is named stands by itself: what is wrong with one, or with its files, says nothing about the others, and one that was changed or is shorter counts in full, whether entry 1 leads to it or not. A reader that closes the pipe early doesn't change the exit code.
@@ -590,7 +592,7 @@ beside and renamed, so that a reader gets the old one or the new one.
 
 **A checker** must
 
-1. use the stated leaf as said above, and give an entry erased in this way the result "erased", exit 12, never "unchanged" for the whole. An owner could
+1. use the stated leaf as said above, and give an entry erased in this way the result "erased", exit 12 when nothing worse is found, never "unchanged" for the whole. An owner could
    erase what they'd rather not show, so a script must not take it for a pass;
 2. count and name the erased entries, first of all when nothing else is wrong. It has nothing to compare their number with;
 3. look in the log for the notice: an entry with a higher number that states the same leaf, the first of them if there are several. Name it, and give times only when the notice was itself compared with a receipt and
@@ -690,10 +692,13 @@ given counts for all of them, once the places of the files show that it stands b
 - there are gaps: a file is missing, exit 11. Name the entries that aren't there, those that are unchanged, and what would be changed if these were all of the log's files;
 - a file that holds nothing but what another one begins with is an older copy of it. Name it, and look at the others.
 
+One that no receipt reaches and no line notes is placed at entry 1 only when it is the oldest by the files' names, or, when these don't tell, when a receipt contradicts the order given. Elsewhere it is one more file
+without a receipt behind the others: older files are asked for, and no gap or other order is named.
+
 Files that are all of the log's, as above, stand where they are.
 
 A file with a change in it that a receipt shows has no place, and the answer stays "changed". Without such lines, another order counts only when it has no contradiction, when receipts reach every file up to the newest, and when it ends with the file that the proof
-file is named after. It is looked at without regard to the part that was asked for. When something was changed, is missing or was erased in the right order, that comes first (exit 10, 11 or 12), and the order after it. The part that was asked for is one of the order given, so in another one everything counts. When a receipt contradicts
+file is named after. It is looked at without regard to the part that was asked for. When something was changed or is missing in the right order, that comes first (exit 10 or 11), and the order after it; erased entries are named after the order. The part that was asked for is one of the order given, so in another one everything counts. When a receipt contradicts
 every order, one in which they are all of the log's files, as above, is the right one all the same: what was changed there comes first. No order is named that wasn't itself looked at
 in this way. An order that no receipt contradicts and that isn't an answer for one of these reasons is a further line beside "changed": a file with a change in it can pass for one that comes later.
 

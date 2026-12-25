@@ -3,15 +3,15 @@
 // section 4). BatchChain checks a run of them, checkBatches the whole public list, and
 // BatchMemory holds the witness to the statements that came with a log's own proofs.
 
-import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getJson } from "./fetch.js";
+import { pause } from "./limit.js";
 import type { KnownWitness } from "./known.js";
 import { proofFileOf } from "./prooffile.js";
 import { checkStatement } from "./receipt.js";
 import { quoted } from "./say.js";
 import { isTime, objectHash, type Strings } from "./signed.js";
-import { EXIT, replaceFile } from "./state.js";
+import { EXIT, readKept, replaceFile } from "./state.js";
 
 export const BATCHES_FILE = "batches.json";
 const MAX_PAGE_BYTES = 1 << 20;
@@ -43,6 +43,7 @@ export function twoAmong(statements: readonly Signed[], w: KnownWitness): TwoHis
   const byNumber = new Map<string, Signed>();
   try {
     for (const s of statements) {
+      pause(16);
       try {
         checkStatement(s, w);
       } catch {
@@ -227,9 +228,9 @@ interface Kept {
   open?: string;
 }
 
-function readKept(dir: string): Kept | null {
+function keptIn(dir: string): Kept | null {
   try {
-    const o = JSON.parse(readFileSync(join(dir, BATCHES_FILE), "utf8")) as Kept;
+    const o = JSON.parse(readKept(join(dir, BATCHES_FILE))) as Kept;
     return typeof o.last === "object" && o.last !== null && Array.isArray(o.ahead) ? o : null;
   } catch {
     return null;
@@ -238,7 +239,7 @@ function readKept(dir: string): Kept | null {
 
 // What is worth saying about the witness's batches to whoever checks this log, or null.
 export function batchWarning(dir: string): { text: string; twoHistories: boolean } | null {
-  const k = readKept(dir);
+  const k = keptIn(dir);
   if (k?.two_histories !== undefined) {
     return { twoHistories: true, text: `WARNING, TWO HISTORIES: ${quoted(k.two_histories.why)}. This is about the witness and not about the log. Both signed statements are in ${basename(proofFileOf(dir))}, beside the log: keep that file, it shows this to anyone.` };
   }
@@ -248,7 +249,7 @@ export function batchWarning(dir: string): { text: string; twoHistories: boolean
 
 // Every statement remembered for a log, unchecked.
 export function keptStatements(dir: string): Signed[] {
-  const k = readKept(dir);
+  const k = keptIn(dir);
   return k === null ? [] : [k.last, ...k.ahead, ...(k.two_histories?.statements ?? [])];
 }
 
@@ -265,7 +266,7 @@ export class BatchMemory {
     proofs: readonly Signed[],
     private readonly onTwo?: (text: string, two: [Signed, Signed]) => void,
   ) {
-    this.kept = readKept(dir);
+    this.kept = keptIn(dir);
     try {
       if (this.kept !== null) for (const s of [this.kept.last, ...this.kept.ahead]) checkStatement(s, w);
     } catch {

@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { CLI_ENTRY, TSX_LOADER_URL } from "./helpers.js";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { filler, type Erased } from "../src/witness-log/erased.js";
+import { MAX_SIGNED } from "../src/witness-log/files.js";
 import { fileLine } from "../src/witness-log/partial.js";
 import { sealedLeaf } from "../src/witness-log/seal.js";
 import { keyHex } from "../src/witness-log/signed.js";
@@ -285,11 +286,11 @@ it("each limit on what is handed over is named, and nothing before it is lost", 
   const whole = lines(texts(4, 6));
   writeFileSync(newest, whole + "a\n".repeat(3_000_000));
   await stops("there are more than 3000000 entries up to this place");
-  writeFileSync(newest, whole + '"witness.\n'.repeat(100_001));
-  await stops("there are more than 100000 signatures up to this place in");
+  writeFileSync(newest, whole + '"witness.\n'.repeat(MAX_SIGNED + 1));
+  await stops(`there are more than ${MAX_SIGNED} signatures up to this place in`);
   // What was read before it still counts.
-  writeFileSync(newest, whole.replace("refund 5", "altered") + '"witness.\n'.repeat(100_001));
-  await stops("there are more than 100000 signatures up to this place in", 10);
+  writeFileSync(newest, whole.replace("refund 5", "altered") + '"witness.\n'.repeat(MAX_SIGNED + 1));
+  await stops(`there are more than ${MAX_SIGNED} signatures up to this place in`, 10);
   writeFileSync(newest, whole);
   appendFileSync(join(r.dir, "agent.log.witness"), "x\n".repeat(1_002));
   await stops("has more than 1000 lines that can't be used");
@@ -345,9 +346,9 @@ it("an announcement in a file that was named too early is found all the same", a
   const [a, b] = [put(dir, "agent.log.2", "start\nok\nstart\n"), put(dir, "agent.log.1", `${filler(12)}\n`)];
   const c = put(dir, "agent.log", `${String(l.entries[4])}\n`, [...proofRows(l, rs, erased), fileLine(l.tree, 4, "agent.log.1"), fileLine(l.tree, 5, "agent.log")]);
   const x = await cli(["check", c, b, a], { id: l.id, receipts: `${c}.witness` }, w, signer);
-  // What the files say in the right order comes first.
-  expect(x, x.out).toMatchObject({ code: 12, first: expect.stringMatching(/^ERASED: the log's owner removed what entry 4 said\./) });
-  expect(x.out).toContain(`oldest first, so: ${a} ${b} ${c}`);
+  // The order comes first, and what the files say in the right one is told.
+  expect(x, x.out).toMatchObject({ code: 2, out: expect.stringContaining("\nApart from that: ERASED: the log's owner removed what entry 4 said.") });
+  expect(x.first).toContain(`oldest first, so: ${a} ${b} ${c}`);
 });
 
 it("a damaged file is named beside a change that it could explain, whatever part is asked for", async () => {

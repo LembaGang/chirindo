@@ -53,11 +53,11 @@ const HOSTILE = {
 // Which first words may stand beside which exit code.
 const WORDS: Record<number, RegExp> = {
   0: /^(UNCHANGED|VALID|NOT QUIET|ONE CHAIN|TWO KEEPERS)\b/,
-  2: /^NOT CHECKED: /,
-  3: /^NOT CHECKED: /,
-  4: /^NOT (CHECKED|VALID|FOUND): /,
+  2: /^NOT CHECKED(:|, in )/,
+  3: /^NOT CHECKED(:|, in )/,
+  4: /^NOT (CHECKED|VALID|FOUND)(:|, in )/,
   5: /^(UNCHANGED|NOT CHECKED|SEALED|NOT COMPARED|TWO KEEPERS FOR SOME|PAYLOAD ONLY|NOT TWO KEEPERS|NO BATCHES)\b/,
-  6: /^NOT CHECKED: /,
+  6: /^NOT CHECKED(:|, in )/,
   7: /^(UNCHANGED|VALID)\b.*The witness was NOT asked\./,
   8: /^(UNCHANGED|VALID)\b.*OVERDUE/,
   9: /^QUIET: /,

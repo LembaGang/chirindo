@@ -9,11 +9,11 @@ import { GATE_VERSION } from "../version.js";
 import { batchesAfter, checkBatches, keptStatements } from "./batches.js";
 import { compareWithBitcoin } from "./bitcoin.js";
 import { checkFiles, checkSilence, flagsFor, tooMuchFor, unusable, witnessNamed, type FilesResult } from "./check.js";
-import { readNotice } from "./erased.js";
 import { Counted, EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
 import { LogWriter, NOT_RECORDED, NotNow, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, lateText, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
+import { pause, within } from "./limit.js";
 import { runWitnessMcp } from "./mcp.js";
 import { olderFiles, olderParts } from "./older.js";
 import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLimit, proofFileLogId, readEvidence } from "./prooffile.js";
@@ -29,7 +29,7 @@ import { tagged } from "./tree.js";
 
 export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin", "offline", "sealed", "whole", "lost-key", "overtaken", "no-limits"] as const;
 
-export const EXIT_TABLE = `Exit codes, for every command. When several apply, the first of 10, 11, 12, 2, 4, 6, 3, 9, 5, 8, 7 counts, and the first line of the answer is about that one:
+export const EXIT_TABLE = `Exit codes, for every command. When several apply, the first of 10, 11, 2, 4, 6, 3, 9, 12, 5, 8, 7 counts, and the first line of the answer is about that one. Erased entries (12) are named whatever the code is:
    0  fine: every entry given is covered by a receipt and unchanged, and the witness signed for no more
    2  usage: something given that can't be used as it is, or the files named in the wrong order
    3  the witness (or with --bitcoin a block explorer) wasn't reached, or didn't say whether its signing key was replaced
@@ -41,7 +41,7 @@ export const EXIT_TABLE = `Exit codes, for every command. When several apply, th
    9  QUIET: check --max-age, and the newest receipt is older than that
   10  CHANGED (batches: the witness's own record is broken)
   11  SHORTER: the witness signed for entries that are not here, or nothing certain shows where those given begin
-  12  ERASED: the log's owner took the content of some entries out. The others are unchanged as far as compared
+  12  ERASED: the log's owner took the content of some entries out. The others are unchanged, and none that a receipt covers was left uncompared
 `;
 
 export const WITNESS_USAGE = `chirindo witness: an outside, signed receipt for every entry of any log
@@ -114,7 +114,7 @@ The log's proof file (<log>.witness) is found beside the last file.
   --from <number>        when you have only the newer files: don't count it that entries before this one aren't given. Those that you do give are compared all the same
   --through <number>     look only at the entries up to this one, and don't count it when the witness signed for more
   --offline              don't ask the witness: go by the proof file alone. Never ends with 0: with 7 when all is fine, or 8 when with --bitcoin a proof is overdue
-  --no-limits            read files of any size. Without it one that would take too long is compared up to a limit, since it may be a stranger's: three million entries, a proof file of 256 MB, a million lines or 1 MB in one line, a log that unpacks to 1 GB, an entry of 64 MB
+  --no-limits            read files of any size. Without it one that would take too long is compared up to a limit, since it may be a stranger's: three million entries, a proof file of 256 MB, a million lines or 1 MB in one line, a log that unpacks to 1 GB, an entry of 64 MB, or 5 minutes of computing
   --max-age <24h>        QUIET (exit 9) when the newest receipt is older than that: minutes (90m), hours (24h) or days (7d). With --id and no log it asks the witness for the newest receipt alone, and says how many entries that one covers and when it came: what a timer needs
   --bitcoin              also compare the Bitcoin block with two block explorers
   --json                 the answer as JSON
@@ -368,7 +368,7 @@ async function run(args: WitnessCliArgs, io: WitnessCliIo): Promise<number> {
     }
     case "verify":
       if (pos.length !== 1) usage("verify takes one receipt file");
-      return await verify(pos[0]!, { entry: str("entry"), receipts: str("receipts"), noLimits, json, bitcoin, offline }, witness, io);
+      return await within(!noLimits, () => verify(pos[0]!, { entry: str("entry"), receipts: str("receipts"), noLimits, json, bitcoin, offline }, witness, io));
     case "batches":
       if (pos.length > 1) usage("batches takes one log, or none");
       return await batches(pos[0], json, witness, io);
@@ -782,6 +782,9 @@ export function checkFacts(r: FilesResult): Record<string, unknown> {
   };
 }
 
+// How much may be computed for a hint: the private folder can be a stranger's too.
+const HINT_MS = 20_000;
+
 async function check(paths: string[], o: CheckFlags, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
   const { json, ...q } = o;
   const r = paths.length === 0 ? await checkSilence({ id: o.id!, maxAgeMs: o.maxAgeMs!, witness: w, onWait: waiting(io) }) : await checkFiles({ ...q, paths, witness: w, onWait: waiting(io) });
@@ -789,7 +792,7 @@ async function check(paths: string[], o: CheckFlags, w: WitnessOptions, io: Witn
   else io.out(r.text + "\n" + ((r.verdict === "UNCHANGED" || r.verdict === "ERASED") && o.id === undefined ? "Checked under the ID kept beside the log. If you were given an ID earlier, check with --id.\n" : ""));
   let older: string[] = [];
   try {
-    if (r.exit !== EXIT.ok && o.id === undefined && o.from === undefined && paths.length === 1) older = olderFiles(paths[0]!);
+    if (r.exit !== EXIT.ok && o.id === undefined && o.from === undefined && paths.length === 1) older = await within(true, async () => olderFiles(paths[0]!), HINT_MS);
   } catch {
     /* only a hint, and the answer is out */
   }
@@ -837,21 +840,22 @@ async function batches(path: string | undefined, json: boolean, w: WitnessOption
 // The entry's bytes: given as text, from a file that holds just it, or found in the
 // log by what the receipt says of it (entry numbers run on across a log's files). Null when
 // the log says that its owner erased that entry.
-async function entryFrom(given: string, doc: { leaf_hash?: unknown; salt?: unknown; log_id?: unknown } | null, limits: boolean): Promise<Buffer | null> {
-  const logId = typeof doc?.log_id === "string" ? doc.log_id : "";
-  const isErased = (l: Buffer): boolean => readNotice(l, logId)?.some((e) => tagged(e.leaf) === doc?.leaf_hash) === true;
+async function entryFrom(given: string, doc: { entry?: unknown; leaf_hash?: unknown; salt?: unknown; log_id?: unknown } | null, limits: boolean): Promise<Buffer | null> {
   if (!existsSync(given)) {
-    if (/^\s*[{["]/.test(given)) return isErased(Buffer.from(given)) ? null : Buffer.from(given, "utf8");
+    if (/^\s*[{["]/.test(given)) return Buffer.from(given, "utf8");
     throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(given)}. --entry takes the entry's own line, a file with it, or the log.`);
   }
   const { hashes, first } = await readLog(given, true, limits);
-  const announced = hashes.notices(1, logId).some((e) => tagged(e.leaf) === doc?.leaf_hash);
-  if (hashes.length === 1 && !announced) return first!;
+  if (hashes.length === 1) return first!;
+  const logId = typeof doc?.log_id === "string" ? doc.log_id : "";
+  const n = typeof doc?.entry === "number" ? doc.entry : 0;
+  // What stands there is an erased entry only when it is the filler, and a later entry names it.
+  const gone = hashes.erasedAt(n - 1, 1, logId);
+  if (gone !== undefined && tagged(gone.leaf) === doc?.leaf_hash) return null;
   const salt = typeof doc?.salt === "string" && /^[0-9a-f]{64}$/.test(doc.salt) ? Buffer.from(doc.salt, "hex") : undefined;
-  if (salt !== undefined) for (let i = 0; i < hashes.length; i++) if (tagged(sealedLeaf(salt, hashes.at(i))) === doc?.leaf_hash) return entryAt(given, i, limits);
-  if (announced) return null;
+  if (salt !== undefined) for (let i = 0; i < hashes.length; pause(), i++) if (tagged(sealedLeaf(salt, hashes.at(i))) === doc?.leaf_hash) return entryAt(given, i, limits);
   if (salt === undefined) throw new WitnessLogError(EXIT.waiting, `NOT COMPARED: the receipt is sealed, so it can't be told which of the ${hashes.length} entries in ${quoted(given)} it is for. Ask for one that isn't, or check the whole log: chirindo witness check.`);
-  throw new WitnessLogError(EXIT.unreadable, `NOT FOUND: none of the ${hashes.length} entries in ${quoted(given)} is the one this receipt is for. It was changed or removed there, or it is in another of the log's files.`);
+  throw new WitnessLogError(EXIT.unreadable, `NOT FOUND: none of the ${hashes.length} entries in ${quoted(given)} is the one this receipt is for. It was changed or removed there, or it is in another of the log's files.${hashes.notices(1, logId).some((e) => e.entry === n) ? ` The log says that entry ${n} was erased: whether it was shows when the whole log is checked, with chirindo witness check.` : ""}`);
 }
 
 // The bytes of an entry of a file by its place from 0.

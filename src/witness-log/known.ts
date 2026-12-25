@@ -2,6 +2,7 @@
 // that was seen (docs/spec/witness-log-1.md section 6).
 
 import { followHandovers, handoverFault, keyAt, type KeyHistory } from "./handover.js";
+import { pause } from "./limit.js";
 import { HEADLESS_ORACLE, KEY_ID, type PinnedWitness } from "./pins.js";
 import { escaped, quoted } from "./say.js";
 import { allStrings, keyHash, objectHash, signatureHolds, type Strings } from "./signed.js";
@@ -64,6 +65,7 @@ export class KnownWitness {
   learn(statements: readonly unknown[]): Strings[] {
     const from = new Map<string, Strings[]>();
     for (const s of statements) {
+      pause();
       if (!allStrings(s)) continue;
       const of = from.get(s["from_key"] ?? "");
       if (of === undefined) from.set(s["from_key"] ?? "", [s]);
@@ -75,6 +77,7 @@ export class KnownWitness {
       const rows = from.get(key) ?? [];
       from.delete(key);
       for (const s of rows) {
+        pause(16);
         if (!this.pledged.has(keyHash(s["to_key"] ?? ""))) continue;
         const hash = objectHash(s);
         if (this.seen.has(hash) || handoverFault(s, this.pins.name) !== null) continue;
@@ -98,7 +101,12 @@ export class KnownWitness {
   learnGiven(statements: readonly unknown[]): WitnessLogError | null {
     const { pins, seen, pledged, made } = this;
     [this.seen, this.pledged] = [new Map(seen), new Set(pledged)];
-    this.learn(statements);
+    try {
+      this.learn(statements);
+    } catch (e) {
+      Object.assign(this, { pins, seen, pledged, made });
+      throw e;
+    }
     if (this.made?.conflict === undefined || made?.conflict !== undefined) return null;
     const { conflict } = this.made;
     Object.assign(this, { pins, seen, pledged, made });

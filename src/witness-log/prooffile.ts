@@ -8,13 +8,14 @@ import { createHash, type Hash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import type { WitnessReceipt } from "../witness.js";
 import { NOTICE_TYPE, addTo, readNotice, type Erased } from "./erased.js";
-import { Counted, TooMuch, chunksOf, openOrdinary } from "./files.js";
+import { Counted, TooMuch, chunksOf } from "./files.js";
+import { look, pause } from "./limit.js";
 import { FILE_TYPE, readFileLine, type FileStart } from "./partial.js";
 import { countOf } from "./receipt.js";
 import { inCommand, quoted } from "./say.js";
 import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, readingKeyLine, type LogHeader, type SaltNode } from "./seal.js";
 import { allStrings, isObject, objectHash, readJson, type Strings } from "./signed.js";
-import { EXIT, WitnessLogError, hashOf, makeFile, named, tooOld, type Identity, type Prefix } from "./state.js";
+import { EXIT, WitnessLogError, TooLong, hashOf, makeFile, named, openOrdinary, tooOld, type Identity, type Prefix } from "./state.js";
 
 const ANCHOR = "witness.anchor/1";
 const ANCHOR_PROOF = "witness.anchor-proof/1";
@@ -73,10 +74,12 @@ function* linesOf(path: string, limits: boolean, bad: OnFault = stop, all = new 
     let over = false; // in a line that is too long, up to its end
     if (limits && all.proofBytes + fstatSync(fd).size > MAX_FILE) bad(new TooMuch(`${name} holds more than 256 MB${all.proofBytes > 0 ? ", with the others that were read" : ""}`));
     for (const c of chunksOf(fd)) {
+      look();
       if ((all.proofBytes += c.length) > MAX_FILE && limits) return;
       const some = Buffer.concat([rest, c]);
       let at = 0;
       for (let nl = some.indexOf(10); nl >= 0; nl = some.indexOf(10, at)) {
+        pause(8);
         line++;
         if (++all.proofLines > MAX_LINES && limits) return bad(new TooMuch(`${name} holds more than a million lines${all.proofLines > line ? ", with the others that were read" : ""}`));
         if (limits && !over && nl - at > MAX_LINE) bad(new TooMuch(`${name} has more than 1 MB in line ${line}`));
@@ -206,24 +209,23 @@ export function evidenceBeside(log: string, limits = false, bad?: OnFault, all?:
   return existsSync(path) ? readEvidence(path, false, limits, bad, all) : null;
 }
 
-// The log that a proof file belongs to, from its first line; undefined without a file.
+// The log that a proof file belongs to, from its header, which is the first line unless somebody put
+// another one before it. Undefined without a file, or when it is empty.
 export function proofFileLogId(path: string): string | undefined {
   if (!existsSync(path)) return undefined;
-  const fd = openOrdinary(path);
-  let first: string;
-  try {
-    const b = Buffer.alloc(4096);
-    first = b.toString("utf8", 0, readSync(fd, b, 0, b.length, 0)).split("\n")[0]!;
-  } finally {
-    closeSync(fd);
+  let why: string | undefined;
+  for (const { text } of linesOf(path, true, () => {})) {
+    // A header names its keys, unless it is written with escapes. Any other line is for readEvidence.
+    if (text.trim() === "" || (why !== undefined && !text.includes("reading_key_sha256") && !text.includes("\\"))) continue;
+    try {
+      return logIdOf(checkHeader(readJson(text)));
+    } catch (e) {
+      const { message } = e as Error;
+      why ??= /^it |^the /.test(message) ? message : `it ${message}`;
+    }
   }
-  if (first === "") return undefined;
-  try {
-    return logIdOf(checkHeader(readJson(first)));
-  } catch (e) {
-    const { message: why } = e as Error;
-    throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} doesn't begin with a log's header (${/^it |^the /.test(why) ? why : `it ${why}`}). It is this log's proof file: restore it, or move it away if it is something else.`);
-  }
+  if (why === undefined) return undefined;
+  throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} has no line that is a log's header (its first: ${why}). It is this log's proof file: restore it, or move it away if it is something else.`);
 }
 
 const KEY_LINE = `{"type":"${READING_KEY_TYPE}"`;
