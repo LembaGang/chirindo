@@ -1477,6 +1477,8 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
   const wrongOrder = async (run: Run, order: readonly string[], why = "NOT CHECKED: the files look to be in the wrong order: in another order the entries fit the witness's receipts."): Promise<Run> => {
     const { facts, found, notes, place, signed } = asked ? (await inThe(order, { noAnchor: true })).seen : run.seen;
     const counts = found.filter((f) => ([EXIT.changed, EXIT.shorter, EXIT.erased] as number[]).includes(f.exit));
+    // That what comes before some entry doesn't count was said of the order given.
+    if (run.seen.place!.at.first > 1 && !counts.some((f) => f.exit === EXIT.shorter)) addAll(counts, run.seen.found.filter((f) => f.exit === EXIT.shorter));
     return { ...run, seen: { facts, place, ...(signed === undefined ? {} : { signed }), found: [{ exit: EXIT.usage, verdict: "NOT CHECKED", first: `${why} ${inOrder(order)}` }, ...counts], notes: notes.filter((n) => ERASED_NOTE.test(n)) } };
   };
   if (!found.some((f) => ([EXIT.readingKey, EXIT.shorter, EXIT.changed] as number[]).includes(f.exit))) {
@@ -1500,11 +1502,7 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
     if (to == null || to.changed || kept(to) <= 0 || facts.incomplete === true) continue;
     // No better than the order given.
     if (!place.changed && place.doubt === undefined && kept(to) <= kept(place)) continue;
-    const { seams, hashes } = run.all;
-    const { first } = to.at;
-    // Against what their names say, a receipt has to show each file where it stands then.
-    const reached = named !== null && same(paths, named) ? (from: number, end: number) => from === end || shows(facts, first + from, first + end - 1) : (from: number) => reaches(to.at) >= first + from;
-    const all = to.doubt === undefined && [0, ...seams].every((s, i) => reached(s, seams[i] ?? hashes.length) || (i === seams.length && order.at(-1) === home));
+    const all = to.doubt === undefined && run.all.seams.every((s, i) => reaches(to.at) >= to.at.first + s || (i === run.all.seams.length - 1 && order.at(-1) === home));
     if ((all && (home === undefined || order.at(-1) === home)) || (named !== null && same(order, named))) return wrongOrder(run, order);
     could ??= order;
   }
