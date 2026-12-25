@@ -449,7 +449,9 @@ describe("entries that contradict a receipt that the witness lists", () => {
         } else if (j.covered > 0) expect(r.code, why).toBe(10);
       } else if (j.erased.length > 0 && j.covered > 0) {
         seen.erased++;
-        expect(unasked ? [2, 3, 4, 6, 10, 11] : [10, 11, 12], why).toContain(r.code);
+        expect(unasked ? [2, 3, 4, 6, 10, 11] : [2, 3, 4, 6, 9, 10, 11, 12], why).toContain(r.code);
+        // What wasn't checked, or fits badly, comes before the erasure in the code, and the text still names it.
+        if (!unasked && ![10, 11, 12].includes(r.code)) expect(r.out, why).toMatch(/^(Apart from that: )?ERASED/m);
         // Whatever the answer is, and also when files whose contents were exchanged fit in another order.
         for (const n of j.erased) expect((r.json["erased"] as { entry: number }[] | undefined)?.some((e) => e.entry === n), why).toBe(true);
       }
