@@ -640,7 +640,7 @@ interface Name {
   date: string;
 }
 
-const COMPRESSED = /\.(gz|bz2|xz|zst)$/;
+export const COMPRESSED = /\.(gz|bz2|xz|zst)$/;
 
 function readName(log: string, file: string): Name | null {
   const base = basename(log);

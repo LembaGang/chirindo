@@ -4,6 +4,7 @@
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const disk = vi.hoisted(() => ({ full: null as null | ((what: string, args: unknown[]) => boolean) }));
@@ -254,3 +255,21 @@ it("a run that is stopped at any write while it takes in several rotated files l
     calm();
   }
 }, 120_000);
+
+it("an entry that is written into a file which was packed and deleted that moment is written again", async () => {
+  writeFileSync(log, "one\n");
+  expect((await run([log])).code).toBe(0);
+  let once = true;
+  disk.full = (what, [, bytes]) => {
+    if (once && what === "writeSync" && Buffer.isBuffer(bytes) && bytes.includes("mine")) {
+      once = false;
+      writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(log)));
+      rmSync(log);
+    }
+    return false;
+  };
+  expect((await run(["record", log, "mine"])).code).toBe(0);
+  expect(once).toBe(false);
+  expect(readFileSync(log, "utf8")).toContain("mine");
+  expect(await run(["check", `${log}.1.gz`, log])).toMatchObject({ code: 0, text: expect.stringContaining("entries 1 to 2 are what the witness saw") });
+}, 30_000);

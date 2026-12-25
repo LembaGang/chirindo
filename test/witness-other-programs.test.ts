@@ -6,10 +6,11 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, chmodSync, chownSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
-import { stateDirFor } from "../src/witness-log/state.js";
+import { EXIT, WitnessLogError, stateDirFor } from "../src/witness-log/state.js";
 import { CLI_ENTRY, TSX_LOADER_URL } from "./helpers.js";
 import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
 import { hurry } from "./witness-rotation-ways.js";
@@ -320,3 +321,77 @@ describe("the log is rotated just before the package writes its own line", () =>
     expect((await run(["check", `${log}-b`], { before: log })).text).toContain("the old log");
   }, 30_000);
 });
+
+describe("logrotate packs the older file at once (compress without delaycompress)", () => {
+  const rotateAndPack = (log: string): void => {
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, "");
+    writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(`${log}.1`)));
+    rmSync(`${log}.1`);
+  };
+  it("what a program writes to the file that is gone goes on record nowhere, and that is said", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    const said: string[] = [];
+    const l = await openWitnessedLog(log, { witness: w.opts, onNotice: (t) => void said.push(t) });
+    const p = await program(log);
+    await rest(700);
+    await p.write("two\n");
+    // Not looked at before it was packed: it is in the packed file.
+    rotateAndPack(log);
+    await p.write("lost\n");
+    await l.record("mine");
+    await p.write("lost too\n");
+    await rest(1_200);
+    await l.close();
+    expect(said.join("\n")).toContain("Lines were written to an older file of the log after it was packed or deleted.");
+    expect((await run([log])).code).toBe(0);
+    expect(await run(["check", `${log}.1.gz`, log])).toMatchObject({ code: 0, text: expect.stringContaining("entries 1 to 3 are what the witness saw") });
+  }, 30_000);
+
+  it("while it is being packed nothing more is read from it", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    const l = await LogWriter.open({ path: log, make: true, witness: w.opts, onNotice: () => {} });
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, "three\n");
+    appendFileSync(`${log}.1`, "two\n");
+    const packed = gzipSync(readFileSync(`${log}.1`));
+    writeFileSync(`${log}.1.gz`, packed.subarray(0, 9));
+    appendFileSync(`${log}.1`, "lost\n");
+    l.readNew();
+    expect(l.tree.size).toBe(1);
+    writeFileSync(`${log}.1.gz`, packed);
+    rmSync(`${log}.1`);
+    l.readNew();
+    expect(l.tree.size).toBe(3);
+    await l.cover();
+    l.close();
+    expect((await run(["check", `${log}.1.gz`, log])).code).toBe(0);
+  });
+});
+
+it("what is found while the files are being renamed is looked at again, and only then said", async () => {
+  const log = fresh();
+  writeFileSync(log, "one\n");
+  await run([log]);
+  renameSync(log, `${log}.1`);
+  writeFileSync(log, "two\n");
+  const p = LogWriter.prototype as unknown as { load: (...a: unknown[]) => unknown };
+  const { load } = p;
+  const wrong = (meanwhile: () => void): void => {
+    p.load = () => {
+      p.load = load;
+      meanwhile();
+      throw new WitnessLogError(EXIT.shorter, "SHORTER: said by the test");
+    };
+  };
+  try {
+    wrong(() => renameSync(`${log}.1`, `${log}.2`));
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 2 entries") });
+    wrong(() => {});
+    expect((await run([log])).code).toBe(11);
+  } finally {
+    p.load = load;
+  }
+}, 30_000);

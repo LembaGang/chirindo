@@ -17,7 +17,7 @@ import { buildCheckpointFromHead } from "../checkpoint.js";
 import { publicKeyFromPrivate } from "../vendor/recorder/index.js";
 import { NoList, WITNESS_POST_TIMEOUT_MS, fetchWitnessQuota, isWitnessAccountKey, receiptPages, witnessCheckpoint, type WitnessReceipt } from "../witness.js";
 import { clock, longAgo, sleep } from "./clock.js";
-import { Entries, EntrySplitter, byName, chunksOf, findEntry, entriesOf, fateOf, fileId, later, rotatedFiles, readable, startsWith, surelyOurs, unknownKind, type Rotated } from "./files.js";
+import { COMPRESSED, Entries, EntrySplitter, byName, chunksOf, findEntry, entriesOf, fateOf, fileId, later, rotatedFiles, readable, startsWith, surelyOurs, unknownKind, type Rotated } from "./files.js";
 import { extendsIn, oneHistory, type History } from "./history.js";
 import { KnownWitness, noKey } from "./known.js";
 import { Beside, byAge, wrongWay, type Reading } from "./rotation.js";
@@ -218,6 +218,8 @@ export function makeLog(path: string, last?: Stats): void {
 export const lateText = (file: string, path: string): string =>
   `Lines were still written to ${file} after the log had moved on. They have no receipts, and a check of all files reads CHANGED from there. Move them from there to the end of ${quoted(basename(path))}: then they get theirs. Make the program reopen its log at rotation.`;
 
+const LOST = "Lines were written to an older file of the log after it was packed or deleted. They are in no file any more, so they are lost, and not on record. Make the program reopen its log at rotation, and let logrotate pack each file one rotation later (delaycompress).";
+
 // The same after a rotation that made no new file, when that is certain: the file that was read
 // last is there under a name that rotation gives.
 export function makeAgain(path: string, last: Place, notice: (text: string) => void): void {
@@ -292,6 +294,12 @@ interface OldFile {
 //   byte, entries to `leaves`, `leaves` to the tree, the tree to every receipt.
 // - Before each receipt, the whole current file again, if any other program wrote to it
 //   since it was last compared.
+// The log's file and those beside it that may be older ones, by their names and numbers.
+const filesOf = (path: string): string => {
+  const now = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return JSON.stringify([now === undefined ? "" : fileId(now), ...rotatedFiles(path).map((f) => [f.path, f.id])]);
+};
+
 export class LogWriter {
   readonly dir: string;
   readonly tree: LogStore;
@@ -387,6 +395,7 @@ export class LogWriter {
       if (created && proofFor !== undefined && proofFor !== identity.logId) truncateSync(proofs);
       for (const until = clock() + HELD_MS; ; ) {
         const last = clock() >= until;
+        const files = filesOf(o.path);
         w = new LogWriter(o.path, dir, identity, created, notice, lock, choice !== undefined, o.ending === true);
         w.closedAt = readClosed(dir)?.entry || undefined;
         w.recovery = created ? aboutRecovery(identity, o.recovery) : null;
@@ -395,7 +404,10 @@ export class LogWriter {
           if (last) w.readNew();
           break;
         } catch (e) {
-          if (!(e instanceof NotNow) || last) throw e;
+          // What was found while they were being renamed says nothing.
+          const moved = e instanceof WitnessLogError && !(e instanceof NotNow) && filesOf(o.path) !== files;
+          if (moved && last) throw new NotNow(`NOT DONE: files of ${quoted(o.path)} were renamed or packed while they were read. Nothing was sent. Run this again in a moment.`, 0);
+          if (!(moved || e instanceof NotNow) || last) throw e;
           w.closeFiles();
           w = undefined;
           await sleep(100);
@@ -1055,7 +1067,9 @@ export class LogWriter {
     try {
       this.look(graceMs, into);
     } catch (e) {
-      throw (this.fault = lasting(e));
+      // What was found while they were being renamed says nothing.
+      const moved = e instanceof WitnessLogError && !(e instanceof ClosedLog) && statSync(this.path, { bigint: true, throwIfNoEntry: false })?.ino !== (this.next.at(-1)?.ino ?? this.ino);
+      throw (this.fault = lasting(moved ? new Reopen("The log's files were renamed or packed while they were read.") : e));
     }
   }
 
@@ -1067,20 +1081,32 @@ export class LogWriter {
       if (this.next.length === 0) return this.emptied();
     } else if (this.next.length === 0 && Number(st.size) === this.offset && st.ctimeNs !== this.readAt) this.compareAll(); // the same length and a new time: written over in place, or only touched
     const before = this.offset;
-    this.take();
+    const held = this.held();
+    if (held === "there") this.take();
     if (this.next.length === 0) return;
     if (this.offset > before) this.grewAt = clock();
     if (!into && this.next.length === 1 && fstatSync(this.next[0]!.fd).size === 0) return; // nothing to go on with yet
     // One that was saved anew, or deleted, holds nothing of the log any more.
-    if (graceMs > 0 && !(into && this.next[0]!.before !== "rotated") && this.mayGrow(graceMs)) return;
+    if (held !== "gone" && graceMs > 0 && !(into && this.next[0]!.before !== "rotated") && this.mayGrow(graceMs)) return;
+    if (held === "packing" && fstatSync(this.fd).nlink > 0) this.take();
     atOnce(this.replaced());
     if (this.next.length > 0) this.look(graceMs, into);
+  }
+
+  // What became of the current file. A line that is written to it once it was packed, or while it is, may be
+  // in no file at all afterwards, so it isn't read on then: what the packed one says counts.
+  private held(): "there" | "packing" | "gone" {
+    if (fstatSync(this.fd).nlink === 0) return "gone";
+    if (statSync(this.path, { bigint: true, throwIfNoEntry: false })?.ino === this.ino) return "there";
+    const all = rotatedFiles(this.path);
+    const name = all.find((f) => f.ino === this.ino)?.path;
+    return all.some((f) => COMPRESSED.test(f.path) && f.path.replace(COMPRESSED, "") === name) ? "packing" : "there";
   }
 
   // Whether the program that wrote the current file may not write to the next one yet.
   private mayGrow(graceMs: number): boolean {
     const now = clock();
-    if (now - Math.max(this.grewAt, this.next[0]!.at) < graceMs) return true;
+    if (now - Math.max(this.grewAt, this.next[0]!.at) < graceMs || !longAgo(fstatSync(this.fd).mtimeMs, graceMs)) return true;
     if (this.heldBy !== null && now - this.heldAt < 1_000) return true;
     this.heldBy = writerOf(fstatSync(this.fd));
     this.heldAt = now;
@@ -1204,21 +1230,25 @@ export class LogWriter {
     this.toldHeld = false;
     const from = this.ino;
     const since = fstatSync(this.fd, { bigint: true }).mtimeNs;
-    this.old.push({ fd: this.fd, offset: this.offset, until: clock() + WATCH_OLD_MS, told: false, foreign: this.foreign, start: this.place.start, atLine: this.atLine });
     const gone = fateOf(this.fd, this.path) === "gone";
-    yield* this.add(Entries.of(this.splitter.end()));
     const seg = this.segment;
+    const rest = yield* this.read();
+    rest.append(Entries.of(this.splitter.end()));
+    this.old.push({ fd: this.fd, offset: this.offset, until: clock() + WATCH_OLD_MS, told: false, foreign: this.foreign, start: this.place.start, atLine: this.atLine });
     this.openFile(fd);
     this.place.next.shift();
     const now = yield* this.whole();
-    let packed = false;
+    let packed: Entries | undefined;
     if (gone && seg.length > 0) {
       const beside = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== this.ino));
       const readings = yield* beside.readings(now, false, null, [], 0n);
       if (readings.length > 1 || (readings[0]?.fresh.length ?? 0) > 1) this.unsure(beside, readings, now);
-      packed = readings[0]?.fresh.length === 1;
+      const one = readings[0]?.fresh[0];
+      packed = one && beside.entries(one)!.slice(seg.length);
+      if (packed !== undefined && packed.length < rest.length) this.onNotice(LOST);
     }
-    if (before !== "rotated" && !packed) {
+    if (packed !== undefined || before === "rotated") yield* this.add(packed ?? rest);
+    else {
       // The file was written anew under the same name, as an editor or `sed -i` does it,
       // or removed. Was the log edited?
       const same = this.same(now);
@@ -1228,6 +1258,7 @@ export class LogWriter {
         return this.save();
       }
       if (seg.length > 0 && (gone || this.looksEdited(now))) this.differs(now);
+      yield* this.add(rest);
     }
     // Rotated more than once between two looks: another file was written since, and was never
     // seen at the log's path.
@@ -1246,7 +1277,7 @@ export class LogWriter {
     this.old = this.old.filter((o) => {
       if (!o.told && fstatSync(o.fd).size > o.offset) {
         o.told = true;
-        this.onNotice(lateText("the older file", this.path));
+        this.onNotice(fstatSync(o.fd).nlink === 0 ? LOST : lateText("the older file", this.path));
       }
       if (o.foreign || (clock() < o.until && !o.told)) return true;
       closeSync(o.fd);
@@ -1572,6 +1603,7 @@ export function appendLine(path: string, line: Buffer, last = true): number {
       throw new Error(`NOT RECORDED: the entry could not be written to ${quoted(path)} (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}).${half}`);
     }
     fsyncSync(fd);
+    if (fstatSync(fd).nlink === 0) throw new NotNow(`NOT RECORDED: ${quoted(path)} was packed or deleted at the very moment at which the entry was written to it. Run this again.`, LINE_MS);
     return bytes.length;
   } finally {
     closeSync(fd);
