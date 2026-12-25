@@ -326,7 +326,7 @@ have written behind it: `record` says that the entry was not recorded, and the p
 
 **Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. While the log is
 watched, the renamed file is read on until it has been quiet for five seconds and no process is seen that has it open for writing, wherever it was moved, and no other
-file is. Until then nothing in the new file gets a receipt: one receipt can't cover its lines and leave out later ones of the old file. A command waits up to 12 seconds for that, says which process it is, and ends with 5. A program
+file is. Until then nothing in the new file gets a receipt: one receipt can't cover its lines and leave out later ones of the old file. A command waits for that, up to 12 seconds, or 25 with `record`, says which process it is, and ends with 5. A program
 of another user or in another container isn't seen: there the five seconds have to do. A rotation that nothing watched is followed when it is certain which file was read last (`agent.log.1`,
 `agent-20261222.log`, gzipped too, also in a folder beside the log). A file and its packed copy (`gzip -k`, or a packer that is still at work) count as one. When other files may have come in between, or
 two look the same, it stops, sends nothing, and prints the command for each way it can have been, with what has to be true for it: run the one
