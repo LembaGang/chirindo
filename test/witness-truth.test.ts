@@ -435,15 +435,15 @@ describe("entries that contradict a receipt that the witness lists", () => {
         const falseKey = rows.some((x) => JSON.stringify(x).includes(sha256("false").toString("hex")));
         if (j.covered > 0 && falseKey && r.code === 11) expect(r.first, why).toMatch(/where these entries begin isn't certain\. .* If it is entry 1, something in .* was changed/);
         else if (j.covered > 0 && unasked && through !== undefined) {
-          expect([2, 3, 4, 6, 10, 11, 12], why).toContain(r.code);
+          // Nothing then sounds like an erasure and no more (spec section 8).
+          expect([2, 3, 4, 6, 10, 11], why).toContain(r.code);
           for (const n of j.erased) expect((r.json["erased"] as { entry: number }[]).some((e) => e.entry === n), why).toBe(true);
         } else if (j.covered > 0) expect(r.code, why).toBe(10);
       } else if (j.erased.length > 0 && j.covered > 0) {
         seen.erased++;
-        // Files whose contents were exchanged fit in another order, which is named and isn't checked.
-        const exchanged = /the files don't fit as they were given, and each by itself does\..* Name them oldest first, so: /.test(r.out);
-        expect(unasked ? [2, 3, 4, 6, 10, 11, 12] : exchanged ? [4, 10, 11, 12] : [10, 11, 12], why).toContain(r.code);
-        if (unasked || (r.code === 12 && r.first.startsWith("ERASED:"))) for (const n of j.erased) expect((r.json["erased"] as { entry: number }[]).some((e) => e.entry === n), why).toBe(true);
+        expect(unasked ? [2, 3, 4, 6, 10, 11] : [10, 11, 12], why).toContain(r.code);
+        // Whatever the answer is, and also when files whose contents were exchanged fit in another order.
+        for (const n of j.erased) expect((r.json["erased"] as { entry: number }[] | undefined)?.some((e) => e.entry === n), why).toBe(true);
       }
       if (r.json["first"] === 1 && j.covered > 0 && j.empty.length > 0 && !mute.endsWith("checkpoints")) {
         seen.empty++;

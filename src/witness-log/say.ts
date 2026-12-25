@@ -13,18 +13,30 @@ export const escaped = (text: string): string => text.replace(ODD, units);
 // the tool's own words: on one line, in quotes that it can't end, and cut.
 export const quoted = (v: unknown): string => quotedTo(200, v);
 export function quotedTo(most: number, v: unknown): string {
-  const all = String(v);
+  // What isn't text or a number may not even say what it is as text.
+  const all = typeof v === "object" && v !== null ? "(no text)" : String(v);
   const text = escaped(all.slice(0, most));
   const cut = all.length > most ? `... (${all.length} characters)` : "";
   if (!text.includes('"')) return `"${text}"${cut}`;
   return text.includes("'") ? `"${text.replace(/["\\]/g, "\\$&")}"${cut}` : `'${text}'${cut}`;
 }
 
-// A name in a command that is printed to be copied: as it is when a shell takes it as one
-// plain word, else in quotes that a shell doesn't look into.
+// A file's name in a command that is printed to be copied. Every character in it is one that a shell
+// can only take for text; it is quoted when it holds a space. For any other name stands a word that
+// starts nothing and finds no file, and that says what to do.
 export function inCommand(name: string): string {
-  if (/^[\w@%+=:,./][\w@%+=:,./-]*$/.test(name)) return name;
-  return escaped(name) === name ? `'${name.replace(/'/g, `'\\''`)}'` : quoted(name);
+  if (!plainName(name)) return `RENAME-FIRST_${name.replace(/[^\w.-]/g, "_").slice(0, 80)}`;
+  const n = name.startsWith("-") ? `./${name}` : name;
+  return BARE.test(n) ? n : WIN ? `"${n}"` : `'${n}'`;
+}
+const WIN = process.platform === "win32";
+const BARE = /^[\w@%+=:,./-]+$/;
+export const plainName = (name: string): boolean => (WIN ? /^[\p{L}\p{M}\p{N} _@+=:,./#~()\\-]+$/u : /^[\p{L}\p{M}\p{N} _@%+=:,./#~()-]+$/u).test(name);
+
+// The same for what is no file: an address, or a name that whoever checks gave.
+export function wordInCommand(text: string): string {
+  if (BARE.test(text)) return text;
+  return escaped(text) === text ? `'${text.replace(/'/g, `'\\''`)}'` : "LEFT-OUT";
 }
 
 // What an answer that ended early begins with, when it doesn't say so itself.
@@ -60,7 +72,7 @@ export function conclude<V extends string>(found: readonly Finding<V>[], notes: 
   for (const [i, f] of order.entries()) {
     if (i === 0) lines.push(f.first);
     else if (order.findIndex((g) => g.first === f.first) === i) lines.push(`Apart from that: ${f.first}`);
-    lines.push(...(f.more ?? []));
+    for (const m of f.more ?? []) lines.push(m);
   }
   const { exit, verdict } = order[0]!;
   return { exit, verdict, text: [...lines, ...notes].join("\n") };

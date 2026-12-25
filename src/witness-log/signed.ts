@@ -2,7 +2,7 @@
 // every member but the signature, as 128 lowercase hex characters.
 
 import { createHash, createPublicKey, sign as edSign, verify as edVerify, type KeyObject } from "node:crypto";
-import { base64UrlNoPad, jcsBytes, strictJsonParse } from "../vendor/recorder/index.js";
+import { base64UrlNoPad, findDuplicateMember, jcsBytes } from "../vendor/recorder/index.js";
 import { witnessPubFromRaw } from "../witness.js";
 import { tagged } from "./tree.js";
 
@@ -40,12 +40,37 @@ export function allStrings(v: unknown): v is Strings {
   return isObject(v) && Object.entries(v).every(([k, x]) => typeof x === "string" && !HALF.test(x) && !HALF.test(k));
 }
 
+// Deeper than any object of this format, and than any that a later version may make (spec section 0).
+const MAX_DEPTH = 16;
+
+// JSON that somebody else wrote comes in here and nowhere else, before anything is done with it: what
+// this returns can be hashed, walked, sorted and printed. Throws a few words on why it can't be used.
+export function readJson(text: string): unknown {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    throw new Error("is not JSON");
+  }
+  if (findDuplicateMember(text) !== null) throw new Error("names a member twice, so it could be read in two ways");
+  const look = (x: unknown, depth: number): void => {
+    if (typeof x === "string" && HALF.test(x)) throw new Error("holds half of a character");
+    if (typeof x === "number" && !Number.isSafeInteger(x)) throw new Error("holds a number that isn't a whole one, or is too large to be kept exactly");
+    if (typeof x !== "object" || x === null) return;
+    if (depth === MAX_DEPTH) throw new Error(`holds more than ${MAX_DEPTH} levels`);
+    if (!Array.isArray(x)) for (const k in x) if (HALF.test(k)) throw new Error("holds half of a character");
+    for (const y of Array.isArray(x) ? x : Object.values(x)) look(y, depth + 1);
+  };
+  look(v, 0);
+  return v;
+}
+
 // An entry that is a JSON object of this type, or of any that begins with it when it ends in
-// a dot. Null for every other entry, and for one that names a member twice.
+// a dot. Null for every other entry, and for one that can't be used.
 export function readLine(entry: Buffer, type: string): Record<string, unknown> | null {
   if (!entry.includes(type)) return null;
   try {
-    const v = strictJsonParse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(entry));
+    const v = readJson(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(entry));
     if (!isObject(v) || typeof v["type"] !== "string") return null;
     return v["type"] === type || (type.endsWith(".") && v["type"].startsWith(type)) ? v : null;
   } catch {

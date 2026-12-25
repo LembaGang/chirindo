@@ -99,10 +99,12 @@ export class SaltSource {
   readonly nodes: SaltNode[] = [];
 
   constructor(nodes: Iterable<SaltNode>, bad: (e: Error) => void = (e) => { throw e; }) {
+    // Honest keys lie apart, or are the same. How much is computed to compare others has an end.
+    let hashes = 500_000;
     for (const n of [...nodes].sort((a, b) => a.from - b.from || b.entries - a.entries)) {
       const last = this.nodes.at(-1);
       if (last === undefined || n.from >= last.from + last.entries) this.nodes.push(n);
-      else if (!below(last, n.from, n.entries).equals(n.key)) bad(new Error(`the reading keys given for entry ${n.from} contradict each other`));
+      else if ((hashes -= Math.log2(last.entries / n.entries)) < 0 || !below(last, n.from, n.entries).equals(n.key)) bad(new Error(`the reading keys given for entry ${n.from} contradict each other`));
     }
   }
 

@@ -11,7 +11,7 @@ import { compareWithBitcoin } from "./bitcoin.js";
 import { checkFiles, checkSilence, flagsFor, tooMuchFor, unusable, witnessNamed, type FilesResult } from "./check.js";
 import { erase } from "./erase.js";
 import { REASONS, keyLines, readNotice } from "./erased.js";
-import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
+import { Counted, EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
 import { LogWriter, NOT_RECORDED, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
@@ -738,7 +738,7 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   const known = (starts[0] ?? start) === 0; // where every older file begins
   const gone = starts.length + 1 - files.length;
   const large = [proofFileLimit(itself ? proofFileFor(path) : out), tooMuchFor(countOf(last), ev)];
-  const count = { entries: 0, unpacked: 0 };
+  const count = new Counted();
   for (const f of files) large.push(await readLog(f, false, true, count).then(() => null, (e: unknown) => (e instanceof TooMuch ? e : null)));
   io.err(
     (a.kind === "none" && !has ? `No Bitcoin proof for the newest receipt now: ${a.why}.\n` : "") +

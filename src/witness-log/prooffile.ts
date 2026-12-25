@@ -6,15 +6,14 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, statSync, truncateSync } from "node:fs";
 import { createHash, type Hash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { findDuplicateMember } from "../vendor/recorder/index.js";
 import type { WitnessReceipt } from "../witness.js";
 import { NOTICE_TYPE, addTo, firstFrom, inOrder, keyLines, readNotice, type Erased } from "./erased.js";
-import { TooMuch, chunksOf, openOrdinary } from "./files.js";
+import { Counted, TooMuch, chunksOf, openOrdinary } from "./files.js";
 import { FILE_TYPE, readFileLine, type FileStart } from "./partial.js";
 import { countOf } from "./receipt.js";
 import { inCommand, quoted } from "./say.js";
 import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, type LogHeader, type SaltNode } from "./seal.js";
-import { isObject, type Strings } from "./signed.js";
+import { allStrings, isObject, objectHash, readJson, type Strings } from "./signed.js";
 import { EXIT, WitnessLogError, hashOf, makeFile, writeOver, type Identity, type Prefix } from "./state.js";
 
 const ANCHOR = "witness.anchor/1";
@@ -22,22 +21,30 @@ const ANCHOR_PROOF = "witness.anchor-proof/1";
 const HANDOVER = "witness.key-handover/1";
 const RECEIPT = "witness.checkpoint/1";
 type Row = Record<string, unknown>;
+// How many signatures a line of each kind holds.
+const SIGNATURES = new Map<unknown, number>([[RECEIPT, 1], [READING_KEY_TYPE, 1], [NOTICE_TYPE, 1], [ANCHOR, 1], [ANCHOR_PROOF, 2], [HANDOVER, 2]]);
 
 export const proofFileFor = (log: string): string => `${resolve(log)}.witness`;
 // The same from the log's private folder.
 export const proofFileOf = (dir: string): string => join(dirname(dirname(dir)), `${basename(dir)}.witness`);
 
+// A Bitcoin proof as it is read: of this shape, and checked where it is used (receipt.ts).
+export interface AnchorProof extends Row {
+  receipt: WitnessReceipt;
+  batch: Strings;
+}
+
 // What a proof file holds. The receipts and proofs aren't checked yet; the reading keys are.
 export interface Evidence {
   header?: LogHeader | undefined;
   receipts: WitnessReceipt[];
-  proofs: Row[];
-  handovers: Row[];
+  proofs: AnchorProof[];
+  handovers: Strings[];
   // Two contradicting statements of the witness's own record.
   statements: Strings[];
   files: FileStart[];
   keys: SaltNode[];
-  keyLines: number; // how many lines gave them, each with a signature
+  signed: number; // how many signatures there are in it
   // The entries that the copies of notices name, which stand where a key was.
   erased: Map<number, Erased>;
   // The last entry that the keys and those copies reach.
@@ -47,7 +54,9 @@ export interface Evidence {
 const MAX_FILE = 256 << 20;
 const MAX_LINE = 1 << 20;
 const MAX_LINES = 1_000_000;
-// Lines, and receipts, whose signature is wrong: each takes time to find out.
+// Each signature takes time to check, about as much as fifteen entries.
+export const MAX_SIGNED = 200_000;
+// Lines, and receipts, whose signature is wrong.
 export const MAX_FAULTS = 1_000;
 
 // Told of a line that can't be used, or that the rest isn't read. Reading goes on when it returns.
@@ -58,27 +67,27 @@ const stop: OnFault = (e) => {
 
 // The lines of a file that somebody handed over, each with its number, and whether it ends
 // with a newline. One at a time: many small lines take many times the file's size in memory.
-function* linesOf(path: string, limits: boolean, bad: OnFault = stop): Generator<{ text: string; line: number; ended: boolean }> {
+function* linesOf(path: string, limits: boolean, bad: OnFault = stop, all = new Counted()): Generator<{ text: string; line: number; ended: boolean }> {
   const name = quoted(path);
   const fd = openOrdinary(path);
   try {
     let rest = Buffer.alloc(0);
     let line = 0;
-    let size = 0;
     let over = false; // in a line that is too long, up to its end
-    if (limits && fstatSync(fd).size > MAX_FILE) bad(new TooMuch(`${name} holds more than 256 MB`));
+    if (limits && all.proofBytes + fstatSync(fd).size > MAX_FILE) bad(new TooMuch(`${name} holds more than 256 MB${all.proofBytes > 0 ? ", with the others that were read" : ""}`));
     for (const c of chunksOf(fd)) {
-      if (limits && (size += c.length) > MAX_FILE) return;
-      const all = Buffer.concat([rest, c]);
+      if ((all.proofBytes += c.length) > MAX_FILE && limits) return;
+      const some = Buffer.concat([rest, c]);
       let at = 0;
-      for (let nl = all.indexOf(10); nl >= 0; nl = all.indexOf(10, at)) {
-        if (++line > MAX_LINES && limits) return bad(new TooMuch(`${name} holds more than a million lines`));
+      for (let nl = some.indexOf(10); nl >= 0; nl = some.indexOf(10, at)) {
+        line++;
+        if (++all.proofLines > MAX_LINES && limits) return bad(new TooMuch(`${name} holds more than a million lines${all.proofLines > line ? ", with the others that were read" : ""}`));
         if (limits && !over && nl - at > MAX_LINE) bad(new TooMuch(`${name} has more than 1 MB in line ${line}`));
-        else if (!over) yield { text: all.toString("utf8", at, nl), line, ended: true };
+        else if (!over) yield { text: some.toString("utf8", at, nl), line, ended: true };
         over = false;
         at = nl + 1;
       }
-      rest = over ? Buffer.alloc(0) : all.subarray(at);
+      rest = over ? Buffer.alloc(0) : some.subarray(at);
       if (limits && rest.length > MAX_LINE) {
         bad(new TooMuch(`${name} has more than 1 MB in line ${line + 1}`));
         over = true;
@@ -105,29 +114,39 @@ export function proofFileLimit(path: string): TooMuch | null {
 // Reads a proof file, one that somebody handed over (`given`), or the one beside a log, which
 // a program may be writing at this moment: there the last line may be half written. `limits`:
 // it may be a stranger's. A check gives `bad`: a line that can't be used is then told, and all
-// the others count.
-export function readEvidence(path: string, given: boolean, limits = true, bad: OnFault = stop): Evidence {
-  const out: Evidence = { receipts: [], proofs: [], handovers: [], statements: [], files: [], keys: [], keyLines: 0, erased: new Map(), keysThrough: 0 };
+// the others count. `all`: what was read of other files so far.
+export function readEvidence(path: string, given: boolean, limits = true, bad: OnFault = stop, all = new Counted()): Evidence {
+  const out: Evidence = { receipts: [], proofs: [], handovers: [], statements: [], files: [], keys: [], signed: 0, erased: new Map(), keysThrough: 0 };
   const name = quoted(path);
+  const unreadable = (line: number, why: string): WitnessLogError => new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} ${why}.`);
   // Each once, though its proof holds it too. By all that it says: anybody can copy a signature.
   const have = new Set<string>();
-  const take = (r: object): void => {
-    const all = JSON.stringify(Object.entries(r).sort(([a], [b]) => (a < b ? -1 : 1)));
-    if (have.has(all)) return;
-    have.add(all);
-    out.receipts.push(r as WitnessReceipt);
+  const take = (r: Strings): void => {
+    const hash = objectHash(r);
+    if (have.has(hash)) return;
+    have.add(hash);
+    out.receipts.push(r);
   };
   const read = (text: string, line: number, ended: boolean): void => {
     if (text.trim() === "") return;
     let v: unknown;
     try {
-      v = JSON.parse(text);
-    } catch {
+      v = readJson(text);
+    } catch (e) {
+      const { message: why } = e as Error;
       if (!ended && !given) return;
+      if (why !== "is not JSON") throw unreadable(line, why);
       throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} is damaged${ended ? "" : ": the file was cut short"}. ${given ? "Ask for it again." : `If this is your own log, move the file away and run chirindo witness on the log: it is made again.`}`);
     }
-    if (!isObject(v)) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} is not JSON of the kind this file holds.`);
-    if (findDuplicateMember(text) !== null) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} names a member twice, so it could be read in two ways.`);
+    if (!isObject(v)) throw unreadable(line, "is not JSON of the kind this file holds");
+    const signatures = SIGNATURES.get(v["type"]) ?? 0;
+    out.signed += signatures;
+    if ((all.signed += signatures) > MAX_SIGNED && limits) throw new TooMuch(`there are more than ${MAX_SIGNED} signatures up to this place in ${name}`);
+    // From here on a line has the shape of its kind, or it isn't used.
+    const text1 = (o: unknown, what: string): Strings => {
+      if (!allStrings(o)) throw unreadable(line, `holds ${what} with a member that isn't text`);
+      return o;
+    };
     switch (v["type"]) {
       case HEADER_TYPE:
         if (out.header !== undefined) break;
@@ -138,31 +157,31 @@ export function readEvidence(path: string, given: boolean, limits = true, bad: O
         }
         break;
       case RECEIPT:
-        take(v);
+        take(text1(v, "a receipt"));
         break;
       case ANCHOR_PROOF:
-        if (!isObject(v["receipt"])) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} holds a Bitcoin proof without its receipt.`);
-        out.proofs.push(v);
-        take(v["receipt"]);
+        if (!isObject(v["receipt"])) throw unreadable(line, "holds a Bitcoin proof without its receipt");
+        take(text1(v["receipt"], "a receipt"));
+        text1(v["batch"], "a batch");
+        out.proofs.push(v as AnchorProof);
         break;
       case READING_KEY_TYPE:
         if (out.header === undefined) throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${name} holds a reading key without the header it belongs to before it. Ask the log's owner for the whole file.`);
         try {
-          out.keys.push(...checkReadingKeyLine(v, out.header));
+          for (const k of checkReadingKeyLine(v, out.header)) out.keys.push(k);
         } catch (e) {
           throw new WitnessLogError(EXIT.readingKey, `NOT CHECKED: ${name} line ${line}: ${(e as Error).message}. Ask the log's owner for the file again.`);
         }
-        out.keyLines++;
         out.keysThrough = Math.max(out.keysThrough, Number(v["through"]));
         break;
       case NOTICE_TYPE:
         if (out.header !== undefined) addTo(out.erased, readNotice(Buffer.from(text), logIdOf(out.header)) ?? []);
         break;
       case HANDOVER:
-        out.handovers.push(v);
+        out.handovers.push(text1(v, "a key change"));
         break;
       case ANCHOR:
-        out.statements.push(v as Strings);
+        out.statements.push(text1(v, "a batch"));
         break;
       case FILE_TYPE: {
         const f = readFileLine(v);
@@ -172,13 +191,13 @@ export function readEvidence(path: string, given: boolean, limits = true, bad: O
       default: // a kind that this version doesn't know
     }
   };
-  let faults = 0;
-  for (const { text, line, ended } of linesOf(path, limits, bad)) {
-    if (limits && faults > MAX_FAULTS) return bad(new TooMuch(`${name} has more than ${MAX_FAULTS} lines that can't be used`)), out;
+  for (const { text, line, ended } of linesOf(path, limits, bad, all)) {
+    if (limits && all.faults > MAX_FAULTS) return bad(new TooMuch(`${name} has more than ${MAX_FAULTS} lines that can't be used`)), out;
     try {
       read(text, line, ended);
     } catch (e) {
-      faults++;
+      if (e instanceof TooMuch) return bad(e), out;
+      all.faults++;
       bad(e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} can't be read (${quoted((e as Error).message)}).`));
     }
   }
@@ -187,9 +206,9 @@ export function readEvidence(path: string, given: boolean, limits = true, bad: O
 }
 
 // The one beside a log. Null when there is none.
-export function evidenceBeside(log: string, limits = false, bad?: OnFault): Evidence | null {
+export function evidenceBeside(log: string, limits = false, bad?: OnFault, all?: Counted): Evidence | null {
   const path = proofFileFor(log);
-  return existsSync(path) ? readEvidence(path, false, limits, bad) : null;
+  return existsSync(path) ? readEvidence(path, false, limits, bad, all) : null;
 }
 
 // The log that a proof file belongs to, from its first line; undefined without a file.
@@ -205,9 +224,10 @@ export function proofFileLogId(path: string): string | undefined {
   }
   if (first === "") return undefined;
   try {
-    return logIdOf(checkHeader(JSON.parse(first)));
+    return logIdOf(checkHeader(readJson(first)));
   } catch (e) {
-    throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} doesn't begin with a log's header (${e instanceof SyntaxError ? "it is not JSON" : (e as Error).message}). It is this log's proof file: restore it, or move it away if it is something else.`);
+    const { message: why } = e as Error;
+    throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} doesn't begin with a log's header (${/^it |^the /.test(why) ? why : `it ${why}`}). It is this log's proof file: restore it, or move it away if it is something else.`);
   }
 }
 

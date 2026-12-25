@@ -137,16 +137,17 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       if (command === undefined) continue;
       // What the line says has to be so, and not only what its command names.
       const says = /^If (.*?) holds? the log's entries/.exec(l)?.[1];
+      const move = /move (.*?) to another folder/.exec(l)?.[1];
+      const away = [...(move ?? "").matchAll(/"([^"]+)"/g)].map((m) => join(dir, m[1]!));
       // One file that says exactly what the true one says puts the same on record: named in its place, it is right too.
+      // What is to be moved away then is neither of the two.
       const [only, twin] = [/--rotated (\S+)$/.exec(command)?.[1], since.length === 1 ? since[0] : undefined];
-      if (only !== undefined && twin !== undefined && command.split("--rotated").length === 2 && [only, twin].every((f) => forms(f).length > 0) && textOf(forms(only)[0]!) === textOf(forms(twin)[0]!)) return { command, away: [] };
+      if (only !== undefined && twin !== undefined && command.split("--rotated").length === 2 && [only, twin].every((f) => forms(f).length > 0) && textOf(forms(only)[0]!) === textOf(forms(twin)[0]!) && !away.some((f) => [plain(only), twin].includes(plain(f)))) return { command, away };
       if (says !== undefined && [...says.matchAll(/"([^"]+)"/g)].map((m) => plain(join(dir, m[1]!))).join() !== since.join()) continue;
       const named = [...command.matchAll(/--rotated (\S+)/g)].map((m) => plain(m[1]!));
       const fresh = named.filter((f) => since.includes(f));
       const known = named.filter((f) => !since.includes(f));
       const right = fresh.join() === since.join() && named.join() === [...known, ...fresh].join() && known.every((f) => all.includes(f)) && known.join() === all.filter((f) => known.includes(f)).join();
-      const move = /move (.*?) to another folder/.exec(l)?.[1];
-      const away = [...(move ?? "").matchAll(/"([^"]+)"/g)].map((m) => join(dir, m[1]!));
       if (right && !away.some((f) => since.includes(plain(f)))) return { command, away };
       if (since.length === 0 && named.length === 0 && move !== undefined) return { command, away };
     }

@@ -345,7 +345,9 @@ it("an announcement in a file that was named too early is found all the same", a
   const [a, b] = [put(dir, "agent.log.2", "start\nok\nstart\n"), put(dir, "agent.log.1", `${filler(12)}\n`)];
   const c = put(dir, "agent.log", `${String(l.entries[4])}\n`, [...proofRows(l, rs, erased), fileLine(l.tree, 4, "agent.log.1"), fileLine(l.tree, 5, "agent.log")]);
   const x = await cli(["check", c, b, a], { id: l.id, receipts: `${c}.witness` }, w, signer);
-  expect(x, x.out).toMatchObject({ code: 2, first: expect.stringContaining(`oldest first, so: ${a} ${b} ${c}`) });
+  // What the files say in the right order comes first.
+  expect(x, x.out).toMatchObject({ code: 12, first: expect.stringMatching(/^ERASED: the log's owner removed what entry 4 said\./) });
+  expect(x.out).toContain(`oldest first, so: ${a} ${b} ${c}`);
 });
 
 it("a damaged file is named beside a change that it could explain, whatever part is asked for", async () => {

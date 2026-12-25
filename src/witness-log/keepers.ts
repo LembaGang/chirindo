@@ -11,8 +11,8 @@
 import { findDuplicateMember } from "../vendor/recorder/index.js";
 import { createHash, verify as cryptoVerify } from "node:crypto";
 import { witnessPubFromRaw } from "../witness.js";
-import { checkFiles, spans, type CheckRequest, type FilesResult } from "./check.js";
-import { EntrySplitter, limitsOf, piecesOf, readOrdinary } from "./files.js";
+import { checkFiles, spans, withoutProofFile, type CheckRequest, type FilesResult } from "./check.js";
+import { Counted, EntrySplitter, limitsOf, piecesOf, readOrdinary } from "./files.js";
 import { readOts } from "./ots.js";
 import { countOf } from "./receipt.js";
 import { conclude, quoted, refused, type Finding } from "./say.js";
@@ -42,13 +42,16 @@ export interface TrustNotchProof {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
+// Their service sends text and numbers in these places. Anything else can't be used.
+const word = (x: unknown): string => (typeof x === "string" || typeof x === "number" ? String(x) : "");
+
 // A full proof (GET /v1/logs/{id}/proof) or the answer to POST /v1/logs. Undefined
 // when it is neither.
 export function readTrustNotch(v: unknown): TrustNotchProof | undefined {
   if (!isObj(v)) return undefined;
   if (typeof v["receipt_signature"] === "string" && typeof v["content_hash"] === "string") {
     return {
-      id: String(v["id"]), account: typeof v["account_id"] === "string" ? v["account_id"] : undefined, contentHash: v["content_hash"], createdAt: String(v["created_at"]),
+      id: word(v["id"]), account: typeof v["account_id"] === "string" ? v["account_id"] : undefined, contentHash: v["content_hash"], createdAt: word(v["created_at"]),
       signature: Buffer.from(v["receipt_signature"], "base64").toString("hex"), keyId: Number(v["receipt_key_id"]),
     };
   }
@@ -58,9 +61,9 @@ export function readTrustNotch(v: unknown): TrustNotchProof | undefined {
   const i = v["inclusion"];
   const a = v["anchor"];
   return {
-    id: String(e["id"]), account: String(e["account_id"]), contentHash: e["content_hash"], createdAt: String(e["created_at"]), signature: String(r["signature"]), keyId: Number(r["key_id"]),
+    id: word(e["id"]), account: word(e["account_id"]), contentHash: e["content_hash"], createdAt: word(e["created_at"]), signature: word(r["signature"]), keyId: Number(r["key_id"]),
     batch: isObj(i) && Array.isArray(i["audit_path"])
-      ? { index: Number(i["leaf_index"]), size: Number(i["tree_size"]), root: String(i["merkle_root"]), path: i["audit_path"].map(String), ots: isObj(a) && typeof a["ots_proof"] === "string" ? a["ots_proof"] : null }
+      ? { index: Number(i["leaf_index"]), size: Number(i["tree_size"]), root: word(i["merkle_root"]), path: i["audit_path"].map(word), ots: isObj(a) && typeof a["ots_proof"] === "string" ? a["ots_proof"] : null }
       : undefined,
   };
 }
@@ -154,11 +157,15 @@ function hasFraction(json: string): boolean {
   return false;
 }
 
+// A member that TrustNotch never saw, by its name; or one that looks like TrustNotch's own answer. When
+// that verifies, only what it holds beside its format was never seen, and otherwise all of it.
+type Unseen = string | { name: string; answer: TrustNotchProof; extra: string[] };
+
 // What an entry may have been sent to TrustNotch as.
 interface Sent {
   hash: string;
   // The members of the entry that were not in it.
-  unseen: string[];
+  unseen: Unseen[];
   // When that content says it was made, if it says.
   time?: string | undefined;
 }
@@ -193,8 +200,8 @@ function readEntry(line: Buffer): { sent: Sent[]; held: TrustNotchProof[] } {
   };
   walk(entry, 0);
   if (hasFraction(text)) return { sent, held };
-  const beside = (o: Obj, seen: string, prefix = ""): string[] => Object.keys(o).filter((k) => k !== seen).flatMap((k) => unsigned(o[k], prefix + k));
-  const add = (m: unknown, unseen: () => string[]): void => {
+  const beside = (o: Obj, seen: string, prefix = ""): Unseen[] => Object.keys(o).filter((k) => k !== seen).flatMap((k) => unsigned(o[k], prefix + k));
+  const add = (m: unknown, unseen: () => Unseen[]): void => {
     if (m === undefined) return;
     try {
       const hash = trustNotchPayloadHash(JSON.stringify(m));
@@ -211,26 +218,34 @@ function readEntry(line: Buffer): { sent: Sent[]; held: TrustNotchProof[] } {
   return { sent, held };
 }
 
-// The members of TrustNotch's own answer and proof. Anything else in one was put there
-// by someone else.
-const THEIRS = new Set([
-  "id", "account_id", "content_hash", "created_at", "receipt_signature", "receipt_key_id",
-  ...["version", "version.proof_format", "version.leaf_format", "entry", "entry.id", "entry.account_id", "entry.content_hash", "entry.created_at", "leaf_hash"],
-  ...["receipt", "receipt.signature", "receipt.key_id", "inclusion", "inclusion.leaf_index", "inclusion.tree_size", "inclusion.merkle_root", "inclusion.audit_path"],
-  ...["anchor", "anchor.ots_status", "anchor.bitcoin_block_height", "anchor.bitcoin_block_hash", "anchor.bitcoin_tx_id", "anchor.confirmations", "anchor.ots_proof"],
+// The members of TrustNotch's own answer and proof, and what stands in those that no signature
+// covers. Anything else in one was put there by someone else.
+const isHash = (v: unknown): boolean => v === null || (typeof v === "string" && HASH.test(v));
+const isNumber = (v: unknown): boolean => v === null || typeof v === "number";
+const known = (): boolean => true;
+const THEIRS = new Map<string, (v: unknown) => boolean>([
+  ...["id", "account_id", "content_hash", "created_at", "receipt_signature", "receipt_key_id"].map((k) => [k, known] as const),
+  ...["entry.id", "entry.account_id", "entry.content_hash", "entry.created_at", "receipt.signature", "receipt.key_id"].map((k) => [k, known] as const),
+  ...["version", "entry", "receipt", "inclusion", "anchor"].map((k) => [k, isObj] as const),
+  ...["version.proof_format", "version.leaf_format", "inclusion.leaf_index", "inclusion.tree_size", "anchor.bitcoin_block_height", "anchor.confirmations"].map((k) => [k, isNumber] as const),
+  ...["leaf_hash", "inclusion.merkle_root", "anchor.bitcoin_block_hash", "anchor.bitcoin_tx_id"].map((k) => [k, isHash] as const),
+  ["inclusion.audit_path", (v) => Array.isArray(v) && v.every(isHash)],
+  ["anchor.ots_status", (v) => typeof v === "string" && /^[a-z_]{1,16}$/.test(v)],
+  ["anchor.ots_proof", (v) => v === null || (typeof v === "string" && /^[0-9a-f]*$/.test(v))],
 ]);
 
-// What a member adds to the entry that TrustNotch never saw: all of it, or, when it is
-// TrustNotch's own answer, whatever that holds beside its format.
-function unsigned(v: unknown, name: string): string[] {
+// What a member adds to the entry that TrustNotch never saw.
+function unsigned(v: unknown, name: string): Unseen[] {
+  let answer: TrustNotchProof | undefined;
   try {
-    if (!isObj(v) || readTrustNotch(v) === undefined) return [name];
+    answer = readTrustNotch(v);
   } catch {
-    return [name];
+    /* a format this version doesn't know */
   }
+  if (!isObj(v) || answer === undefined) return [name];
   const extra = (o: Obj, at: string): string[] =>
-    Object.keys(o).flatMap((k) => (!THEIRS.has(at + k) ? [`${name}.${at}${k}`] : isObj(o[k]) ? extra(o[k], `${at}${k}.`) : []));
-  return extra(v, "");
+    Object.keys(o).flatMap((k) => (THEIRS.get(at + k)?.(o[k]) !== true ? [`${name}.${at}${k}`] : isObj(o[k]) && at === "" ? extra(o[k], `${k}.`) : []));
+  return [{ name, answer, extra: extra(v, "") }];
 }
 const MAX_COMPARED = 1 << 20;
 
@@ -267,7 +282,8 @@ export interface KeepersResult {
   witness: FilesResult;
 }
 
-export async function checkKeepers(q: KeepersRequest): Promise<KeepersResult> {
+export async function checkKeepers(given: KeepersRequest): Promise<KeepersResult> {
+  const q = withoutProofFile(given);
   const w = await checkFiles(q);
   // What the log's own check found stands, whatever is wrong with TrustNotch's part.
   try {
@@ -315,11 +331,12 @@ async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult
   }
 
   const read: ReturnType<typeof readEntry>[] = [];
+  const count = new Counted();
   for (const [i, path] of q.paths.entries()) {
     const s = new EntrySplitter();
     const before = read.length;
-    const fits = limitsOf(path, q.noLimits !== true);
-    for await (const c of piecesOf(path, q.noLimits !== true)) {
+    const fits = limitsOf(path, q.noLimits !== true, count);
+    for await (const c of piecesOf(path, q.noLimits !== true, count)) {
       for (const e of s.push(c)) read.push(readEntry(e));
       fits(read.length - before, s.waiting);
     }
@@ -331,13 +348,19 @@ async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult
   const from = w.first - 1;
   const covered = w.exit === EXIT.changed ? 0 : w.coveredThrough;
   const erased = (w.erased ?? []).map((e) => e.entry);
+  const gone = new Set(erased);
+  const unseenIn = (s: Sent): string[] => s.unseen.flatMap((u) => (typeof u === "string" ? [u] : isGood(u.answer) ? u.extra : [u.name]));
+  const isGood = (p: TrustNotchProof): boolean => {
+    const g = good.get(p.id);
+    return g !== undefined && (["contentHash", "createdAt", "signature", "keyId"] as const).every((k) => g[k] === p[k]) && (p.account ?? g.account) === g.account;
+  };
   const groups = { both: [] as number[], witnessOnly: [] as number[], trustNotchOnly: [] as number[], neither: [] as number[], unmatched: [] as number[], payloadOnly: [] as { entry: number; unseen: string[] }[], misdated: [] as number[] };
   const used = new Set<string>();
   const early: string[] = [];
   const before = seenBefore(w);
   read.forEach(({ sent, held }, i) => {
     const n = from + i + 1;
-    if (erased.includes(n)) return; // nobody can vouch any more for what it said
+    if (gone.has(n)) return; // nobody can vouch any more for what it said
     // One receipt stands for one entry; the one the entry holds comes first.
     const own = held.filter((p) => good.has(p.id) && !used.has(p.id)).map((p) => p.id);
     let match: { id: string; s: Sent; why: string | null } | undefined;
@@ -354,8 +377,11 @@ async function besides(q: KeepersRequest, w: FilesResult): Promise<KeepersResult
       if (match.why !== null) {
         groups.misdated.push(n);
         early.push(`entry ${n}: ${match.why}`);
-      } else if (n > covered) groups.trustNotchOnly.push(n);
-      else if (match.s.unseen.length > 0) groups.payloadOnly.push({ entry: n, unseen: match.s.unseen });
+        return;
+      }
+      const unseen = unseenIn(match.s);
+      if (n > covered) groups.trustNotchOnly.push(n);
+      else if (unseen.length > 0) groups.payloadOnly.push({ entry: n, unseen });
       else groups.both.push(n);
       return;
     }

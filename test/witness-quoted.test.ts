@@ -28,9 +28,12 @@ describe("quoted()", () => {
   });
   it("in a command to copy, a name is one word that a shell takes as it is", () => {
     expect(inCommand("/var/log/agent-2.log")).toBe("/var/log/agent-2.log");
-    const odd = ["a b.log", "$(touch pwned).log", "`id`.log", "it's.log", 'a"b.log', "a;b", "a\\b", "~", "-x", "a*b"];
-    if (process.platform !== "win32") for (const p of odd) expect(execFileSync("sh", ["-c", `printf %s ${inCommand(p)}`], { encoding: "utf8" })).toBe(p);
-    expect(inCommand("a\nb")).toBe('"a\\nb"');
+    const said = (p: string): string => execFileSync("sh", ["-c", `printf '<%s>' ${inCommand(p)}`], { encoding: "utf8" });
+    if (process.platform !== "win32") for (const p of ["a b.log", "~", "a(1).log"]) expect(said(p)).toBe(`<${p}>`);
+    // What a shell could take for more never stands in one, however it is quoted.
+    const odd = ["$(touch pwned).log", "`id`.log", "it's.log", 'a"b.log', "a;b", "a\\b", "a*b", "a\nb"];
+    if (process.platform !== "win32") for (const p of odd) expect(said(p)).toBe(`<RENAME-FIRST_${p.replace(/[^\w.-]/g, "_")}>`);
+    expect(said("-x")).toBe("<./-x>");
   });
 });
 
