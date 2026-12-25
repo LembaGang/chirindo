@@ -21,7 +21,8 @@ moved after the witness saw it. The witness never sees an entry.
   object without `signature`. The one exception is `sig` in a checkpoint (section 2.1).
 - **Public keys** are their 32 bytes as 64 lowercase hex characters, unless a member is said to be a JWK's `x`.
 - **Numbers inside signed objects are strings**: decimal, no sign, no leading zero. A number elsewhere that isn't an integer up to
-  2^53 - 1 makes the object unreadable.
+  2^53 - 1 makes the object unreadable, and so does anything nested more than 16 deep, a member named twice, or half of a
+  surrogate pair. A reader checks all that, and that the object has the members of its type in their form, before it does anything else with it.
 - **Times** are `YYYY-MM-DDThh:mm:ss.sssZ`, in UTC, on a date that exists. A verifier may accept another number of digits after the point.
 - `||` joins bytes. `0x00` is one byte. A name in quotes stands for its ASCII bytes.
 - **Unknown members.** A verifier accepts members that it doesn't know in a receipt, a batch statement, a handover, a
@@ -410,7 +411,7 @@ from, and the old one, if it can, where it goes on.
 It is signed by the old log's key, or, when the header's `recovery_key_sha256` isn't empty, by that key and by no other. A checker requires
 that the thumbprint of `public_key` is the log's `kid`, or that its hash is `recovery_key_sha256`. Without a valid signature, or with
 another entry number or log ID, it is an ordinary entry and a checker says nothing about it: anybody whose text reaches a log can write
-such a line. If entries follow a valid closing line, a checker must report that the log went on after it was closed. The witness can't
+such a line. One in an unfinished last line counts: its signature shows that it is whole. If entries follow a valid closing line, a checker must report that the log went on after it was closed. The witness can't
 enforce the close. An owner's tool must write nothing behind such a line but the notices of section 8.1, and ask for no receipt for anything else that stands there. It should note that the log is
 being ended before it writes the line, so that no other program of the owner's writes at that moment.
 
@@ -501,18 +502,21 @@ section 9 describes. So:
 **Nothing ends a check early.** Once there is a log ID, whatever goes wrong with one thing that was handed over or asked for (a line of the proof file, a reading key, a file of the log,
 an older log, a key change, a batch, a Bitcoin proof, a limit) is one more finding. What the other parts show is still looked for and said, and the worst decides. Of a file that can't be read to its end
 the entries before that place are compared, and nothing is said of how many there are. The files after it, up to the next such file, are compared as a part of their own by the rule of section 9, and
-what a receipt shows against them counts in full. A packed file that ends too early, or that something follows, still gives what stands before that place, and a change in it is a change. One
-that its own checksum or its unpacker shows to be damaged can't: what can be read of it and doesn't fit may be the damage, so that the answer is "not checked", exit 4, and names both.
+what a receipt shows against them counts in full. A packed file that ends too early still gives what stands before that place, and a change in it is a change. Zeros up to the end of a packed
+file are padding. Anything else behind its end, another packed part behind a zero too, counts as something that was put there: what can be unpacked of it is compared with the rest, and the file as one that can't be read to its end. What
+was unpacked of a part that its own checksum or its unpacker shows to be damaged can't be relied on: when it doesn't fit, that may be the damage, so that the answer is "not checked", exit 4, and names both.
 
 **What an answer looks like.** Its first words are the verdict, and the first line, the exit code and the verdict in JSON are about the same finding: the
 worst one. The others follow. Any text from outside, such as a file name, an entry, a name of a witness or its error, stands in quotes on one line, with
-control characters and marks that reorder text shown as escapes, and cut at 200 characters.
+control characters and marks that reorder text shown as escapes, and cut at 200 characters. So does the reason in a notice. No file name stands in a command that is printed to be copied when a shell could take a character in it for more than text, or when one doesn't print:
+the tool then says which file to rename.
 
-**Limits.** So that a small file can't stop a check: a proof file over 256 MB, over 1,000,000 lines, with a line over 1 MB or with more than 1,000 lines or receipts that can't be used; an entry over
-64 MB; more than 3,000,000 entries in all the files of one check, those of earlier logs too; more than 100,000 lines, or 128 MB, of this format's own kinds in the log; packed files that unpack to more than 1 GB together, or one that unpacks to more entries than
-1,000,000 and one for each packed byte; a receipt for one entry over 8 MB; more work than about 3,000,000 leaves take, where each signed line of the proof file counts as fifteen; and a list from the
-witness that is longer than its newest count allows. An entry over 1 MB is never a line of this format's own, whatever it says. Only ordinary files are read: a pipe or a device can keep a reader for ever. What comes before the limit is compared; the rest is "not checked", exit 4, with the reason. The limits on files protect whoever checks a
-stranger's; only the checker's own user can lift them, and the owner's tool says when a log is over one.
+**Limits.** So that a small file can't stop a check, each of these holds for everything together that was handed over for one check, the files of earlier logs too, however many orders are tried: 3,000,000 entries; 16 GB
+of files; packed files that hold or unpack to more than 1 GB; 100,000 signatures, a line of this format's own kinds in a log counted as one; 64 MB of such lines in the logs and of erasure notices in proof files; proof files and reading keys of 256 MB, 1,000,000 lines, or 1,000 lines or receipts that can't
+be used; and as much work as putting about 3,000,000 entries into a tree. And for one thing alone: an entry over 64 MB; a line of a proof file over 1 MB; a packed file that unpacks to more entries than 1,000,000 and one for each packed byte; a
+receipt for one entry over 8 MB; a list from the witness that is longer than its newest count allows. An entry over 1 MB is never a line of this format's own, whatever it says. Only ordinary files are read: a pipe or a device can keep a reader for ever.
+Nothing is read or verified twice. What comes before the limit is compared; the rest is "not checked", exit 4, with the reason. The limits on files protect whoever checks a stranger's; only the checker's own user can lift them, and the owner's tool
+says when a log is over one.
 
 **Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 12, 2, 4, 6,
 3, 9, 5, 8, 7 counts:
@@ -533,7 +537,7 @@ stranger's; only the checker's own user can lift them, and the owner's tool says
 | 12 | erased: the log's owner took the content of some entries out. The others are unchanged as far as compared |
 
 What its user gives a tool, an option, a file or a number, is used, or the tool says that it isn't, with an exit code other than 0. An earlier log that entry 1
-doesn't lead to is such a thing, exit 4. Each earlier log that is named stands by itself: what is wrong with one, or with its files, says nothing about the others, and one that was changed or is shorter counts in full, whether entry 1 leads to it or not. A reader that closes the pipe early doesn't change the exit code.
+doesn't lead to is such a thing, exit 4. A proof file among the log's own files, as a shell's `agent.log*` has it, is used as the proof file; a second one is refused, exit 2. Each earlier log that is named stands by itself: what is wrong with one, or with its files, says nothing about the others, and one that was changed or is shorter counts in full, whether entry 1 leads to it or not. A reader that closes the pipe early doesn't change the exit code.
 
 Offline, the answer must say that the witness was not asked, and that newer receipts than the last one in the file would not show. A tool must
 not work offline unless told to: when the witness can't be reached, the answer is "not checked".
@@ -648,7 +652,8 @@ afterwards begin like the ones before, the file looks as if it had only grown. T
 together read CHANGED though nobody changed them. So a log should be rotated by rename.
 
 **Use.** The entries given can begin at entry 1, with nothing before it, or at each such line whose `first_leaf` equals the leaf of the first entry given at number
-`first`. These are the candidates. Without a key for that leaf the line stays one, when it leaves room for as many files as were given. For the owner, the own folder's record of the newest file is one more. For each, start the tree from `before`, add the leaves
+`first`. These are the candidates. Without a key for that leaf the line stays one, when it leaves room for as many files as were given. For the owner, the own folder's record of the newest file is one more; and when an older file beside
+the log holds what is on record of the newest one, and the log itself begins with something else, the place right behind that file. For each, start the tree from `before`, add the leaves
 of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order, up to the first that doesn't fit. Each candidate is then one of three:
 
 - **contradicted**: a receipt doesn't fit. A candidate that some receipt fits is right about `before`. So it also shows the hashes of the log's first `first`-1 entries and of the largest
@@ -673,7 +678,7 @@ So a wrong or a false line can make an answer worse, and can turn "changed" into
 
 **Several files.** When the files together are contradicted, or some of them are behind the last receipt though older entries are missing, each is looked at by itself: at entry 1, and at each line that its first entry fits, with no receipt
 against it and no more entries than up to where the next line begins. Of files that begin alike, one belongs first where it leads to the `before` of the next line. A file with a notice in it belongs behind what the notice names (section 8.1). A notice in any of the files
-given counts for all of them. When each file has such a place of its own:
+given counts for all of them, once the places of the files show that it stands behind what it names. When each file has such a place of its own:
 
 - they follow each other from entry 1 on, and receipts reach into every one but the newest: they were named in the wrong order, "not checked", exit 2, with the right order. When no receipt reaches one of the others, the answer is
   exit 4, with that order and with what is wrong with the one given;
@@ -681,7 +686,8 @@ given counts for all of them. When each file has such a place of its own:
 - a file that holds nothing but what another one begins with is an older copy of it. Name it, and look at the others.
 
 A file with a change in it that a receipt shows has no place, and the answer stays "changed". Without such lines, another order counts only when it has no contradiction, when receipts reach every file up to the newest, and when it ends with the file that the proof
-file is named after. It is looked at without regard to the part that was asked for. An order that no receipt contradicts and that isn't an answer for one of these reasons is a further line beside "changed": a file with a change in it can pass for one that comes later.
+file is named after. It is looked at without regard to the part that was asked for. When something was changed, is missing or was erased in the right order, that comes first (exit 10, 11 or 12), and the order after it. No order is named that wasn't itself looked at
+in this way. An order that no receipt contradicts and that isn't an answer for one of these reasons is a further line beside "changed": a file with a change in it can pass for one that comes later.
 
 **Why the line needs no signature.** A receipt fixes the root, and with it, unless two inputs with one SHA-256 are found, both children of
 every node down to the leaves. So a root fits only with the true `before` and the true leaves. A false line can hide a good result. It can't make one.
