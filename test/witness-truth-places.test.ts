@@ -212,7 +212,7 @@ function literally(g: Log, { files, lines }: Handed, r: { json: Record<string, a
 }
 
 // And those that once went wrong.
-const ONCE = process.env["FROM"] === undefined ? [9780783, 9780985, 9781008, 9782472, 9782481, 9794790, 9796884, 9920574] : [];
+const ONCE = process.env["FROM"] === undefined ? [9780783, 9780985, 9781008, 9782472, 9782481, 9794790, 9796884, 9920574, 9968394] : [];
 const seeds = [...Array.from({ length: SEEDS }, (_, i) => FROM + i), ...ONCE];
 async function each(f: (d: Dice, dir: string) => Promise<void>): Promise<void> {
   const wrong: string[] = [];

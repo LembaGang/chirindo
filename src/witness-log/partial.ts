@@ -249,8 +249,8 @@ export interface Place {
   told?: Reading;
   // Whether something shows that they begin as the log does.
   likeTheLog: boolean;
-  // A receipt behind the end that was asked for contradicts them here, and none does somewhere else:
-  // so they may not hold what the log has up to its last receipt.
+  // A receipt behind the end that was asked for contradicts them here, and none does somewhere else,
+  // or older files are missing: so they may not hold what the log has up to its last receipt.
   elsewhere?: true;
 }
 
@@ -340,7 +340,8 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
     const told = kept(at) > 0 ? undefined : (likeliest(rest.filter((r) => alive.includes(r))) ?? shown[0]);
     return { ...base, at, changed: false, ...(told === undefined ? {} : { told }) };
   }
-  const elsewhere = at.misfit !== undefined && other;
+  // Older files are missing, so a newer one may be, too.
+  const elsewhere = at.misfit !== undefined;
   // The files could be all that there are, with a change in them that looks like this.
   const unread = !contradicted(one) && (one.noKey !== undefined || one.stops !== undefined);
   return { ...base, at, changed: false, ...(elsewhere ? { elsewhere } : {}), ...(likeTheLog || unread || kept(at) <= 0 ? { doubt: one } : {}) };
