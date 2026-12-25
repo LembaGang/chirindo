@@ -156,11 +156,11 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
     new Promise((r) => {
       const hook = o.env === undefined ? [] : ["--require", t.hook];
       const witness = ["id", "receipt", "evidence"].includes(args[0]!) ? [] : t.witness;
-      const child = execFile("sh", ["-c", 'umask $0; exec "$@"', o.umask ?? "022", process.execPath, ...hook, ...t.cli, "witness", ...args, ...witness], { env: { ...process.env, ...o.env }, maxBuffer: 1e8 }, (e, out, err) => {
+      const child = execFile("sh", ["-c", 'umask $0; exec "$@"', o.umask ?? "022", process.execPath, ...hook, ...t.cli, "witness", ...args, ...witness], { env: { ...process.env, TSX_DISABLE_CACHE: "1", ...o.env }, maxBuffer: 1e8 }, (e, out, err) => {
         clearInterval(wake);
         clearTimeout(end);
         const x = e as { code?: unknown; signal?: string } | null;
-        const killed = x?.signal === "SIGKILL" || x?.code === 137;
+        const killed = ["SIGKILL", "SIGINT"].includes(x?.signal ?? "") || x?.code === 137; // SIGINT: before the command had begun
         r({ code: x === null ? 0 : typeof x.code === "number" ? x.code : -1, killed, text: out + err });
       });
       const wake = o.env?.["PAUSE_AT"] === undefined ? undefined : setInterval(() => child.kill("SIGCONT"), 500 + rnd(4_000));
@@ -230,7 +230,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
       count(`check while it goes on: ${c.code}`);
       const packed = c.code === 4 && /\.gz" (can't be unpacked|is damaged)/.test(c.text); // it is being written, or that was stopped
       // Stopped after the witness had answered and before that was written: the next run asks again.
-      const cut = c.code === 6 && did.some((x) => /kill|disk full/.test(x));
+      const cut = c.code === 6 && did.some((x) => /kill|pause|disk full/.test(x));
       if ([0, 5].includes(c.code) || packed || cut) return;
       fs.cpSync(real, join(base, "then"), { recursive: true });
       throw new Error(`a check said ${c.code} meanwhile: ${c.text.slice(0, 600)}`);
@@ -318,6 +318,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
         const [longest] = [...r.text.matchAll(/(?: --rotated \S+)+/g)].map(([m]) => m.trim().split(" ")).sort((a, b) => b.length - a.length);
         r = await cli([l.path, ...(longest?.[1]?.startsWith("/") === true ? longest : l.files().slice(0, -1).flatMap((f) => ["--rotated", f]))]);
       }
+      if (r.code === 5 && r.text.includes("asked for many receipts in a short time")) fs.rmSync(join(stateDirFor(l.path), "pace.json")), (r = await cli([l.path]));
       if (r.code !== 0) throw new Error(`the last run: ${r.code} ${r.text.slice(0, 900)}`);
       return r;
     };
