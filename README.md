@@ -193,8 +193,8 @@ Keep personal details out of the log from the start: [`examples/witness-details`
 in the log. When something has to go all the same: end the log with `successor`, and delete the old files, their proof file and private folder. The new log goes on; the old one's entries can't be compared any more, and its receipts still show that so many entries stood there by then.
 
 ```
-chirindo witness successor agent.log agent-2.log     every program that writes the log goes on in agent-2.log
-rm agent.log agent.log.1 agent.log.2.gz              every file of the old log
+chirindo witness successor agent.log agent-2.log     # every program that writes the log goes on in agent-2.log
+rm agent.log agent.log.1 agent.log.2.gz              # every file of the old log
 rm -r agent.log.witness .witness/agent.log
 ```
 
@@ -244,7 +244,7 @@ If the program that writes the log can't be given another name, let the new log 
 
 ```
 mkdir -p old/.witness
-mv agent.log* old/                          the old log, its older files and its proof file
+mv agent.log* old/                          # the old log, its older files and its proof file
 mv .witness/agent.log old/.witness/
 mv agent-2.log agent.log
 mv agent-2.log.witness agent.log.witness
