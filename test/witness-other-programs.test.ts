@@ -266,3 +266,57 @@ describe.skipIf(process.platform === "win32")("successor is stopped before it ha
     }, 30_000);
   }
 });
+
+describe("the log is rotated just before the package writes its own line", () => {
+  // Right after the look that comes before the line.
+  const justThen = (what: () => void): (() => void) => {
+    const { enter } = LogWriter.prototype;
+    const back = (): void => void (LogWriter.prototype.enter = enter);
+    LogWriter.prototype.enter = function (this: LogWriter) {
+      enter.call(this);
+      back();
+      what();
+    };
+    return back;
+  };
+  const rotate = (log: string): void => {
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, "");
+  };
+
+  it("record: what the program still writes to the older file goes on record first", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const p = await program(log);
+    const back = justThen(() => {
+      rotate(log);
+      setTimeout(() => void p.write("late\n").then(() => p.end()), 300);
+    });
+    const r = await run(["record", log, "mine"]).finally(back);
+    expect(r).toMatchObject({ code: 0, text: expect.stringContaining('"entry":3') });
+    expect(linesOf(log)).toHaveLength(1);
+    expect((await run([log])).code).toBe(0);
+    expect((await run(["check", `${log}.1`, log])).code).toBe(0);
+  }, 30_000);
+
+  it("successor: the log ends once, with the number that its last line has", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    let looks = 0;
+    const { enter } = LogWriter.prototype;
+    LogWriter.prototype.enter = function (this: LogWriter) {
+      enter.call(this);
+      if (this.path === log && ++looks === 2) rotate(log), appendFileSync(`${log}.1`, "late\n"); // the first look is before the line is made
+    };
+    try {
+      expect((await run(["successor", log, `${log}-b`])).code).toBe(0);
+    } finally {
+      LogWriter.prototype.enter = enter;
+    }
+    expect(looks).toBeGreaterThan(1);
+    expect((await run(["check", `${log}.1`, log])).code).toBe(0);
+    expect((await run(["check", `${log}-b`], { before: log })).text).toContain("the old log");
+  }, 30_000);
+});

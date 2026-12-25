@@ -1285,8 +1285,9 @@ export class LogWriter {
     }
   }
 
-  // Adds one entry to the log file and returns its number. To be called through inTime.
-  append(line: Buffer, last = true): number {
+  // Adds one entry to the log file and returns its number, or null when the log was rotated at that very
+  // moment: then it goes on record once nobody writes to the older file any more. To be called through inTime.
+  append(line: Buffer, last = true): number | null {
     try {
       this.enter();
     } catch (e) {
@@ -1296,12 +1297,13 @@ export class LogWriter {
     const before = this.tree.size;
     const { file, offset, foreign } = this;
     const written = appendLine(this.path, line, last);
-    this.readNew(0);
+    this.readNew(ROTATE_GRACE_MS, true);
     if (this.file === file && this.offset === offset + written) this.foreign = foreign; // nobody else wrote
     // Another program may write to the same file, so its lines are skipped over.
     const want = contentHash(line);
     const fresh = this.tree.contents(before);
     for (let i = fresh.length - 1; i >= 0; i--) if (fresh.at(i).equals(want)) return before + i + 1;
+    if (this.next.length > 0) return null;
     throw new Error("the entry was written but not found in the log afterwards");
   }
 
@@ -2092,6 +2094,7 @@ export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promi
             throw e;
           }
         }
+        if (written) entry ??= await numberOf(bytes, from, deadline);
       }
     }
     if (!written) {

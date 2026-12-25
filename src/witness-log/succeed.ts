@@ -16,6 +16,7 @@ import { inCommand, quoted } from "./say.js";
 import { countOf } from "./receipt.js";
 import { EXIT, WitnessLogError, belongTo, chooseWitness, hasState, loadIdentity, makeFile, mayWrite, mustAgree, readClosed, readPlace, readRecoveryKey, stateDirFor, statOrNull, takeLock, writeClosed, type Lock, type WitnessOptions } from "./state.js";
 import { atOnce } from "./store.js";
+import { contentHash } from "./tree.js";
 import { olderFiles, olderParts } from "./older.js";
 import type { LogHeader } from "./seal.js";
 import { writerOf } from "./writers.js";
@@ -205,7 +206,7 @@ async function close(o: Succeed, lock: Lock, nextId: string, recovery: KeyObject
     noted(at);
     await cover(log);
     const last = log.receipts.find((r) => countOf(r) === at)!;
-    return { last, at, late: start + atOnce(entriesOf(o.old, false)).hashes.length - log.tree.size };
+    return { last, at, late: log.fileStart + atOnce(entriesOf(o.old, false)).hashes.length - log.tree.size };
   } finally {
     log.close();
   }
@@ -216,7 +217,9 @@ async function close(o: Succeed, lock: Lock, nextId: string, recovery: KeyObject
 async function end(log: LogWriter, line: (n: number) => string): Promise<number> {
   for (let i = 0; i < 10; i++) {
     const n = log.tree.size + 1;
-    if ((await inTime((last) => log.append(Buffer.from(line(n)), last))) === n) return n;
+    const bytes = Buffer.from(line(n));
+    if ((await inTime((last) => log.append(bytes, last))) === null) await inTime(() => log.enter());
+    if (log.tree.size >= n && log.tree.contents(n - 1, n).at(0).equals(contentHash(bytes))) return n;
   }
   throw new WitnessLogError(EXIT.usage, `NOT DONE: something is writing to ${quoted(log.path)} at this moment. Stop it first.`);
 }
