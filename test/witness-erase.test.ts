@@ -123,7 +123,7 @@ describe("erasing an entry", () => {
     const c = await auditor();
     expect(c).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what entry 5 said. The other entries, 1 to 8, are what the witness saw." });
     const { receipts } = readEvidence(proofFileFor(log), true);
-    expect(c.out).toContain(`Entry 5 erased (request): announced in entry 8, which was on record by ${receipts[2]!["received_at"]} and not yet at ${receipts[1]!["received_at"]}.`);
+    expect(c.out).toContain(`Entry 5 erased (reason given: "request"): announced in entry 8, which was on record by ${receipts[2]!["received_at"]} and not yet at ${receipts[1]!["received_at"]}.`);
     expect(c.out).not.toMatch(/^UNCHANGED/m);
     expect(c.json).toMatchObject({ verdict: "ERASED", exit: 12, coveredThrough: 8, erased: [{ entry: 5, reason: "request", notice: { entry: 8 } }] });
     // The owner's own check, and the log goes on.
