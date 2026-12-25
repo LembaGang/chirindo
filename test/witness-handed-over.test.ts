@@ -15,6 +15,7 @@ import { checkKeepers, trustNotchLeaf, trustNotchPayloadHash } from "../src/witn
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { olderFiles } from "../src/witness-log/older.js";
 import { Work, fileLine, lay, place, type Given } from "../src/witness-log/partial.js";
+import { readEvidence } from "../src/witness-log/prooffile.js";
 import { SaltSource, readingKeyLine } from "../src/witness-log/seal.js";
 import { inCommand, wordInCommand } from "../src/witness-log/say.js";
 import { keyHash, keyHex, readJson } from "../src/witness-log/signed.js";
@@ -154,6 +155,13 @@ describe("limits", () => {
     };
     await expect(read(true)).rejects.toThrow("the files hold more than 16 GB up to this place");
     expect(await read(false)).toBe("refund 1\n");
+    const proofs = put(fresh(), "agent.log.witness", '{"type":"later/1"}\n');
+    for (const [k, most, why] of [["proofBytes", 2 ** 28, "holds more than 256 MB, with the others that were read"], ["proofLines", 1_000_000, "holds more than a million lines, with the others that were read"]] as const) {
+      const all = new Counted();
+      all[k] = most;
+      expect(() => readEvidence(proofs, true, true, undefined, all)).toThrow(why);
+      expect(() => readEvidence(proofs, true, false, undefined, all)).not.toThrow();
+    }
   });
 
   it("on lines and receipts that can't be used", async () => {
