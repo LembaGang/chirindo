@@ -3,7 +3,7 @@
 // key made for the run; the leaf is checked against the example in their docs.
 
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -88,6 +88,18 @@ describe("TrustNotch's format", () => {
     expect(bad((p) => p.inclusion.audit_path.pop())).toMatch(/not in the batch/);
     expect(() => readTrustNotch({ ...proof, version: { proof_format: 2, leaf_format: 1 } })).toThrow(/format/);
   });
+  it("only so many receipts and entries are compared, and what the witness shows is said all the same", async () => {
+    await written([{ a: 1 }]);
+    const path = `${log}.proofs`;
+    const row = (p: object) => `${JSON.stringify(p)}\n`;
+    writeFileSync(path, row({ ...trustNotch(sha("x")).answer, receipt_signature: "x" }).repeat(100_001));
+    const run = () => checkKeepers({ paths: [log], witness: opts, proofs: path, account, keys });
+    expect(await run()).toMatchObject({ exit: 4, text: expect.stringMatching(/^NOT CHECKED: there are more than 100000 TrustNotch receipts\.[^]*UNCHANGED/) });
+    writeFileSync(path, row(trustNotch(sha("x")).proof));
+    const long = Buffer.alloc(16 << 20, "y");
+    for (let i = 0; i < 9; i++) appendFileSync(log, Buffer.concat([long, Buffer.from("\n")]));
+    expect(await run()).toMatchObject({ exit: 4, text: expect.stringMatching(/^NOT CHECKED: there are more than 128 MB of entries to compare with TrustNotch's receipts\.[^]*UNCHANGED/) });
+  }, 60_000);
   it("a large file of proofs is read line by line", () => {
     const { proof } = trustNotch(sha("x"), 1);
     const path = `${log}.proofs`;
@@ -101,6 +113,7 @@ describe("TrustNotch's format", () => {
   it("hashes a payload as Python's json.dumps(sort_keys, no spaces, ensure_ascii=False) does", () => {
     // Computed with Python 3 for these payloads.
     expect(trustNotchPayloadHash('{"payload":1,"b":[true,null,"é\\u0001\\"/"],"a":{"z":-3,"y":""}}')).toBe("f45f2c39b16710f6215b21b857b7ed5159a15fed8c3f5a383deb8511a7695d53");
+    expect(trustNotchPayloadHash('{"\\ud83d\\ude00":1,"\\uffee":2,"a":3}')).toBe("b6348bfd7a385552ebb887798bba67c54243e4e939821a72416f1a3b9f25e86e");
     expect(trustNotchPayloadHash('{"amount":49.00}')).toBeUndefined();
     expect(trustNotchPayloadHash('{"amount":"49.00"}')).toBe(sha('{"amount":"49.00"}'));
     expect(trustNotchPayloadHash('{"n":12345678901234567890}')).toBeUndefined();
