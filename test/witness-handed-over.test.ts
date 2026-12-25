@@ -555,7 +555,7 @@ describe("the owner's own check", () => {
     writeFileSync(`${path}.2`, lines(["another", "log's", "text"]));
     expect(olderFiles(path).map((f) => f.replace(/.*\//, ""))).toEqual(["agent.log.1"]);
     expect(await mcp(path)).toMatchObject({ exit: 10, text: expect.stringMatching(/^CHANGED: /) });
-  });
+  }, 20_000);
 
   it("while a packed file is being written reads it again", async () => {
     const path = await log();

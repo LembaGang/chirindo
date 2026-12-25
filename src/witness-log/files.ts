@@ -99,10 +99,6 @@ export const unknownKind = (entry: number): string =>
 // Splits bytes into entries as section 1 of the spec says.
 export class EntrySplitter {
   private carry: Buffer[] = [];
-  private line = 0;
-
-  // `places`: gets where each entry begins and how long it is, one after the other.
-  constructor(private readonly places?: number[]) {}
 
   push(chunk: Buffer): Buffer[] {
     const out: Buffer[] = [];
@@ -110,18 +106,12 @@ export class EntrySplitter {
     for (let nl = chunk.indexOf(10); nl >= 0; nl = chunk.indexOf(10, at)) {
       // Of empty lines a small packed file can hold a billion.
       if (nl === at && this.carry.length === 0) {
-        const from = at;
         while (chunk[at] === 10 || (chunk[at] === 13 && chunk[at + 1] === 10)) at += chunk[at] === 10 ? 1 : 2;
-        this.line += at - from;
         continue;
       }
       const e = this.join(chunk.subarray(at, nl));
       const end = e.length > 0 && e[e.length - 1] === 13 ? e.length - 1 : e.length;
-      if (end > 0) {
-        out.push(e.subarray(0, end));
-        this.places?.push(this.line, end);
-      }
-      this.line += e.length + 1;
+      if (end > 0) out.push(e.subarray(0, end));
       at = nl + 1;
     }
     if (at < chunk.length) this.carry.push(Buffer.from(chunk.subarray(at)));
@@ -151,7 +141,6 @@ export class EntrySplitter {
     const e = this.unfinished;
     this.carry = [];
     const n = e.length > 0 && e[e.length - 1] === 13 ? e.length - 1 : e.length;
-    if (n > 0) this.places?.push(this.line, n);
     return n > 0 ? [e.subarray(0, n)] : [];
   }
 }
@@ -440,7 +429,7 @@ export class Broken extends WitnessLogError {
 }
 
 const beginsWithZero = (fd: number): boolean => chunksOf(fd, 0, 1).next().value?.[0] === 0;
-const STOPPED = "can't be unpacked. An erasure that was stopped while it wrote a packed file leaves it so. If this is your own log, erase the same again, and it is whole. Otherwise ask for the file again.";
+const STOPPED = "can't be unpacked. It begins with zeros: whatever wrote it was stopped halfway, or it was damaged since. Take it from a backup, or ask for the file again.";
 
 const cantRead = (path: string, e: unknown): WitnessLogError => (e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: ${(e as NodeJS.ErrnoException).code ?? quoted((e as Error).message)}.`));
 
@@ -662,47 +651,6 @@ export function readable(path: string): Entries {
     return atOnce(entriesOf(path, true)).hashes;
   } catch {
     return new Entries();
-  }
-}
-
-export interface Looked {
-  id: string;
-  ino: number;
-  hashes: Entries;
-  // Some of the entries: where they stand, in a packed file in what it says, and their bytes.
-  places: { at: number; text: Buffer }[];
-  // What a packed file says.
-  plain?: Buffer;
-}
-
-// Reads a file and tells where the entries stand that `which` picks. Null when it can't be read.
-export function lookInto(path: string, which: (e: Entries, id: string) => readonly number[]): Looked | null {
-  const hashes = new Entries();
-  const spots: number[] = [];
-  let fd = -1;
-  let plain: Buffer | undefined;
-  try {
-    try {
-      fd = openSync(path, "r");
-      if (!fstatSync(fd).isFile() || OTHERWISE.test(path)) return null;
-      if (path.endsWith(".gz")) plain = gunzipSync(readFileSync(fd), { maxOutputLength: MAX_UNPACKED });
-      const s = new EntrySplitter(spots);
-      for (const c of plain === undefined ? chunksOf(fd) : [plain]) hashes.take(s.push(c));
-      hashes.take(s.end());
-    } catch {
-      return null;
-    }
-    const st = fstatSync(fd, { bigint: true });
-    const places = which(hashes, fileId(st)).map((i) => {
-      const [at, length] = [spots[2 * i]!, spots[2 * i + 1]!];
-      const text = Buffer.alloc(length);
-      if (plain === undefined) readSync(fd, text, 0, length, at);
-      else plain.copy(text, 0, at, at + length);
-      return { at, text };
-    });
-    return { id: fileId(st), ino: Number(st.ino), hashes, places, ...(plain === undefined ? {} : { plain }) };
-  } finally {
-    if (fd >= 0) closeSync(fd);
   }
 }
 

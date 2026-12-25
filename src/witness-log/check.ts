@@ -24,7 +24,7 @@ import { usableProofs } from "./proofs.js";
 import { checkInBatch, countOf, fetchAnchor, firstSeenNote, receiptFault, type AnchorAnswer } from "./receipt.js";
 import { movedFile } from "./older.js";
 import { conclude, errorText, escaped, inCommand, plainName, quoted, quotedTo, refused, wordInCommand, type Finding } from "./say.js";
-import { SaltSource, checkHeader, logIdOf, readingKeyHash, sealInto, sealedLeaf, sessionIdOf, wholeTree, type Leaves, type LogHeader } from "./seal.js";
+import { SaltSource, checkHeader, logIdOf, readingKeyHash, sealInto, sessionIdOf, wholeTree, type LogHeader } from "./seal.js";
 import { allStrings, objectHash, type Strings } from "./signed.js";
 import { EXIT, KEY_ENV, NAME_ENV, URL_ENV, WitnessLogError, chooseWitness, hasState, loadIdentity, parseLogId, readErasing, readPlace, realPath, stateDirFor, type Identity, type LogId, type WitnessChoice, type WitnessOptions } from "./state.js";
 import { atOnce, keptContents } from "./store.js";
@@ -496,9 +496,9 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
         `Whoever holds a receipt for ${from === n ? "that entry" : "one of those entries"}, with the entry in it, can show what it said: chirindo witness verify <receipt>.`,
         ...(through < first && exact === undefined && !seam ? ["The same shows when an older file of the log is missing or the files are out of order. If this is the log's newest file alone, made after its last receipt, nothing in it could be compared: ask for the older files first."] : []),
         ...(older === "" ? where : [older.trim()]),
-        ...(instead.length > 0 ? [`${Spans(instead)} ${instead.length === 1 ? "was" : "were"} erased by the log's owner, and the files given have something else there. Either they are older than that, or a line was put in its place. If this is your own log, erase the same again.`] : []),
+        ...(instead.length > 0 ? [`${Spans(instead)} ${instead.length === 1 ? "was" : "were"} erased by the log's owner, and the files given have something else there. Either they are older than that, or a line was put in its place.`] : []),
         ...(like.length > 0 ? [`${Spans(like)} ${like.length === 1 ? "looks like an erased one" : "look like erased ones"}, and neither the files given nor the proof file have a notice for ${like.length === 1 ? "it" : "them"}. If newer files of the log are missing here, ask for those, and for the proof file as it is now.`] : []),
-        ...(halfway.length > 0 ? [`${Spans(halfway)} ${halfway.length === 1 ? "is" : "are"} announced as erased. An erasure that was stopped in the middle of a line looks the same: the owner erases the same again, and then this fits.`] : []),
+        ...(halfway.length > 0 ? [`${Spans(halfway)} ${halfway.length === 1 ? "is" : "are"} announced as erased. An erasure that was stopped in the middle of a line looks the same: ask the owner to finish it.`] : []),
       ],
     });
   }
@@ -1108,7 +1108,6 @@ function readBeside(q: CheckRequest, home: string, last?: Beside): Beside {
 const SETTLE_MS = 300;
 
 async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): Promise<FilesResult> {
-  const log = q.paths.at(-1)!;
   for (const p of q.paths) if (!existsSync(p)) throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(p)}.`);
   const { home, newest } = newestOf(q);
   const dir = stateDirFor(home);
@@ -1542,6 +1541,10 @@ async function goOnFrom(q: CheckRequest, id: LogId, witness: KnownWitness, openi
   const p = one === undefined ? null : readPredecessor(one);
   if (p === null) return;
   facts.predecessor = { log_id: p.logId, confirmed: false };
+  if (p.logId === `${id.kid}/${id.sessionId}`) {
+    found.push(not(EXIT.unreadable, `entry 1 says that these files go on from ${p.logId}, and that is the ID they were checked under. They are another log's files: check them under its own ID.`));
+    return;
+  }
   if (visited.has(p.logId)) {
     found.push(not(EXIT.unreadable, `entry 1 names ${p.logId}, which was looked at already: these logs name each other in a circle, and at least one of the claims is false.`));
     return;

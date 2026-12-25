@@ -62,6 +62,17 @@ const edit = (p: string, f: (o: Strings) => boolean) => writeFileSync(p, readFil
 
 describe("a log that ends and goes on in another", () => {
   const next = () => join(dir, "agent-2.log");
+  it("checked under the old log's ID says that they are another log's files, and speaks of no circle", async () => {
+    add(3, 1);
+    await run([log]);
+    const old = await id();
+    expect((await run(["successor", log, next()])).code).toBe(0);
+    const r = await run(["check", next()], { id: old });
+    expect([0, 5]).not.toContain(r.code);
+    expect(r.out).toContain(`entry 1 says that these files go on from ${old}, and that is the ID they were checked under.`);
+    expect(r.out).not.toContain("in a circle");
+  });
+
   it("names the new one in its last entry, and `check` follows both, from either side", async () => {
     add(3, 1);
     await run([log]);
