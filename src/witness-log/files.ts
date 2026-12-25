@@ -431,6 +431,18 @@ export class Broken extends WitnessLogError {
 const beginsWithZero = (fd: number): boolean => chunksOf(fd, 0, 1).next().value?.[0] === 0;
 const STOPPED = "can't be unpacked. It begins with zeros: whatever wrote it was stopped halfway, or it was damaged since. Take it from a backup, or ask for the file again.";
 
+// The most entries that a packed file of fewer bytes is taken to hold where it is read at once.
+const MAX_ALIKE = 1 << 23;
+
+// What a packed file says, in one piece. It ends with how much that is: given room for as much, the
+// unpacker needn't put it together from smaller pieces, which takes as much memory again.
+function unpackedAtOnce(path: string): Buffer {
+  const raw = readFileSync(path);
+  if (raw[0] === 0) throw new Broken(path, false, STOPPED);
+  const chunkSize = Math.min(MAX_UNPACKED, Math.max(CHUNK, raw.length < 4 ? 0 : raw.readUInt32LE(raw.length - 4) + 1));
+  return gunzipSync(raw, { maxOutputLength: MAX_UNPACKED, chunkSize });
+}
+
 const cantRead = (path: string, e: unknown): WitnessLogError => (e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.usage, `Can't read ${quoted(path)}: ${(e as NodeJS.ErrnoException).code ?? quoted((e as Error).message)}.`));
 
 // The hashes of one file's entries, a gzipped file's too. `longest`: an entry of more bytes ends it.
@@ -443,12 +455,11 @@ export function* entriesOf(path: string, closed: boolean, longest = Infinity): W
     if (!st.isFile()) throw new Error("not a file");
     if (path.endsWith(".gz")) {
       if (st.size > MAX_PACKED) throw new Error("it holds more than 1 GB");
-      const raw = readFileSync(path);
-      if (raw[0] === 0) throw new Broken(path, false, STOPPED);
-      const all = gunzipSync(raw, { maxOutputLength: MAX_UNPACKED });
+      const all = unpackedAtOnce(path);
       for (let at = 0; at < all.length; at += CHUNK) {
         look();
         r.push(all.subarray(at, at + CHUNK));
+        if (r.count > MAX_ALIKE && r.count > st.size) throw new Error(`it unpacks to more than ${MAX_ALIKE} entries, too many for a file of its size`);
         yield;
       }
     } else {
@@ -634,24 +645,19 @@ export async function readLog(path: string, closed: boolean, limits: boolean, al
   return f;
 }
 
-// Its first entry alone, or none.
-export function firstOf(path: string): Entries {
+// A file's entries, some at a time. Nothing of it is kept, so whoever has seen enough can stop. The end
+// of the file ends its last entry.
+export async function* someOf(path: string, limits: boolean, all: Counted): AsyncGenerator<Entries, void> {
   const s = new EntrySplitter();
-  let fd = -1;
-  try {
-    fd = openOrdinary(path);
-    for (const c of chunksOf(fd)) {
-      look();
-      const [first] = s.push(c);
-      if (first !== undefined) return Entries.of([first]);
-      if (s.waiting > MAX_ENTRY) break;
-    }
-  } catch {
-    /* said where it matters */
-  } finally {
-    if (fd >= 0) closeSync(fd);
+  const fits = limitsOf(path, limits, all);
+  let n = 0;
+  for await (const c of piecesOf(path, limits, all)) {
+    const some = s.push(c);
+    fits((n += some.length), s.waiting);
+    if (some.length > 0) yield Entries.of(some);
   }
-  return new Entries();
+  const end = s.end();
+  if (end.length > 0) yield Entries.of(end);
 }
 
 // The entries of a file, or none when it can't be read: that is said where it matters.
@@ -671,7 +677,12 @@ export function findEntry(paths: readonly string[], hash: Buffer): Buffer | null
     let fd = -1;
     try {
       if (path.endsWith(".gz")) {
-        const found = [...s.push(gunzipSync(readFileSync(path), { maxOutputLength: MAX_UNPACKED })), ...s.end()].find(is);
+        const all = unpackedAtOnce(path);
+        for (let at = 0; at < all.length; at += CHUNK) {
+          const found = s.push(all.subarray(at, at + CHUNK)).find(is);
+          if (found !== undefined) return Buffer.from(found);
+        }
+        const found = s.end().find(is);
         if (found !== undefined) return found;
         continue;
       }
@@ -712,7 +723,7 @@ function beginsLike(path: string, seg: HashList, kept: (e: Entries) => HashList)
   } finally {
     closeSync(fd);
   }
-  if (path.endsWith(".gz")) part = gunzipSync(part, { finishFlush: zlib.Z_SYNC_FLUSH, maxOutputLength: MAX_UNPACKED });
+  if (path.endsWith(".gz")) part = gunzipSync(part, { finishFlush: zlib.Z_SYNC_FLUSH, maxOutputLength: MAX_UNPACKED }).subarray(0, CHUNK);
   const some = kept(Entries.of(new EntrySplitter().push(part)));
   return some.sameUpTo(seg) === Math.min(some.length, seg.length);
 }

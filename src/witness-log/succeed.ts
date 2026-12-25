@@ -102,7 +102,7 @@ export async function succeed(o: Succeed): Promise<number> {
     lock?.release();
   }
 
-  const older = olderFiles(old);
+  const older = await olderFiles(old);
   const alone = loadIdentity(stateDirFor(next)).header.recovery_key_sha256 !== "" ? "" : `\nThe new log has no recovery key, and it can't get one any more. For one in the log after it, name a file somewhere else when you end this one: --recovery-key <file>.`;
   const line = predecessorLine(how, last);
   if (claim !== null && !readFileSync(next).subarray(0, line.length).equals(Buffer.from(line))) throw new WitnessLogError(EXIT.usage, `${quoted(next)} names another log, or another state of ${quoted(old)}, as the one before it. Choose a new file.`);
@@ -199,7 +199,7 @@ async function close(o: Succeed, lock: Lock, nextId: string, recovery: KeyObject
     const { closing } = atOnce(entriesOf(o.old, false));
     const done = closing.map((c) => ({ n: start + c.at + 1, to: readSuccessor(c.entry, start + c.at + 1, header) })).find((c) => c.to !== null);
     if (done !== undefined && done.to !== nextId) throw new WitnessLogError(EXIT.usage, `${quoted(o.old)} names another successor already, in its entry ${done.n}: ${done.to}.`);
-    const toMove = done !== undefined ? undefined : olderParts(o.old).find((p) => p.late);
+    const toMove = done !== undefined ? undefined : (await olderParts(o.old)).parts.find((p) => p.late);
     if (toMove !== undefined) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${lateText(quoted(toMove.path), o.old)} Then run this again.`);
     begin();
     const at = done?.n ?? await end(log, (n) => successorLine(header, n, nextId, recovery ?? privateKey));

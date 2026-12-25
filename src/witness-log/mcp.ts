@@ -219,7 +219,7 @@ async function call(name: string, args: Record<string, unknown>, log: WitnessedL
     const exit = await runWitnessCli({ positional: ["evidence", path], flags: new Map([["out", file]]) }, { out: () => {}, err: (t) => void (said += t), stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
     return { text: said.trim(), data: exit === EXIT.ok ? { file, name: basename(file), log_id: log.logId } : {}, bad: exit !== EXIT.ok };
   }
-  const r = await checkFiles({ paths: [...olderFiles(path), path], witness });
+  const r = await checkFiles({ paths: [...(await olderFiles(path)), path], witness });
   return { text: r.text, data: checkFacts(r), bad: r.exit !== EXIT.ok };
 }
 

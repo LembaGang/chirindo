@@ -81,6 +81,7 @@ describe("the limit on what is computed", () => {
     LIMIT.ms = most;
     const r = await act();
     spy.mockRestore();
+    LIMIT.ms = ms;
     return { r, looked };
   };
   // Every moment, or many of them when there are more than that.
@@ -105,7 +106,7 @@ describe("the limit on what is computed", () => {
     const seen = await atAnyMoment(() => run(["check", ...r.paths], { id: r.l.id }), 0, [4]);
     expect(seen.get(4)).toBeGreaterThan(5);
     // Named newest first. What was found by then is that they don't fit in that order.
-    await atAnyMoment(() => run(["check", ...[...r.paths].reverse()], { id: r.l.id }), 2, [4, 10, 11], (x) => {
+    await atAnyMoment(() => run(["check", ...[...r.paths].reverse()], { id: r.l.id }), 2, [4], (x) => {
       if (x.code !== 2) expect(x.out).toContain("NOT CHECKED to the end: ");
       expect(x.out).not.toContain("FALSE CLAIM");
     });
@@ -125,8 +126,53 @@ describe("the limit on what is computed", () => {
     await atAnyMoment(() => run(["check", ...r.paths], { id: r.l.id }), 10, [4], (x) => void (both += Number(x.code === 10 && x.out.includes("\nApart from that: NOT CHECKED to the end: "))));
     expect(both).toBeGreaterThan(1);
     const short = made([texts(1, 3), texts(4, 6), texts(7, 9)], [3, 6, 9]);
-    await atAnyMoment(() => run(["check", short.paths[1]!, short.paths[2]!], { id: short.l.id }), 11, [4, 10]);
+    await atAnyMoment(() => run(["check", short.paths[1]!, short.paths[2]!], { id: short.l.id }), 11, [4]);
   });
+
+  it("never makes an honest log out to be changed or cut: files in every order, some of them missing, closed, with others before them", async () => {
+    const l = new SealedLog().add(...texts(1, 8));
+    const next = new SealedLog();
+    l.add(successorLine(l.header, 9, next.id, l.key));
+    const rs = receipts(l, [2, 5, 9], signer);
+    const all = [texts(1, 3), texts(4, 6), [...texts(7, 8), l.entries.at(-1)!.toString()]];
+    next.add(predecessorLine("closed", rs.at(-1)!), "x");
+    const ns = receipts(next, [2], signer);
+    w.rows = [...rs, ...ns];
+    // As the proof file notes where they begin, or without that, and with names that tell the order or not.
+    for (const [noted, name] of [[true, (i: number) => (i === 2 ? "agent.log" : `agent.log.${2 - i}`)], [false, (i: number) => (i === 2 ? "agent.log" : `agent.log.${2 - i}`)], [false, (i: number) => ["m", "a", "agent.log"][i]!]] as const) {
+      const dir = fresh();
+      const paths = all.map((f, i) => put(dir, name(i), jsonl(f), i === 2 ? [...proofRows(l, rs), ...(noted ? [4, 7].map((n) => fileLine(l.tree, n, "agent.log")) : [])] : undefined));
+      for (const order of [[2, 1, 0], [1, 0, 2], [0, 2, 1], [0, 2], [2, 0], [2, 1]]) {
+        const files = order.map((i) => paths[i]!);
+        const { code: whole } = await run(["check", ...files], { id: l.id });
+        await atAnyMoment(() => run(["check", ...files], { id: l.id }), whole, [4]);
+      }
+      const path = put(dir, "next.log", jsonl(next.entries.map(String)), proofRows(next, ns));
+      const { code } = await run(["check", path], { id: next.id, before: paths[2]! });
+      await atAnyMoment(() => run(["check", path], { id: next.id, before: paths[2]! }), code, [4]);
+    }
+  }, 120_000);
+
+  it("names a changed entry though a stranger's private folder holds nothing but room, or more than there is time for (F3)", async () => {
+    for (const hole of [true, false]) {
+      const r = made([texts(1, 5)], [5]);
+      writeFileSync(r.paths[0]!, jsonl(["refund 1", "altered", ...texts(3, 5)]));
+      const dir = folder(r);
+      const N = hole ? 20_000_000 : 300_000;
+      const id = loadIdentity(dir);
+      put(dir, "leaves", "");
+      if (hole) truncateSync(join(dir, "leaves"), N * 32);
+      else writeFileSync(join(dir, "leaves"), Buffer.alloc(N * 32, "x"));
+      writePlace(dir, id, { ...readPlace(dir, id), start: N - 1 });
+      LIMIT.ms = hole ? 1_500 : 400;
+      const a = await run(["check", r.paths[0]!]);
+      LIMIT.ms = ms;
+      // A hole says that nothing was recorded. When the time wasn't enough, the files could begin where the
+      // folder would have said: then it isn't certain, and what was seen is named.
+      if (hole) expect(a, a.out).toMatchObject({ code: 10, first: expect.stringMatching(/^CHANGED: .*ntries 1 to 5 /) });
+      else expect(a, a.out).toMatchObject({ code: 4, out: expect.stringMatching(/^NOT CHECKED to the end: .*\nAs far as it was compared: CHANGED: .*ntries 1 to 5 /) });
+    }
+  }, 60_000);
 
   it("holds for the logs before it, for erased entries, a broken file and one that is no proof file", async () => {
     const old = new SealedLog().add(...texts(1, 4));

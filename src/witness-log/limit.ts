@@ -17,6 +17,13 @@ const computed = (): number => {
 // Does this with the limit, or without one. Within another check, that one's holds.
 export const within = <T>(limits: boolean, work: () => Promise<T>, ms = LIMIT.ms): Promise<T> => (!limits || running.getStore() !== undefined ? work() : running.run(computed() + ms, work));
 
+// One part of a check, with no more than half of the time that is left.
+export function halfOf<T>(work: () => Promise<T>): Promise<T> {
+  const end = running.getStore();
+  const now = computed();
+  return end === undefined ? work() : running.run(now + (end - now) / 2, work);
+}
+
 // Looking at the clock takes as long as some hundred small steps. `n`: how many this one counts for.
 const STEPS = 512;
 let steps = 0;

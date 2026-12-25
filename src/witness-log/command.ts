@@ -416,9 +416,9 @@ const all = (n: number): string => (n === 1 ? "the only entry" : `all ${n} entri
 // An ID may begin with a dash.
 const idFlag = (logId: string): string => (logId.startsWith("-") ? `--id=${logId}` : `--id ${logId}`);
 
-function idText(log: LogWriter, shown: string, first: boolean): string {
+async function idText(log: LogWriter, shown: string, first: boolean): Promise<string> {
   const name = basename(shown);
-  const files = [...(first ? olderFiles(shown) : []).map((f) => basename(f)), name];
+  const files = [...(first ? await olderFiles(shown) : []).map((f) => basename(f)), name];
   return (
     `Log ID: ${log.logId}\n` +
     (first
@@ -446,10 +446,10 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
   try {
     for (const t of log.news) io.err(t + "\n");
     if (log.tree.size === 0 && !log.rotating) {
-      io.out(`NOTHING TO WITNESS YET: there are no finished entries (an entry ends with a newline).\n${idText(log, path, true)}`);
+      io.out(`NOTHING TO WITNESS YET: there are no finished entries (an entry ends with a newline).\n${await idText(log, path, true)}`);
       return EXIT.ok;
     }
-    if (log.tree.size === 0) io.out(`NOTHING WITNESSED YET.\n${idText(log, path, true)}`);
+    if (log.tree.size === 0) io.out(`NOTHING WITNESSED YET.\n${await idText(log, path, true)}`);
     const { covered: before, first } = log;
     if (!(await pump.close(ONCE_MS))) {
       if (pump.fatal !== undefined) throw pump.fatal;
@@ -460,7 +460,7 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
     const last = log.receipts.reduce<WitnessReceipt | undefined>((a, b) => (a !== undefined && countOf(b) < countOf(a) ? a : b), undefined);
     if (last !== undefined) io.out(
       (before === log.covered ? `ALREADY WITNESSED: ${all(log.covered)}, seen ${last["received_at"]}.\n` : `WITNESSED: ${entriesText(log.covered)}, seen ${last["received_at"]}.\n`) +
-        idText(log, path, first) +
+        (await idText(log, path, first)) +
         (log.unfinished ? "The last line has no newline yet, so it isn't covered.\n" : "") +
         `Entries added after this need a new receipt: run this again, or leave it running with --follow.\n`,
     );
@@ -598,7 +598,7 @@ async function watch(path: string, older: string[], witness: WitnessOptions, nam
   const proofs = new ProofKeeper(log.dir, log.witness, log.kept, () => log.holdsLock(), (t) => io.err(t + "\n"));
   try {
     for (const t of log.news) io.err(t + "\n");
-    io.out(idText(log, path, log.first) + `Watching ${quoted(path)}. Every new entry gets a receipt. Stop with Ctrl+C.\n`);
+    io.out((await idText(log, path, log.first)) + `Watching ${quoted(path)}. Every new entry gets a receipt. Stop with Ctrl+C.\n`);
     while (!stop() && pump.fatal === undefined) {
       log.readNew();
       if (log.tree.size > log.covered) pump.kick();
@@ -750,12 +750,11 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   const text = raw.slice(0, raw.lastIndexOf("\n") + 1) + (fresh !== null && !has ? JSON.stringify({ type: PROOF, ...fresh }) + "\n" : "");
   if (ev.keysThrough < countOf(last)) throw new WitnessLogError(EXIT.unreadable, `${quoted(proofFileFor(path))} lacks reading keys for some of the entries it has receipts for. Move it away and run chirindo witness ${inCommand(path)}: it is then made again.`);
   if (!itself) writeOut(out, text, logId, path);
-  const parts = olderParts(path);
+  const { parts, missing: gone, others } = await olderParts(path);
   const files = [...parts.map((p) => p.path), path];
   const place = readPlace(dir, loadIdentity(dir));
   const starts = startsOf(place);
   const known = (starts[0] ?? place.start) === 0; // where every older file begins
-  const gone = starts.length + 1 - files.length;
   const count = new Counted();
   const large = [proofFileLimit(itself ? proofFileFor(path) : out, count), tooMuchFor(countOf(last))];
   let begins: Buffer | undefined;
@@ -764,7 +763,7 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
     parts.filter((p) => p.late).map((p) => `${lateText(quoted(p.path), path)}\n`).join("") +
       (a.kind === "none" && !has ? `No Bitcoin proof for the newest receipt now: ${a.why}.\n` : "") +
       `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? ": run this again tomorrow" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
-      `Hand over together: ${[...files, itself ? `${path}.witness` : out].map(inCommand).join(", ")}, and the log ID.${!known ? " Older files of the log are missing in this list: name them first." : gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them too, oldest first.` : ""}\n` +
+      `Hand over together: ${[...files, itself ? `${path}.witness` : out].map(inCommand).join(", ")}, and the log ID.${!known ? " Older files of the log are missing in this list: name them first." : gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them too, oldest first.` : ""}${mayBelong(others)}\n` +
       `Whoever has them checks with: chirindo witness check ${files.map(inCommand).join(" ")} ${idFlag(logId)}${itself ? "" : ` --receipts ${inCommand(out)}`} --bitcoin${flagsFor(witness)}\nWithout the witness: add --offline (exit 7: no fault found; exit 8: none either, but no Bitcoin proof yet after 48 hours).\n` +
       (begins === undefined || !known || readPredecessor(begins) === null ? "" : "This log goes on from another one: name that one's files too, each with --before, oldest first. Without them a check ends with 5 at best.\n") +
       large.map((l) => (l === null ? "" : `${l.what}. A check stops there unless whoever checks adds --no-limits: tell them so.\n`)).join(""),
@@ -802,21 +801,27 @@ export function checkFacts(r: FilesResult): Record<string, unknown> {
   };
 }
 
+// Files beside a log that have the names of older ones, and of which nothing here says that they are.
+const mayBelong = (others: readonly string[]): string => (others.length === 0 ? "" : ` By ${others.length === 1 ? "its name" : "their names"} ${others.slice(0, 5).map((f) => quoted(basename(f))).join(", ")}${others.length > 5 ? ` and ${others.length - 5} more` : ""} may belong to it, too: if so, name ${others.length === 1 ? "it" : "them"} as well, all of them oldest first.`);
+
 // How much may be computed for a hint: the private folder can be a stranger's too.
 const HINT_MS = 20_000;
 
 async function check(paths: string[], o: CheckFlags, w: WitnessOptions, io: WitnessCliIo): Promise<number> {
   const { json, ...q } = o;
-  const r = paths.length === 0 ? await checkSilence({ id: o.id!, maxAgeMs: o.maxAgeMs!, witness: w, onWait: waiting(io) }) : await checkFiles({ ...q, paths, witness: w, onWait: waiting(io) });
+  const read = new Counted(); // one limit for the answer and the hint after it
+  const r = paths.length === 0 ? await checkSilence({ id: o.id!, maxAgeMs: o.maxAgeMs!, witness: w, onWait: waiting(io) }) : await checkFiles({ ...q, paths, read, witness: w, onWait: waiting(io) });
   if (json) io.out(jsonText({ ...checkFacts(r), text: r.text }));
   else io.out(r.text + "\n" + ((r.verdict === "UNCHANGED" || r.verdict === "ERASED") && o.id === undefined ? "Checked under the ID kept beside the log. If you were given an ID earlier, check with --id.\n" : ""));
-  let older: string[] = [];
+  if (r.exit === EXIT.ok || o.id !== undefined || o.from !== undefined || paths.length !== 1) return r.exit;
   try {
-    if (r.exit !== EXIT.ok && o.id === undefined && o.from === undefined && paths.length === 1) older = await within(true, async () => olderFiles(paths[0]!), HINT_MS);
+    const { parts, missing, others } = await within(true, () => olderParts(paths[0]!, { limits: !o.noLimits, all: read }), HINT_MS);
+    const all = [...parts.map((p) => p.path), paths[0]!].map(inCommand).join(" ");
+    const what = others.length > 0 ? "Those that its own folder knows" : missing > 0 ? "What is here of it" : "All of it";
+    if (parts.length > 0) io.err(`This log was rotated, and its older files belong to it. ${what}: chirindo witness check ${all}${flagsFor(r.witness)}\n${mayBelong(others).trimStart()}${others.length > 0 ? "\n" : ""}`);
   } catch {
     /* only a hint, and the answer is out */
   }
-  if (older.length > 0) io.err(`This log was rotated, and its older files belong to it. All of it: chirindo witness check ${[...older, paths[0]!].map(inCommand).join(" ")}${flagsFor(r.witness)}\n`);
   return r.exit;
 }
 
@@ -860,12 +865,12 @@ async function batches(path: string | undefined, json: boolean, w: WitnessOption
 // The entry's bytes: given as text, from a file that holds just it, or found in the
 // log by what the receipt says of it (entry numbers run on across a log's files). Null when
 // the log says that its owner erased that entry.
-async function entryFrom(given: string, doc: { entry?: unknown; leaf_hash?: unknown; salt?: unknown; log_id?: unknown } | null, limits: boolean): Promise<Buffer | null> {
+async function entryFrom(given: string, doc: { entry?: unknown; leaf_hash?: unknown; salt?: unknown; log_id?: unknown } | null, limits: boolean, read: Counted): Promise<Buffer | null> {
   if (!existsSync(given)) {
     if (/^\s*[{["]/.test(given)) return Buffer.from(given, "utf8");
     throw new WitnessLogError(EXIT.usage, `NOT CHECKED: there is no file ${quoted(given)}. --entry takes the entry's own line, a file with it, or the log.`);
   }
-  const { hashes, first } = await readLog(given, true, limits);
+  const { hashes, first } = await readLog(given, true, limits, read);
   if (hashes.length === 1) return first!;
   const logId = typeof doc?.log_id === "string" ? doc.log_id : "";
   const n = typeof doc?.entry === "number" ? doc.entry : 0;
@@ -912,7 +917,8 @@ async function verify(path: string, o: { entry: string | undefined; receipts: st
     doc = wrapped.receipt;
   }
   const found: Finding[] = [];
-  const inLog = o.entry === undefined ? undefined : await entryFrom(o.entry, doc as { leaf_hash?: unknown } | null, !o.noLimits).catch((e: unknown) => void found.push(refused(e)));
+  const read = new Counted();
+  const inLog = o.entry === undefined ? undefined : await entryFrom(o.entry, doc as { leaf_hash?: unknown } | null, !o.noLimits, read).catch((e: unknown) => void found.push(refused(e)));
   if (inLog) entry = inLog;
   const witness = witnessNamed(w);
   const says = (doc as { witness_receipt?: Record<string, unknown> } | null)?.witness_receipt?.["witness"];
@@ -923,7 +929,7 @@ async function verify(path: string, o: { entry: string | undefined; receipts: st
   if (!o.offline) await witness.ask(undefined, undefined, (ms) => waiting(io)(ms, null));
   if (o.receipts !== undefined) {
     const bad: unknown[] = [];
-    const ev = readEvidence(o.receipts, true, !o.noLimits, (e) => void bad.push(e));
+    const ev = readEvidence(o.receipts, true, !o.noLimits, (e) => void bad.push(e), read);
     const of = (doc as { log_id?: unknown } | null)?.log_id;
     if (ev.header === undefined || logIdOf(ev.header) !== of) bad.push(new WitnessLogError(EXIT.usage, `NOT CHECKED: ${quoted(o.receipts)} ${ev.header === undefined ? "is no log's proof file" : "is the proof file of another log than this receipt's"}. Leave out --receipts, or give the one of ${quoted(of)}.`));
     else {

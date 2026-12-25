@@ -563,7 +563,7 @@ describe("the owner's own check", () => {
     expect((await mcp(path)).exit).toBe(0);
     writeFileSync(`${path}.1`, lines(["refund 1", "altered", ...texts(3, 5)]));
     writeFileSync(`${path}.2`, lines(["another", "log's", "text"]));
-    expect(olderFiles(path).map((f) => f.replace(/.*\//, ""))).toEqual(["agent.log.1"]);
+    expect((await olderFiles(path)).map((f) => f.replace(/.*\//, ""))).toEqual(["agent.log.1"]);
     expect(await mcp(path)).toMatchObject({ exit: 10, text: expect.stringMatching(/^CHANGED: /) });
   }, 20_000);
 

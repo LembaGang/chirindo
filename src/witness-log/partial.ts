@@ -129,9 +129,10 @@ function lastOf(receipts: readonly WitnessReceipt[], through: number): number | 
 export class Work {
   // Whether something wasn't looked at for that reason, or because the check took too long (limit.ts).
   over = false;
-  // What was read of all the files so far.
-  readonly read = new Counted();
-  constructor(private left = Infinity) {}
+  constructor(
+    private left = Infinity,
+    readonly read = new Counted(), // what was read of all the files so far
+  ) {}
 
   // Takes back all that is counted from here on but for `but`: the files are read once more, because
   // somebody wrote to them.
