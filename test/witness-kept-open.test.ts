@@ -195,16 +195,16 @@ describe("a rotation that somebody takes back, before anything was written to th
     expect(await run(["check", `${log}.1`, log])).toMatchObject({ code: 0, text: expect.stringContaining("entries 1 to 5") });
   });
 
-  it("a line that comes to the older file while the new one is still empty is next in the record", async () => {
+  it.each([["", ""], [", which was empty too", ", empty"]])("a line that comes to the older file%s while the new one is still empty is next in the record", async (_, empty) => {
     const log = join(mkdtempSync(join(root, "t-")), "agent.log");
-    writeFileSync(log, "one\n");
+    writeFileSync(log, empty === "" ? "one\n" : "");
     await run([log]);
     taken(log);
     await run([log]);
     appendFileSync(`${log}.1`, "late\n");
     appendFileSync(log, "new\n");
-    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 3 entries") });
-    expect(await run(["check", `${log}.1`, log])).toMatchObject({ code: 0, text: expect.stringContaining("entries 1 to 3") });
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining(`WITNESSED: ${empty === "" ? 3 : 2} entries`) });
+    expect(await run(["check", `${log}.1`, log])).toMatchObject({ code: 0, text: expect.stringContaining(`entries 1 to ${empty === "" ? 3 : 2}`) });
   });
 
   it.each([["began before it", false], ["began in the new file", true]])("while watched, by one that %s", async (_, later) => {

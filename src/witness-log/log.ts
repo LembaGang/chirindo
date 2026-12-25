@@ -220,6 +220,7 @@ export function makeLog(path: string, last?: Stats): void {
 export const lateText = (file: string, path: string): string =>
   `Lines were still written to ${file} after the log had moved on. They have no receipts, and a check of all files reads CHANGED from there. Move them from there to the end of ${quoted(basename(path))}: then they get theirs. Make the program reopen its log at rotation.`;
 
+const LATE_NEXT = "Something was written to the older file while the newer one was empty. It is read next.";
 const LOST = "Lines were written to an older file of the log after it was packed or deleted. They are in no file any more, so they are lost, and not on record. Make the program reopen its log at rotation, and let logrotate pack each file one rotation later (delaycompress).";
 
 // The same after a rotation that made no new file, when that is certain: the file that was read
@@ -722,7 +723,11 @@ export class LogWriter {
     if (more.length > 0) this.unsure(beside, readings, now);
     const copies = beside.files.filter((f) => !r.fresh.includes(f) && copied(f)).map((f) => quoted(basename(f.path)));
     if ((sameFile || r.byId) && copies.length > 0) this.onNotice(`${copies.join(", ")} came since the last run and says what the log's newest file begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
-    if (r.fresh.length === 0) return yield* this.add(now.slice(same));
+    if (r.fresh.length === 0) {
+      const empty = seg.length === 0 && !sameFile ? all.find((f) => f.id === this.place.file) : undefined;
+      if (empty !== undefined) this.endFile(statSync(empty.path, { bigint: true }));
+      return yield* this.add(now.slice(same));
+    }
     if (!r.byId && (seg.length === 0 || this.looksEdited(now))) this.unsure(beside, readings, now);
     // Those that came between were seen, or packed since: as many as aren't there any more.
     const strange = r.fresh.slice(1).filter((f) => !this.place.next.includes(f.id));
@@ -1251,15 +1256,19 @@ export class LogWriter {
     this.save();
   }
 
-  // The place in `read` of the file that held the last of `size` entries, when that was written to since, or is
-  // at the log's path again: what was added to it comes next then. Undefined when a later file held some.
+  // The first of the files read to their end after which nothing went on record, and that got more since or is
+  // at the log's path again: what was added to it comes next then. Its place in `read`.
   private wasLast(size: number): number | undefined {
     const { read, start, file } = this.place;
-    const i = read.reduce((a, r, k) => (r.to > r.from ? k : a), -1);
-    const r = read[i];
-    if (r === undefined || start !== size || r.to !== size || r.id === file || r.id.endsWith(".0")) return undefined;
+    if (start !== size) return undefined;
     const at = statSync(this.path, { bigint: true, throwIfNoEntry: false });
-    return (at !== undefined && fileId(at) === r.id) || rotatedFiles(this.path).some((f) => f.id === r.id && f.mtime > BigInt(r.time)) ? i : undefined;
+    const files = rotatedFiles(this.path);
+    const i = read.findIndex((r) => {
+      if (r.to !== size || r.apart === true || r.id === file || r.id.endsWith(".0")) return false;
+      const own = files.find((f) => f.id === r.id);
+      return (at !== undefined && fileId(at) === r.id) || (own !== undefined && statSync(own.path).size !== r.size);
+    });
+    return i < 0 ? undefined : i;
   }
 
   private take(): void {
@@ -1371,7 +1380,7 @@ export class LogWriter {
     const kept = gone ? this.keptOf(rest, before === "rotated" ? null : now) : rest.length;
     if (kept < rest.length) this.onNotice(LOST);
     yield* this.add(rest.slice(0, kept));
-    if (this.wasLast(this.tree.size) !== undefined) throw new Reopen("Something was written to the file before the one that was empty.");
+    if (this.wasLast(this.tree.size) !== undefined) throw new Reopen(LATE_NEXT);
     const seg = this.segment;
     let packed = false;
     if (gone && seg.length > 0) {
@@ -1427,7 +1436,10 @@ export class LogWriter {
   private lateLines(): void {
     this.old = this.old.filter((o) => {
       const { size, nlink, mtimeNs } = fstatSync(o.fd, { bigint: true });
-      if (nlink > 0n && o.record !== undefined) o.record.time = String(mtimeNs); // it is known by that when it is packed
+      if (nlink > 0n && o.record !== undefined) {
+        if (size > BigInt(o.offset) && o.record.to === this.tree.size) throw new Reopen(LATE_NEXT);
+        o.record.time = String(mtimeNs); // it is known by that when it is packed
+      }
       if (!o.told && size > BigInt(o.offset)) {
         o.told = true;
         this.onNotice(nlink === 0n ? LOST : lateText("the older file", this.path));
@@ -1681,7 +1693,7 @@ export class LogWriter {
   }
 }
 
-const readFile = (st: BigIntStats, from: number, to: number): ReadFile => ({ id: fileId(st), time: String(st.mtimeNs), from, to });
+const readFile = (st: BigIntStats, from: number, to: number): ReadFile => ({ id: fileId(st), time: String(st.mtimeNs), size: Number(st.size), from, to });
 
 function heldBy(tree: HashTree, r: WitnessReceipt): boolean {
   return countOf(r) <= tree.size && tagged(tree.root(countOf(r))) === r["last_entry_hash"];

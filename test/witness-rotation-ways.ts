@@ -144,10 +144,11 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     }
   };
 
-  // Somebody undoes the last rotation, while the new file is still empty.
+  // Somebody undoes the last rotation, while the new file is still empty. Not where what it gets afterwards
+  // could be packed before anybody looks: nothing tells that file from a new one that begins alike.
   const takeBack = (): void => {
     const last = old.at(-1);
-    if (copies || empties || last === undefined || forms(last).length !== 1 || last.endsWith(".gz") || !existsSync(log) || statSync(log).size > 0) return;
+    if (copies || empties || pack === "gzip later" || last === undefined || forms(last).length !== 1 || last.endsWith(".gz") || !existsSync(log) || statSync(log).size > 0) return;
     renameSync(old.pop()!, log);
     if (looked > old.length) back = textOf(log);
     looked = Math.min(looked, old.length);
@@ -206,7 +207,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       } catch (e) {
         did.push(`watching ended: ${(e as Error).message.slice(0, 60)}`);
         // It may have read some of the files to their end before.
-        for (let i = 0, sum = gone; !copies && !empties && sum < live.fileStart && i < old.length; i++) (sum += countOf(old[i]!)), (looked = Math.max(looked, i + 1));
+        for (let i = 0, sum = gone; !copies && !empties && i < old.length && (sum += countOf(old[i]!)) <= live.fileStart; i++) looked = Math.max(looked, i + 1);
         live.close();
         live = null;
         if (/CHANGED|SHORTER/.test((e as Error).message)) return (e as Error).message;

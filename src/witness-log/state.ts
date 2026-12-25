@@ -627,6 +627,7 @@ export interface Place {
 export interface ReadFile {
   id: string;
   time: string; // when it was written last, in nanoseconds
+  size: number; // in bytes, as it was read
   from: number; // the entries before it, and up to its end: as many when it was empty
   to: number;
   apart?: boolean; // it isn't part of the record, and stood there when that began

@@ -283,8 +283,8 @@ export class Beside {
     const read = last ?? fresh.find(says);
     const how = (f: Rotated): string => `${dirname(f.path)}\n${f.name.how}`;
     // Where the first number is the newest file's, the one read last has that: then one that was packed in a
-    // tick is an older file, unless what it says is on record nowhere.
-    const missed = fresh.some((f) => f !== read && (read === undefined || (how(f) === how(read) && (later(f, read) || timeKept(f) || (inATick(f) && !(read.name.number > 1 ? this.isSurelyKnown(f) : this.isKnown(f)))))));
+    // tick is an older file. Not when each file is packed at once and what it says is on record nowhere.
+    const missed = fresh.some((f) => f !== read && (read === undefined || (how(f) === how(read) && (later(f, read) || timeKept(f) || (inATick(f) && (read.name.number > 1 ? !this.isSurelyKnown(f) : read.path.endsWith(".gz") && !this.isKnown(f)))))));
     return { read, missed };
   }
 
