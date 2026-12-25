@@ -75,6 +75,26 @@ describe.runIf(ROOT)("root runs a command on the log of another user", () => {
     }
   }, 120_000);
 
+  it("the very first command on it is root's: what that makes is the user's too, and so is a log that record or --follow makes", async () => {
+    for (const first of [["id"], ["record", "one"], []]) {
+      dir = mkdtempSync(join(root, "t-"));
+      chownSync(dir, AGENT, AGENT);
+      log = join(dir, "agent.log");
+      if (first.length === 0) put(log, "one\n");
+      expect((await as(undefined, ...first.slice(0, 1), log, ...first.slice(1))).code).toBe(0);
+      expect(notAgents()).toEqual([]);
+      expect(await as(AGENT, "record", log, "two")).toMatchObject({ code: 0 });
+    }
+    // The log's owner counts, where the folder is somebody else's.
+    dir = mkdtempSync(join(root, "t-"));
+    log = join(dir, "agent.log");
+    chmodSync(dir, 0o755);
+    put(log, "one\n");
+    expect((await as(undefined, log)).code).toBe(0);
+    expect(notAgents()).toEqual([]);
+    expect(await as(AGENT, "record", log, "two")).toMatchObject({ code: 0 });
+  }, 60_000);
+
   it("the new log that successor makes belongs to the old one's user, with the old one's mode", async () => {
     for (const how of [[], ["--lost-key"]]) {
       const old = join(dir, `old${how.length}.log`);

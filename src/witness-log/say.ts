@@ -23,10 +23,13 @@ export function quotedTo(most: number, v: unknown): string {
 
 // A file's name in a command that is printed to be copied. Every character in it is one that a shell
 // can only take for text; it is quoted when it holds a space. For any other name stands a word that
-// starts nothing and finds no file, and that says what to do.
+// starts nothing and finds no file, and aboutNames says what to do.
+const NAME_OF = "NAME-OF_";
+export const aboutNames = (text: string): string | null =>
+  text.includes(NAME_OF) ? `${NAME_OF}... in a command stands for a file whose own name holds characters that a shell can take for more than text. Type that name in its place, quoted as your shell needs it.` : null;
 export function inCommand(name: string): string {
-  if (!plainName(name)) return `RENAME-FIRST_${name.replace(/[^\w.-]/g, "_").slice(0, 80)}`;
-  const n = name.startsWith("-") ? `./${name}` : name;
+  if (!plainName(name)) return `${NAME_OF}${name.replace(/[^\w.-]/g, "_").slice(0, 80)}`;
+  const n = /^[-=]/.test(name) ? `./${name}` : name; // zsh looks for a program behind =
   return BARE.test(n) ? n : WIN ? `"${n}"` : `'${n}'`;
 }
 const WIN = process.platform === "win32";
@@ -35,7 +38,7 @@ export const plainName = (name: string): boolean => (WIN ? /^[\p{L}\p{M}\p{N} _@
 
 // The same for what is no file: an address, or a name that whoever checks gave.
 export function wordInCommand(text: string): string {
-  if (BARE.test(text)) return text;
+  if (BARE.test(text) && !text.startsWith("=")) return text;
   return escaped(text) === text ? `'${text.replace(/'/g, `'\\''`)}'` : "LEFT-OUT";
 }
 

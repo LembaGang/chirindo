@@ -25,6 +25,7 @@ export function olderParts(path: string): OlderPart[] {
   const place = readPlace(dir, id);
   const { start, file } = place;
   const starts = startsOf(place);
+  const ids = place.read.filter((r) => r.to > r.from).map((r) => r.id);
   const all = olderBeside(path);
   const parts = starts.map((from, i) => ({ from, want: keptContents(dir, from, starts[i + 1] ?? start) }));
   const out = new Map<number, OlderPart>();
@@ -34,7 +35,8 @@ export function olderParts(path: string): OlderPart[] {
   // From the newest on, each file once: two can say the same.
   for (const [i, { from, want }] of [...parts.entries()].reverse()) {
     const says = all.map((f) => (f.hashes.kept(from + 1, id.erased).sameUpTo(want) === want.length ? f.hashes.length - want.length : -1));
-    const at = says.includes(0) ? says.lastIndexOf(0) : says.reduce((last, more, k) => (more > 0 && all[k]!.id !== file ? k : last), -1);
+    const own = all.findIndex((f, k) => f.id === ids[i] && says[k]! >= 0);
+    const at = own >= 0 ? own : says.includes(0) ? says.lastIndexOf(0) : says.reduce((last, more, k) => (more > 0 && all[k]!.id !== file ? k : last), -1);
     if (at >= 0) out.set(i, { path: take(all, at), late: says[at]! > 0 });
   }
   for (const [i, { from, want }] of parts.entries()) {
@@ -58,9 +60,9 @@ const each = (l: HashList): string[] => Array.from({ length: l.length }, (_, i) 
 export function movedFile(path: string, now: Entries, beside = olderBeside(path)): { path: string; from: number; hashes: HashList } | undefined {
   const dir = stateDirFor(path);
   const id = loadIdentity(dir);
-  const { start } = readPlace(dir, id);
+  const { start, file } = readPlace(dir, id);
   const want = keptContents(dir, start);
   if (want.length === 0 || now.kept(start + 1, id.erased).sameUpTo(want) > 0) return undefined;
-  const was = beside.map((f) => ({ path: f.path, from: start, hashes: f.hashes.kept(start + 1, id.erased) })).filter((f) => f.hashes.sameUpTo(want) === want.length);
-  return was.length === 1 ? was[0] : undefined;
+  const was = beside.map((f) => ({ path: f.path, id: f.id, from: start, hashes: f.hashes.kept(start + 1, id.erased) })).filter((f) => f.hashes.sameUpTo(want) === want.length);
+  return was.length === 1 ? was[0] : was.find((f) => f.id === file); // two can say the same
 }

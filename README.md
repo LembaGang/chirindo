@@ -240,6 +240,19 @@ agent-2.log --before agent.log` follows the two; what is wrong with the old log 
 closed with its recovery key: whoever had a copy of the log's own key could have closed it too. An entry added after the end reads CHANGED. If the old log was rotated, name each
 of its files with `--before`, oldest first.
 
+If the program that writes the log can't be given another name, let the new log take the old one's, while nothing writes to either:
+
+```
+mkdir -p old/.witness
+mv agent.log* old/                          the old log, its older files and its proof file
+mv .witness/agent.log old/.witness/
+mv agent-2.log agent.log
+mv agent-2.log.witness agent.log.witness
+mv .witness/agent-2.log .witness/agent.log
+```
+
+The new log goes on under its own ID, and `chirindo witness check agent.log --before old/agent.log` follows the two.
+
 From the moment you run it no command, and no program that uses this package, writes to the old log any more: `record` answers `CLOSED` and `NOT RECORDED`. If it doesn't get through, because the witness can't be reached for example, run the same
 command again: it goes on where it stopped. A line that some other program added behind the end gets no receipt. It is named, with what to do about it.
 
@@ -318,15 +331,16 @@ is sent only to Headless Oracle's address, or to a witness that you name on the 
 in code. If only a log's folder names another witness, the key is held back and the program says so.
 
 **A full disk.** Nothing half written stays in the proof file. A program that uses `openWitnessedLog`, and `--follow`, say so once and go on by themselves when there is room; an entry that was
-written meanwhile gets its receipt then. In the log itself part of a line can be left when the disk fills up in the middle of it. The program doesn't cut it off, since other programs may
+written meanwhile gets its receipt then. When it is their own output that can't be written, they say that once on standard error, and an entry that was recorded stays recorded. In the log itself part of a line can be left when the disk fills up in the middle of it. The program doesn't cut it off, since other programs may
 have written behind it: `record` says that the entry was not recorded, and the part stays as an entry of its own.
 
 **Lines that aren't finished.** `record` never writes into the middle of another program's line: it waits up to five seconds for the end of it, and then says NOT RECORDED. So let programs write whole lines (`jq --unbuffered`, `grep --line-buffered`,
 `stdbuf -oL`). When the program that began a line is gone, end the line yourself: `echo >> agent.log`.
 
 **Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. While the log is
-watched, the renamed file is read on until it has been quiet for five seconds and no process is seen that has it open for writing, wherever it was moved, and no other
-file is. Until then nothing in the new file gets a receipt: one receipt can't cover its lines and leave out later ones of the old file. A command waits for that, up to 12 seconds, or 25 with `record`, says which process it is, and ends with 5. A program
+watched, the renamed file is read on until it has been quiet for five seconds and no process is seen that has it open for writing, wherever it was moved and however often the log is rotated
+meanwhile. No other older file is read on. Until then nothing in the new file gets a receipt: one receipt can't cover its lines and leave out later ones of the old file. A command waits for that, up to 12 seconds, or 25 with `record`. Then it says what it waits for, and
+ends with 5. `--follow` goes on waiting. A program
 of another user or in another container isn't seen: there the five seconds have to do.
 Have logrotate pack a file one rotation later (`compress` with `delaycompress`): what a program still writes to a file that is packed already is in no file any more. It goes on no record, and `--follow` says that lines were lost. A rotation that nothing watched is followed when it is certain which file was read last (`agent.log.1`,
 `agent-20261222.log`, gzipped too, also in a folder beside the log). A file and its packed copy (`gzip -k`, or a packer that is still at work) count as one. When other files may have come in between, or
@@ -380,7 +394,7 @@ reading of their published format 1, tested with a key of our own because no who
 published; TrustNotch has no part in it.
 
 The format is [`docs/spec/witness-log-1.md`](docs/spec/witness-log-1.md), with test vectors, and
-[`examples/witness-verify-python`](examples/witness-verify-python/) checks receipts without this package. Another witness, for example
+[`examples/witness-verify-python`](https://github.com/LembaGang/chirindo/tree/main/examples/witness-verify-python) checks receipts without this package. Another witness, for example
 [your own](#run-your-own-witness): `--witness <url> --witness-key <key>`, or `CHIRINDO_WITNESS_URL` and `CHIRINDO_WITNESS_KEY`.
 
 ## The gate

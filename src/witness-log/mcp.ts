@@ -13,7 +13,7 @@ import { checkFacts, jsonText, runWitnessCli } from "./command.js";
 import { NOT_RECORDED, openWitnessedLog, sentence, type WitnessedLog } from "./log.js";
 import { olderFiles } from "./older.js";
 import { proofFileFor } from "./prooffile.js";
-import { errorText, quoted, refusal } from "./say.js";
+import { aboutNames, errorText, quoted, refusal } from "./say.js";
 import { EXIT, type WitnessOptions } from "./state.js";
 
 const MAX_ACTION = 65_536;
@@ -185,12 +185,14 @@ async function callTool(params: Record<string, unknown>, log: WitnessedLog | Err
     if (log === null || path === undefined) throw new Error(NO_LOG);
     if (log instanceof Error) throw new Error(`${errorText(log)}${name === "record_action" ? `\n${NOT_RECORDED}` : ""}`);
     const { text, data, bad } = await call(name as string, args, log, path, witness);
-    return { content: [{ type: "text", text }], structuredContent: data, ...(bad ? { isError: true } : {}) };
+    return { content: [{ type: "text", text: named(text) }], structuredContent: data, ...(bad ? { isError: true } : {}) };
   } catch (e) {
     const { message } = e as Error;
-    return { content: [{ type: "text", text: name === "check_log" ? refusal(message) : message }], isError: true };
+    return { content: [{ type: "text", text: named(name === "check_log" ? refusal(message) : message) }], isError: true };
   }
 }
+
+const named = (text: string): string => [text, aboutNames(text)].filter((t) => t !== null).join("\n");
 
 async function call(name: string, args: Record<string, unknown>, log: WitnessedLog, path: string, witness: WitnessOptions): Promise<{ text: string; data: Record<string, unknown>; bad?: boolean }> {
   if (name === "record_action") {

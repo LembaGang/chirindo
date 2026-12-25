@@ -11,7 +11,7 @@ import { startReferenceWitness, type RunningWitness } from "../src/reference-wit
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { proofFileFor } from "../src/witness-log/prooffile.js";
-import { inCommand, quoted } from "../src/witness-log/say.js";
+import { inCommand, wordInCommand, quoted } from "../src/witness-log/say.js";
 import { chooseWitness, stateDirFor } from "../src/witness-log/state.js";
 import { checkWitnessBaseUrl } from "../src/witness.js";
 
@@ -32,8 +32,10 @@ describe("quoted()", () => {
     if (process.platform !== "win32") for (const p of ["a b.log", "~", "a(1).log"]) expect(said(p)).toBe(`<${p}>`);
     // What a shell could take for more never stands in one, however it is quoted.
     const odd = ["$(touch pwned).log", "`id`.log", "it's.log", 'a"b.log', "a;b", "a\\b", "a*b", "a\nb"];
-    if (process.platform !== "win32") for (const p of odd) expect(said(p)).toBe(`<RENAME-FIRST_${p.replace(/[^\w.-]/g, "_")}>`);
+    if (process.platform !== "win32") for (const p of odd) expect(said(p)).toBe(`<NAME-OF_${p.replace(/[^\w.-]/g, "_")}>`);
     expect(said("-x")).toBe("<./-x>");
+    expect(inCommand("=ls")).toBe("./=ls"); // zsh takes =ls for the path of that program
+    expect(wordInCommand("=ls")).toBe("'=ls'");
   });
 });
 

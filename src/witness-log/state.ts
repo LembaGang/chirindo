@@ -294,6 +294,24 @@ export function makeFile(path: string, like: Stats | null, mode = 0o600): void {
   }
 }
 
+// A log's private folder, for the user that the log belongs to, or the folder it is in: root may run the
+// first command for it.
+function makeDir(dir: string): void {
+  const folder = dirname(dirname(dir));
+  const log = lstatSync(join(folder, basename(dir)), { throwIfNoEntry: false });
+  for (const d of [dirname(dir), dir]) {
+    if (existsSync(d)) continue;
+    mkdirSync(d, { recursive: true, mode: 0o700 });
+    if (process.geteuid?.() !== 0) continue;
+    const fd = openSync(d, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      belongTo(fd, log?.isFile() === true ? log : statSync(folder));
+    } finally {
+      closeSync(fd);
+    }
+  }
+}
+
 export function loadIdentity(dir: string): Identity {
   const path = file(dir, "key.json");
   const o = readJson(path);
@@ -498,7 +516,7 @@ function make(o: Start, k: NewKeys): { identity: Identity; created: boolean } {
     throw new WitnessLogError(EXIT.unreadable, `NOT DONE: --id says ${quoted(o.expect)}, and ${quoted(dir)}, which held that log's key, isn't there. Going on would start another record. Bring the folder back.`);
   }
   const id: Identity = { kid: header.kid, sessionId: sessionIdOf(header), logId, header, privateKey: k.privateKey, salts: new SaltSource([wholeTree(k.readingKey)]), erased: new Map(), witness: o.choice ?? HEADLESS_ORACLE, ...(k.secretName === undefined ? {} : { secretName: k.secretName }), ...(o.before === undefined ? {} : { before: o.before }) };
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makeDir(dir);
   const { key, file: to } = k.recovery;
   if (key !== undefined && to !== undefined) {
     const doc = { note: "A recovery key of witnessed logs. Whoever holds it can say which log goes on from them. Keep it away from the logs and from every agent.", made_for: logId, jwk: key.export({ format: "jwk" }) };
@@ -863,7 +881,7 @@ function keepsOwners(dir: string, fd: number): void {
 
 // The lock, or null while another process holds it.
 export function tryLock(dir: string): Lock | null {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makeDir(dir);
   const path = file(dir, "lock");
   const token = randomUUID();
   const mine = `${process.pid} ${token} ${here()} ${startOf(process.pid)}`;

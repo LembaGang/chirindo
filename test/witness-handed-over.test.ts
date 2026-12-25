@@ -433,7 +433,7 @@ describe("files that were named", () => {
       if (process.platform !== "win32") expect(execFileSync("sh", ["-c", `printf %s ${inCommand(p)}`], { encoding: "utf8" })).toBe(p);
     }
     expect(inCommand("-x")).toBe("./-x");
-    for (const p of ["$(touch pwned)", "agent.log\u200b$(touch pwned)", "`id`", "a;b", "a|b", "a&b", "a>b", "a*b", 'a"b', "it's", "a\nb", "a\\b", "!!"]) expect(inCommand(p), p).toMatch(/^RENAME-FIRST_[\w.-]+$/);
+    for (const p of ["$(touch pwned)", "agent.log\u200b$(touch pwned)", "`id`", "a;b", "a|b", "a&b", "a>b", "a*b", 'a"b', "it's", "a\nb", "a\\b", "!!"]) expect(inCommand(p), p).toMatch(/^NAME-OF_[\w.-]+$/);
     expect(wordInCommand("http://[::1]:80")).toBe("'http://[::1]:80'");
 
     const r = made([texts(1, 3), texts(4, 6)], [3, 6]);

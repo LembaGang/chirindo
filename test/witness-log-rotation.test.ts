@@ -623,6 +623,23 @@ describe("which files belong to a log, after a gap", () => {
     expect(() => l.readNew(0)).toThrow(/more than once between two looks at it/);
     l.close();
   });
+  it("a check of the newest file names all older ones, also when two say the same and the newest was rotated since", async () => {
+    for (const lines of ["start\n", "start\nok\n"]) {
+      writeFileSync(log, lines);
+      await run([log]);
+      const id = (await run(["id", log])).out.trim();
+      shift();
+      writeFileSync(log, lines);
+      await run([log]);
+      shift();
+      writeFileSync(log, "x\n");
+      const r = await run(["check", log]);
+      expect(/All of it: chirindo witness check (\S+) (\S+) (\S+) /.exec(r.err)?.slice(1).map((f) => f.split("/").pop())).toEqual(["agent.log.2", "agent.log.1", "agent.log"]);
+      expect(await checks(id, [`${log}.2`, `${log}.1`])).toBe(5);
+      dir = mkdtempSync(join(root, "t-"));
+      log = join(dir, "agent.log");
+    }
+  });
   it("the names that evidence prints are each file once, also when files say the same", async () => {
     writeFileSync(log, "ok\n");
     const l = await open();
