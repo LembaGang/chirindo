@@ -225,6 +225,16 @@ describe("limits", () => {
     expect(bad.length).toBe(20_000 - 12_500);
   }, 60_000);
 
+  it("on what is kept of keys that contradict each other", async () => {
+    const r = made([texts(1, 5)], [5]);
+    alter(r);
+    const others = Array.from({ length: 40 }, () => readingKeyLine(r.l.header, new SealedLog().salts, 2, 2 ** 40 - 1, r.l.key));
+    writeFileSync(r.proof, r.rows + rowsText(others));
+    const a = await check(r);
+    expect(a, a.out).toMatchObject({ code: 10 });
+    expect(a.out).toContain("1000 more of this kind.");
+  });
+
   it("a notice is read once, whatever files it is looked at with, and in whatever order", () => {
     const l = new SealedLog().add("a", "b");
     const line = Buffer.from(noticeLine(l.header, [{ entry: 1, leaf: l.tree.leaf(0) }], l.key));
