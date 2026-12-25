@@ -412,7 +412,10 @@ export class LogWriter {
           // What was found while they were being renamed says nothing.
           const moved = e instanceof WitnessLogError && !(e instanceof NotNow) && filesOf(o.path) !== files;
           if (moved && last) throw new NotNow(`NOT DONE: files of ${quoted(o.path)} were renamed or packed while they were read. Nothing was sent. Run this again in a moment.`, 0);
-          if (!(moved || e instanceof NotNow || e instanceof Reopen) || last) throw e;
+          if (!(moved || e instanceof NotNow || e instanceof Reopen) || last) {
+            if (await w.putRight(e, o.older ?? [])) break;
+            throw e;
+          }
           w.closeFiles();
           w = undefined;
           await sleep(100);
@@ -498,7 +501,7 @@ export class LogWriter {
     if (this.place.file === null) this.checkOrder(older);
     if (sealed === undefined) this.tree.resume(0, "");
     yield* this.tree.remake();
-    if (!(yield* this.holdsAll(this.receipts.slice(this.kept.verified)))) return yield* this.repair(older);
+    if (!(yield* this.holdsAll(this.receipts.slice(this.kept.verified)))) return void (yield* this.repair(older));
     for (const r of this.receipts) this.fits(r, false);
     this.standOn();
     if (sealed !== undefined) {
@@ -509,7 +512,7 @@ export class LogWriter {
       // Something is different: `leaves`, which now has to say what, is checked first.
       this.tree.resume(0, "");
       yield* this.tree.remake();
-      if (!(yield* this.holdsAll(this.receipts))) return yield* this.repair(older);
+      if (!(yield* this.holdsAll(this.receipts))) return void (yield* this.repair(older));
     }
 
     const now = yield* this.whole();
@@ -517,7 +520,7 @@ export class LogWriter {
       // The first time, or `state.json` is lost.
       if (this.receipts.length > 0 && (older.length > 0 || this.same(now) < this.segment.length)) {
         this.rewind();
-        return yield* this.repair(older);
+        return void (yield* this.repair(older));
       }
       if (this.receipts.length === 0) {
         const beside = rotatedFiles(this.path);
@@ -581,9 +584,40 @@ export class LogWriter {
     return true;
   }
 
+  // Whether the log goes on although its files aren't what is kept here: the witness itself signed for them
+  // as they are, for the first entry that differs too. Then another version of the log was in their place
+  // for a while, an older backup for example, and what is kept came from that.
+  private async putRight(e: unknown, older: readonly string[]): Promise<boolean> {
+    if (!(e instanceof WitnessLogError) || ![EXIT.changed, EXIT.shorter].includes(e.exit as 10) || this.next.length > 0 || this.fd < 0) return false;
+    const { kid, sessionId } = this.identity;
+    const all: WitnessReceipt[] = [];
+    try {
+      await this.learnKeys();
+      for await (const page of receiptPages(this.witness.url, kid, sessionId)) all.push(...(page as WitnessReceipt[]));
+    } catch (no) {
+      if (!(no instanceof NoList)) throw no;
+      throw new WitnessLogError(e.exit, `${e.message}\nThe witness couldn't be asked whether it signed for the log as it is now. If you have put the right file back, run this again when it can be reached.`);
+    }
+    if (all.some((r) => receiptFault(r, this.identity, this.witness) !== null || r["fork"] === "true")) return false;
+    this.rewind();
+    const was = keptContents(this.dir);
+    return inSlices(this.repair(older, all.filter((r) => !this.receipts.some((x) => x["signature"] === r["signature"])), (now, n) => {
+      const same = now.sameUpTo(was);
+      if (n <= same) return false;
+      this.onNotice(`${quoted(this.path)} is what the witness signed for: its receipts fit entries 1 to ${n} as they are now. What was kept here of entry ${same + 1} and later came from another version of the file, such as an older backup, and was replaced. The same record goes on.`);
+      return true;
+    })).catch((no: unknown) => {
+      if (no instanceof WitnessLogError) return false;
+      throw no;
+    });
+  }
+
   // The hashes kept here are damaged or lost, or older than the log. The log's own files replace
-  // them, if they are what the receipts say: those that are named, or that stand beside it.
-  private *repair(older: readonly string[]): Work<void> {
+  // them, if they are what the receipts say: those that are named, or that stand beside it. `more`: what the
+  // witness lists beyond those kept here. `may` is asked before anything is replaced, with the entries and
+  // the last one that has a receipt.
+  private *repair(older: readonly string[], more: readonly WitnessReceipt[] = [], may: (now: HashList, n: number) => boolean = () => true): Work<boolean> {
+    const receipts = [...this.receipts, ...more];
     const now = yield* this.whole();
     const beside = byName(this.path, oneOfEach(rotatedFiles(this.path).filter((f) => surelyOurs(f) && f.ino !== this.ino).map((f) => f.path)));
     let alone: LogTree | undefined;
@@ -601,15 +635,18 @@ export class LogWriter {
       const all = this.toItsEnd(this.canRead(read, 1), 1);
       const t = new LogTree();
       yield* sealInto(t, all, this.salts);
-      if (this.receipts.length === 0 || !this.receipts.every((r) => heldBy(t, r))) {
+      if (receipts.length === 0 || !receipts.every((r) => heldBy(t, r))) {
         if (files.length === 0) alone = t;
         continue;
       }
+      if (!may(all, Math.max(...receipts.map(countOf)))) return false;
       yield* this.tree.replace(all);
       for (const r of this.receipts) this.fits(r);
       this.standOn();
       this.place = { ...this.place, start, ...(files.length > 0 ? { read: ended } : {}), file: this.id, next: [], comparedAll: Date.now() };
-      return this.save();
+      for (const r of more) this.takeIn(r);
+      this.save();
+      return true;
     }
     if (this.place.start === 0 && alone !== undefined) for (const r of this.receipts) this.fits(r, true, alone);
     throw new WitnessLogError(EXIT.unreadable, `${quoted(join(this.dir, "leaves"))} is damaged. Run once with every older file of the log: --rotated <file>, oldest first.`);
@@ -740,7 +777,8 @@ export class LogWriter {
   private *takeNamed(beside: Beside, older: readonly string[], readings: readonly Reading[], now: Entries): Work<void> {
     const named = older.map((f) => beside.plain(resolve(f))).filter((f, i, all) => all.indexOf(f) === i && beside.entries({ path: f })?.length !== 0);
     for (const f of named) if (beside.entries({ path: f }) === null) yield* entriesOf(f, true); // says why
-    const [own, paths] = [true, false].map((is) => named.filter((path) => ((beside.recordOf({ path })?.apart ?? true) !== true) === is)) as [string[], string[]];
+    const own = named.filter((path) => beside.recordOf({ path })?.apart === undefined && beside.recordOf({ path }) !== null);
+    const paths = named.filter((f) => !own.includes(f));
     const place = beside.placeOf(paths, now);
     const fresh = paths.slice(place ?? 0);
     const agreed = readings.find((r) => r.fresh.length === fresh.length && r.fresh.every((f, i) => f.path === fresh[i]));
@@ -1593,7 +1631,7 @@ function heldBy(tree: HashTree, r: WitnessReceipt): boolean {
 }
 
 function forked(n: number, path: string): string {
-  return `FORKED: the witness already holds a different record of ${n === 1 ? "entry 1" : `entries 1 to ${n}`} under this log's ID. Two copies of the log are being written, or its key was used elsewhere. Stopped: a log ID belongs to one log in one place. If this is the true one, leave it as it is and go on in a new log that says so: chirindo witness successor --overtaken ${inCommand(path)} <new log>. Give the new ID to whoever has this one's.`;
+  return `FORKED: the witness already holds a different record of ${n === 1 ? "entry 1" : `entries 1 to ${n}`} under this log's ID. Two copies of the log are being written, or its key was used elsewhere. Stopped: a log ID belongs to one log in one place. If an older copy of the log is here, put the newest one in its place and run this again. If this is the true one, leave it as it is and go on in a new log that says so: chirindo witness successor --overtaken ${inCommand(path)} <new log>. Give the new ID to whoever has this one's.`;
 }
 
 export function accountKeyOf(): string | undefined {
