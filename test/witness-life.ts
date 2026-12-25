@@ -165,7 +165,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
         clearTimeout(end);
         const x = e as { code?: unknown; signal?: string } | null;
         const killed = ["SIGKILL", "SIGINT"].includes(x?.signal ?? "") || x?.code === 137; // SIGINT: before the command had begun
-        r({ code: x === null ? 0 : typeof x.code === "number" ? x.code : -1, killed, text: out + err });
+        r({ code: x === null ? 0 : typeof x.code === "number" ? x.code : -1, killed, text: out + err + (x === null || typeof x.code === "number" ? "" : `(ended by ${String(x.signal ?? x.code)})`) });
       });
       const wake = o.env?.["PAUSE_AT"] === undefined ? undefined : setInterval(() => child.kill("SIGCONT"), 500 + rnd(4_000));
       const end = o.killAfter === undefined ? undefined : setTimeout(() => child.kill(o.signal ?? "SIGKILL"), o.killAfter);
