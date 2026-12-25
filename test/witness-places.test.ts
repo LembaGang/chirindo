@@ -1,12 +1,13 @@
 // Where the entries given begin, files that can't be read, other orders and older logs: each case
 // was once answered wrongly by the built command. The title says what holds now.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { CLI_ENTRY, TSX_LOADER_URL } from "./helpers.js";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { filler, type Erased } from "../src/witness-log/erased.js";
 import { fileLine } from "../src/witness-log/partial.js";
@@ -202,6 +203,29 @@ it("bytes after the end of a packed file, or a few that are missing there, hide 
   wrong[wrong.length - 6]! ^= 1;
   expect(await give(wrong)).toMatchObject({ code: 4, first: expect.stringMatching(/ is damaged: .* something in entries 1 to 10 was changed, .*, or the damage did that\.$/) });
 });
+
+it("zeros after the end of a packed file change no answer, and none ends without one", async () => {
+  const r = rotated([texts(1, 10)], [10]);
+  const path = `${r.paths[0]!}.gz`;
+  for (const zeros of [1, 512, (1 << 14) - 1, 1 << 14, 70_000]) {
+    for (const [text, code] of [[lines(texts(1, 10)), 0], [lines(texts(1, 10)).replace("refund 3", "altered"), 10]] as const) {
+      writeFileSync(path, Buffer.concat([gzipSync(text), Buffer.alloc(zeros)]));
+      expect((await check(r, [path])).code, `${zeros}`).toBe(code);
+    }
+  }
+}, 20_000);
+
+it("a command that ends before it has an answer says so, and never with 0", async () => {
+  const r = rotated([texts(1, 3)], [3]);
+  const path = `${r.paths[0]!}.gz`;
+  writeFileSync(path, gzipSync(lines(texts(1, 3))));
+  // An unpacker that never answers stands for any wait that nothing ends.
+  const mute = join(r.dir, "mute.mjs");
+  writeFileSync(mute, 'import zlib from "node:zlib"; zlib.Gunzip.prototype.write = () => true;');
+  const all = ["--import", mute, "--import", TSX_LOADER_URL, CLI_ENTRY, "witness", "check", path, "--id", r.l.id, "--offline", "--receipts", join(r.dir, "agent.log.witness"), "--witness", w.url, "--witness-key", keyHex(signer.key), "--witness-name", WITNESS];
+  const { status, stdout, stderr } = spawnSync(process.execPath, all, { encoding: "utf8" });
+  expect([status, stdout, stderr]).toEqual([4, "", expect.stringMatching(/^NOT DONE: this stopped before it had an answer\./)]);
+}, 30_000);
 
 it("an older log that was changed counts in full, also when nothing here names it (h13)", async () => {
   const [old, mine] = [rotated([texts(1, 5)], [5]), rotated([texts(1, 5)], [5])];

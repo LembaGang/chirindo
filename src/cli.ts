@@ -2034,7 +2034,15 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-main(process.argv.slice(2)).then(
+// A command that waits for something that never comes ends with nothing said, and for Node that
+// is success. For a check it would be a pass.
+const silent = (): void => {
+  process.stderr.write("NOT DONE: this stopped before it had an answer. That is a fault of this program, and says nothing about the log. Please report it.\n");
+  process.exitCode = 4;
+};
+if (process.argv[2] === "witness") process.once("beforeExit", silent);
+
+main(process.argv.slice(2)).finally(() => process.off("beforeExit", silent)).then(
   (code) => {
     process.exitCode = code;
   },

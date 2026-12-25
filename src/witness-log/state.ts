@@ -79,7 +79,7 @@ export class NotOurs extends Error {
     const { uid } = statOrNull(path) ?? {};
     super(
       `NOT DONE: ${quoted(path)} ${uid === undefined ? "is in a folder that this user may not look into" : `belongs to the user ${userName(uid)}, and this runs as ${userName(process.geteuid?.() ?? 0)}, who ${what}`}. Nothing was changed or sent. ` +
-        `Run it as the user that the log's files belong to${uid === undefined ? "" : `, for example with: sudo -u ${uid === 0 ? "root" : (nameOf(uid) ?? `'#${uid}'`)} chirindo witness ...`}`,
+        `Run it as the user that the log's files belong to${uid === undefined ? "" : `, for example with: sudo -u ${uid === 0 ? "root" : (nameOf(uid) ?? `'#${uid}'`)} chirindo witness ...`}. When the log and its private folder belong to different users, run it as root.`,
     );
   }
 }

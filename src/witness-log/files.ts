@@ -443,8 +443,10 @@ async function* unpacked(path: string, fd: number): AsyncGenerator<Buffer, void>
       got += c.length;
     });
     gz.on("error", (e) => ((failed = e), wake()));
-    gz.on("end", () => wake());
-    const put = (b: Buffer | null): Promise<void> => new Promise((go) => ((wake = go), b === null ? gz.end() : gz.write(b, () => go())));
+    // Zeros may follow what was packed. It takes in nothing more then, and doesn't say so.
+    let ended = false;
+    gz.on("end", () => ((ended = true), wake()));
+    const put = (b: Buffer | null): Promise<void> => new Promise((go) => (ended ? go() : ((wake = go), b === null ? gz.end() : gz.write(b, () => go()))));
     let at = 0;
     let n = PACKED;
     try {

@@ -81,7 +81,7 @@ A rotated log has several files: name them all, oldest first.
 | `CHANGED` | 10 | something was changed, removed, added or moved, in the range it names, or the proof file belongs to other entries, or a file of a rotated log is missing or in the wrong place: ask for all files first. It says nothing for entries after that range |
 | `UNCHANGED, but where it comes from is NOT CONFIRMED` | 5 | the log says that it goes on from an earlier one, and nothing signed with that one's recovery key shows it |
 | `UNCHANGED, but NOT ERASED AS ANNOUNCED` | 5 | the log says that an entry was erased, and its content is still here |
-| `SHORTER` | 11 | entries are missing: at the end, or older files of a rotated log, or this copy is older than the last receipt, or somebody else used the log's key. Ask the owner for the rest |
+| `SHORTER` | 11 | entries are missing: at the end, or older files of a rotated log, or this copy is older than the last receipt, or somebody else used the log's key, or nothing certain shows where the entries given begin. Ask the owner for the rest |
 | `ERASED` | 12 | the log's owner, or somebody else with its key, took out what the entries it names said; the others are unchanged as far as compared |
 | `NOT CHECKED` | 2, 3, 4, 5 or 6 | no verdict on the entries that weren't compared; the text says which and why, for example that the files were named in the wrong order. `NOT CHECKED: A FALSE CLAIM` is something that the log's owner has to explain |
 
@@ -101,7 +101,7 @@ npx -y @headlessoracle/chirindo@0.8.0 witness check --id <log ID> --max-age 24h
 
 ## Take out what an entry said
 
-When a customer's name or a password has to leave the log. Do it only when the user asks for it and names the entries: there is no way back. Stop `--follow` first; the program that writes the log can go on. The first command shows what would go, the second does it:
+When a customer's name or a password has to leave the log. Do it only when the user asks for it and names the entries: there is no way back. Stop whatever gets the log's receipts first (`--follow`, `mcp`, or a service that uses the package); a program that only writes the log can go on. The first command shows what would go, the second does it:
 
 ```
 npx -y @headlessoracle/chirindo@0.8.0 witness erase agent.log 2

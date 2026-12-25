@@ -148,7 +148,7 @@ From the moment you run this nothing more is written to the old log by this pack
 
 Takes what these entries said out of the log's files, and out of everything beside them that a guess could be tested with. A new entry of the log announces it, signed with the log's key, and {"erased":true} and spaces stand in the place of what was erased, so how long it was stays visible. A check names every erased entry and exits 12. All the others can still be checked.
 First it shows what would go, and ends with exit 2. With --yes it can't be undone.
-Stop witness --follow before you run it. The program that writes the log can go on. Older files of a rotated log are found beside it, compressed with gzip or not.
+Stop whatever gets the log's receipts before you run it: witness --follow, witness mcp, or a service that uses this package. A program that only writes the log can go on. Older files of a rotated log are found beside it, compressed with gzip or not.
 When it is stopped, run the same again.
 It needs a user who may write the log's files.
 It can't reach copies, backups and receipts that somebody has already. Copies beside the log are named.
