@@ -287,6 +287,28 @@ describe("files that were named", () => {
     expect((await run(files([line]).reverse())).out).toContain(`Name them oldest first, so: ${files([line]).join(" ")}`);
   });
 
+  it("newest first, as a shell's agent.log* has them, and one of them altered: that comes first", async () => {
+    for (const file of [0, 1, 2]) {
+      const parts = [texts(1, 3), texts(4, 6), texts(7, 9)];
+      const r = made(parts, [3, 6, 9]);
+      expect(await check(r, [...r.paths].reverse())).toMatchObject({ code: 2 });
+      writeFileSync(r.paths[file]!, lines(parts[file]!.map((t, i) => (i === 1 ? "altered" : t))));
+      const a = await check(r, [...r.paths].reverse());
+      expect(a, a.out).toMatchObject({ code: 10 });
+      expect(a.out).toContain(`Name them oldest first, so: ${r.paths.join(" ")}`);
+      expect(a.out).toContain(`entries ${file * 3 + 1} to ${file * 3 + 3}`);
+      // Names that lie, and nothing altered: nobody is accused.
+      const [one, two] = [`${r.paths[2]!}.1`, `${r.paths[2]!}.2`];
+      writeFileSync(one, lines(parts[0]!));
+      writeFileSync(two, lines(parts[1]!));
+      writeFileSync(r.paths[2]!, lines(parts[2]!));
+      for (const [paths, code] of [[[one, two, r.paths[2]!], 0], [[two, one, r.paths[2]!], 2], [[one, r.paths[2]!], 11], [[two, r.paths[2]!], 11], [[two, one], 11]] as const) {
+        const b = await check(r, [...paths]);
+        expect(b, b.out).toMatchObject({ code });
+      }
+    }
+  });
+
   it("with the proof file among them, as a shell's agent.log* has it: it is used as what it is (owner h5)", async () => {
     const r = made([texts(1, 5)], [5]);
     const log = r.paths[0]!;

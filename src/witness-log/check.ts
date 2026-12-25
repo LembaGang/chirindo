@@ -1154,7 +1154,8 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     };
     const broken = files.findIndex((f) => f.fault !== undefined);
     // Newer files that nothing contradicts stand as they should when each begins where one is noted to.
-    const right = ({ at }: Place, { hashes, seams }: Joined): boolean => at.first === 1 || unreached({ hashes, seams }, at) === undefined || seams.every((s) => starts.some((x) => x.first === at.first + s));
+    const noted = (first: number, { seams }: Joined): boolean => seams.every((s) => starts.some((x) => x.first === first + s));
+    const right = ({ at }: Place, all: Joined): boolean => at.first === 1 || unreached({ hashes: all.hashes, seams: all.seams }, at) === undefined || noted(at.first, all);
     const laid = function* (some: readonly NamedFile[], { all, seen: { place, signed } }: Run): Generator<Laid> {
       if (place == null || signed === undefined || salts === null || (!place.changed && right(place, all))) return;
       const ways = (told: ReadonlyMap<number, Erased>): Iterable<Laid> => layOut(some, starts, signed, q.through ?? Infinity, q.work!, (f) => {
@@ -1192,7 +1193,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
         return true;
       };
       if (unsure()) return [run];
-      const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, q.from !== undefined || q.through !== undefined, l?.order) : undefined;
+      const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, q.from !== undefined || q.through !== undefined, ({ all }) => noted(1, all) && starts.every((x) => all.seams.includes(x.first - 1)), l?.order) : undefined;
       if (other !== undefined) return [other];
       while (l !== undefined) {
         const pieces = await apart(some, l, run, against);
@@ -1440,7 +1441,7 @@ const ERASED_NOTE = /^(ERASED with|ANNOUNCED AS ERASED|Entr\S+ [\d ,to]+ erased)
 // given isn't. A file that was changed could pass for one that comes later: that is told, and
 // the answer for the order given stands.
 // `asked`: whoever checks wants to look at a part only.
-async function otherOrder(files: readonly NamedFile[], newest: string | undefined, given: Run, against: Against, asked: boolean, noted: readonly string[] = []): Promise<Run | undefined> {
+async function otherOrder(files: readonly NamedFile[], newest: string | undefined, given: Run, against: Against, asked: boolean, complete: (r: Run) => boolean, noted: readonly string[] = []): Promise<Run | undefined> {
   const { found, place } = given.seen;
   if (place == null) return undefined;
   const paths = files.map((f) => f.path);
@@ -1469,10 +1470,14 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
   const orders = [...(noted.length === paths.length ? [noted] : []), ...(named === null ? [] : [named]), [...others, last], [...others].reverse().concat(last), [...paths].reverse()];
   const kept = (p: Place): number => reaches(p.at) - p.at.first + 1;
   let could: readonly string[] | undefined;
+  let known: Run | undefined;
   for (const order of new Map(orders.map((o) => [o.join("\0"), o])).values()) {
     if (same(order, paths)) continue;
     const run = await inThe(order, { plain: true });
     const { place: to, facts } = run.seen;
+    // By their names and by where each begins it is the right one, none is missing, and something is
+    // wrong in it.
+    if (to?.changed === true && facts.incomplete !== true && named !== null && same(order, named) && complete(run)) known = run;
     if (to == null || to.changed || kept(to) <= 0 || facts.incomplete === true) continue;
     // No better than the order given.
     if (!place.changed && place.doubt === undefined && kept(to) <= kept(place)) continue;
@@ -1480,6 +1485,7 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
     if ((all && (home === undefined || order.at(-1) === home)) || (named !== null && same(order, named))) return wrongOrder(run, order);
     could ??= order;
   }
+  if (known !== undefined) return wrongOrder(known, named!, "NOT CHECKED: by their names, and by where the proof file says that each begins, the files are in the wrong order.");
   const changed = found.findIndex((f) => f.exit === EXIT.changed);
   if (changed < 0) return undefined;
   const more = could !== undefined ? [`In the order ${could.map((p) => quoted(p)).join(", ")} no receipt contradicts them, but that alone isn't an answer: a file that was changed can pass for one that comes later.`]

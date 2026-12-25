@@ -686,7 +686,8 @@ given counts for all of them, once the places of the files show that it stands b
 - a file that holds nothing but what another one begins with is an older copy of it. Name it, and look at the others.
 
 A file with a change in it that a receipt shows has no place, and the answer stays "changed". Without such lines, another order counts only when it has no contradiction, when receipts reach every file up to the newest, and when it ends with the file that the proof
-file is named after. It is looked at without regard to the part that was asked for. When something was changed, is missing or was erased in the right order, that comes first (exit 10, 11 or 12), and the order after it. No order is named that wasn't itself looked at
+file is named after. It is looked at without regard to the part that was asked for. When something was changed, is missing or was erased in the right order, that comes first (exit 10, 11 or 12), and the order after it. When a receipt contradicts
+every order, the one that the files' names say is the right one all the same if its files begin exactly where the proof file notes that files begin, with none missing: what was changed there comes first. No order is named that wasn't itself looked at
 in this way. An order that no receipt contradicts and that isn't an answer for one of these reasons is a further line beside "changed": a file with a change in it can pass for one that comes later.
 
 **Why the line needs no signature.** A receipt fixes the root, and with it, unless two inputs with one SHA-256 are found, both children of
