@@ -348,7 +348,7 @@ it("an honest erasure is no change, wherever its announcement stands among what 
   const packed = gzipSync(lines.join(""), { level: 0 });
   packed[packed.length - 20]! ^= 1;
   writeFileSync(join(dir, "agent.log.gz"), packed);
-  expect(await check([join(dir, "agent.log.gz")], { through: "7" })).toMatchObject({ code: 12, out: expect.stringMatching(/^ERASED: [^]*Apart from that: NOT CHECKED: [^\n]*is damaged/) });
+  expect(await check([join(dir, "agent.log.gz")], { through: "7" })).toMatchObject({ code: 4, out: expect.stringMatching(/^NOT CHECKED: [^\n]*is damaged[^]*\nApart from that: ERASED: /) });
   // Two files are missing, so the others are looked at one by one. The newest begins like an older one, but
   // it announces what comes after that place.
   const parts = [lines.slice(8), lines.slice(5, 7), lines.slice(0, 2)].map((x, i) => put(join(root, "one-by-one"), `part-${i}.log`, x.join(""), rows));
