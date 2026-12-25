@@ -92,6 +92,9 @@ export interface Given {
   stops(first: number): number | undefined;
   // The first one has a higher number than this: an announcement comes after what it is about.
   after?: number;
+  // These are all of the log's files in the right order, by their names and by where the proof file
+  // says that each begins and with what.
+  whole?: boolean | undefined;
 }
 
 export interface Signed {
@@ -305,6 +308,13 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
     if (r.fits.length > 0) bears(s, whole, r.fits.at(-1)!);
     rest.push(r);
   }
+  // When all that fits at a place are erased entries, which look alike everywhere, nothing speaks for it.
+  const empty = (r: Reading): boolean => {
+    const leaves = g.leaves(r.first);
+    for (let n = r.first; n <= upTo(r, through); n++) if (leaves.get(n) === undefined) return false;
+    return true;
+  };
+  if (g.whole === true && rest.every(empty)) rest.length = 0;
   if (one !== undefined && rest.length > 0 && roots.size > 0) one = readFrom(g, ONE, signed, work, roots);
   const likeTheLog = one !== undefined && (one.fits.length > 0 || one.like);
   const all = [...rest, ...(one === undefined ? [] : [one])];
@@ -321,12 +331,6 @@ export function place(g: Given, starts: readonly FileStart[], signed: Signed, th
   const reached = (r: Reading): boolean => upTo(r, through) === top;
   // One that a receipt contradicts behind `through` comes last: files that begin alike fit there, too, for a while.
   const later = (r: Reading): number => Number(r.misfit !== undefined);
-  // And if all that fits there are erased entries, which look alike everywhere, nothing speaks for that place.
-  const empty = (r: Reading): boolean => {
-    const leaves = g.leaves(r.first);
-    for (let n = r.first; n <= upTo(r, through); n++) if (leaves.get(n) === undefined) return false;
-    return true;
-  };
   const other = alive.some((r) => later(r) === 0);
   const fit = alive.filter((r) => (kept(r) > 0 || (reached(r) && r.fits.length > 0)) && !(other && later(r) === 1 && empty(r))).sort((a, b) => later(a) - later(b) || Number(reached(b)) - Number(reached(a)) || (reached(a) ? 0 : kept(b) - kept(a)) || a.first - b.first)[0];
   // A receipt for what came right before them shows where they belong.
@@ -357,7 +361,7 @@ const largest = (n: number): number => {
 };
 
 // Whether the first entry given is the one that such a line names. Undefined without a key.
-function begins(g: Given, { first, firstLeaf }: FileStart): boolean | undefined {
+export function begins(g: Pick<Given, "salts" | "hashes" | "opening">, { first, firstLeaf }: FileStart): boolean | undefined {
   const salt = g.salts.salt(first);
   if (salt !== null && sealedLeaf(salt, g.hashes.at(0)).equals(firstLeaf)) return true;
   const known = g.opening(first);

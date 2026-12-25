@@ -17,7 +17,7 @@ import { Broken, Entries, TooMuch, byName, ended, hasOlderName, joined, readGive
 import { judgeReceipts, type InBatch } from "./handover.js";
 import { oneHistory, type History } from "./history.js";
 import { KnownWitness, keyUnknown } from "./known.js";
-import { Work, contradicted, hashesBefore, lay, place, unreached, upTo as reaches, type Apart, type FileStart, type Given, type LeafOf, type Place, type Reading, type Signed, type Start } from "./partial.js";
+import { Work, begins as beginsAt, contradicted, hashesBefore, lay, place, unreached, upTo as reaches, type Apart, type FileStart, type Given, type LeafOf, type Place, type Reading, type Signed, type Start } from "./partial.js";
 import { HEADLESS_ORACLE } from "./pins.js";
 import { MAX_FAULTS, evidenceBeside, proofFileFor, proofFileLogId, readEvidence, type AnchorProof, type Evidence } from "./prooffile.js";
 import { usableProofs } from "./proofs.js";
@@ -69,6 +69,7 @@ export interface CheckInput {
   // After how many of these entries another file begins, and what those files are called.
   seams?: readonly number[];
   names?: readonly string[];
+  whole?: boolean | undefined; // as in partial.ts
   // How many of these entries stand before a file that isn't what was packed.
   sure?: number;
   // These aren't all of the files, but some that are looked at by themselves.
@@ -883,7 +884,7 @@ function compare(o: CheckInput, salts: SaltSource, receipts: readonly WitnessRec
   const longer = open ? o.entries.slice(0) : o.entries;
   if (open) longer.take([tail]);
   const work = o.work ?? new Work();
-  const given = givenOf(o, longer, open, salts, logId);
+  const given = { ...givenOf(o, longer, open, salts, logId), whole: o.whole };
   const found = place(given, o.files ?? [], signedBy(receipts, history), through, work, o.apart);
   if (found === null) return { place: null };
   const { at } = found;
@@ -1139,22 +1140,25 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
       for (const f of files) yield* f.hashes.named(logId);
     };
     const sorted = new Map<boolean, Promise<Sorted>>();
+    const noted = (first: number, { seams }: Joined): boolean => seams.every((s) => starts.some((x) => x.first === first + s));
     // `plain`: whatever whoever checks wants to look at.
     const against: Against = async (given, { plain = false, noAnchor = plain, apart, told = erased } = {}) => {
       const all = joined(given);
+      const paths = given.map((f) => f.path);
+      const whole = salts !== null && starts.every((x) => all.seams.includes(x.first - 1)) && namedOrder(paths, newest)?.join("\0") === paths.join("\0") &&
+        all.seams.every((s, i) => starts.some((x) => x.first === s + 1 && given[i + 1]!.hashes.length > 0 && beginsAt(givenOf({ erased }, given[i + 1]!.hashes, false, salts, logId), x) !== false));
       const seen = await compared({
         ...q, ...(plain ? { from: undefined, through: undefined } : {}), noAnchor, id, witness, salts, erased: told, apart, begins, sorted,
-        entries: all.hashes, seams: all.seams, names: given.map((f) => basename(f.path)), unfinished: all.unfinished, sure: all.sure, cut: all.fault, proofFile: basename(q.receipts ?? proofFileFor(home)), files: starts,
+        entries: all.hashes, seams: all.seams, names: given.map((f) => basename(f.path)), unfinished: all.unfinished, sure: all.sure, cut: all.fault, proofFile: basename(q.receipts ?? proofFileFor(home)), files: starts, whole,
         // One that came after the witness was asked can't be in its list.
         ...(ev === null ? {} : { kept: ev.receipts.filter((r) => q.offline === true || before.has(r["signature"]) || listed.has(r["signature"])), proofs: ev.proofs, statements: ev.statements }),
         ...(known === undefined ? {} : { known }),
         ...(given.length === files.length ? {} : { elsewhere }),
       }, list);
-      return { all, seen };
+      return { all, seen, whole };
     };
     const broken = files.findIndex((f) => f.fault !== undefined);
     // Newer files that nothing contradicts stand as they should when each begins where one is noted to.
-    const noted = (first: number, { seams }: Joined): boolean => seams.every((s) => starts.some((x) => x.first === first + s));
     const right = ({ at }: Place, all: Joined): boolean => at.first === 1 || unreached({ hashes: all.hashes, seams: all.seams }, at) === undefined || noted(at.first, all);
     const laid = function* (some: readonly NamedFile[], { all, seen: { place, signed } }: Run): Generator<Laid> {
       if (place == null || signed === undefined || salts === null || (!place.changed && right(place, all))) return;
@@ -1193,13 +1197,8 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
         return true;
       };
       if (unsure()) return [run];
-      // Every file that the proof file knows of is there, and each begins where it should.
-      const complete = ({ all }: Run): boolean => noted(1, all) && starts.every((x) => all.seams.includes(x.first - 1));
-      const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, q.from !== undefined || q.through !== undefined, complete, l?.order) : undefined;
+      const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, q.from !== undefined || q.through !== undefined, l?.order) : undefined;
       if (other !== undefined) return [other];
-      const paths = some.map((f) => f.path);
-      // Then no file is missing, and none stands elsewhere.
-      if (run.seen.place?.changed === true && complete(run) && namedOrder(paths, newest)?.join("\0") === paths.join("\0")) return [run];
       while (l !== undefined) {
         const pieces = await apart(some, l, run, against);
         if (pieces !== undefined && !q.work!.over) return pieces;
@@ -1257,6 +1256,7 @@ type NamedFile = FileEntries & { path: string };
 interface Run {
   all: Joined;
   seen: Seen;
+  whole: boolean; // as in partial.ts
 }
 type How = { plain?: boolean; noAnchor?: boolean; apart?: CheckInput["apart"]; told?: ReadonlyMap<number, Erased> | undefined };
 type Against = (given: readonly NamedFile[], how?: How) => Promise<Run>;
@@ -1322,6 +1322,11 @@ async function apart(files: readonly NamedFile[], { order, parts, copies, told }
   }
   const { found, notes, facts, place } = given.seen;
   const spots = runs.map(({ seen: { facts: f } }) => f);
+  // When they are all of the log's files, one stands elsewhere only if a receipt shows it there, by
+  // more than erased entries, which look alike everywhere, or if it is a copy.
+  const own = (f: NamedFile): number => given.all.seams[files.findIndex((x) => x.path === f.path) - 1] ?? 0;
+  const shown = ({ coveredThrough, first, erased = [] }: Facts): boolean => coveredThrough - first + 1 > erased.filter((e) => e.entry <= coveredThrough).length;
+  if (given.whole && copies.length === 0 && !parts.some(({ files: [f], at }, i) => at.first !== own(f!) + 1 && shown(spots[i]!))) return undefined;
   const top = facts.witnessed!;
   const gone: string[] = [];
   let next = 1;
@@ -1446,7 +1451,7 @@ const ERASED_NOTE = /^(ERASED with|ANNOUNCED AS ERASED|Entr\S+ [\d ,to]+ erased)
 // given isn't. A file that was changed could pass for one that comes later: that is told, and
 // the answer for the order given stands.
 // `asked`: whoever checks wants to look at a part only.
-async function otherOrder(files: readonly NamedFile[], newest: string | undefined, given: Run, against: Against, asked: boolean, complete: (r: Run) => boolean, noted: readonly string[] = []): Promise<Run | undefined> {
+async function otherOrder(files: readonly NamedFile[], newest: string | undefined, given: Run, against: Against, asked: boolean, noted: readonly string[] = []): Promise<Run | undefined> {
   const { found, place } = given.seen;
   if (place == null) return undefined;
   const paths = files.map((f) => f.path);
@@ -1480,9 +1485,7 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
     if (same(order, paths)) continue;
     const run = await inThe(order, { plain: true });
     const { place: to, facts } = run.seen;
-    // By their names and by where each begins it is the right one, none is missing, and something is
-    // wrong in it.
-    if (to?.changed === true && facts.incomplete !== true && named !== null && same(order, named) && complete(run)) known = run;
+    if (run.whole && to?.changed === true && facts.incomplete !== true) known = run;
     if (to == null || to.changed || kept(to) <= 0 || facts.incomplete === true) continue;
     // No better than the order given.
     if (!place.changed && place.doubt === undefined && kept(to) <= kept(place)) continue;

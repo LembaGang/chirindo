@@ -361,6 +361,19 @@ describe("files that were named", () => {
     writeFileSync(r.paths[0]!, lines(["start", "a", "altered", "c"]));
     writeFileSync(r.paths[1]!, lines(["ok"]));
     for (const paths of [r.paths, [...r.paths].reverse()]) expect(await check(r, paths)).toMatchObject({ code: 10 });
+
+    // True files with those names and lengths, when the oldest is missing and the proof file is older
+    // than the last rotation, or when the newest is an older copy: nobody is accused.
+    const parts = [["start", "a", "b"], ["start", "c", "d"], ["start", "e", "f"]];
+    for (const counts of [[3, 6, 9], [1, 3, 6, 9], [1, 6, 9], [6, 9], [9]]) {
+      const s = made(parts, counts);
+      writeFileSync(s.proof, s.rows.split("\n").filter((l) => !l.includes('"first":"7"')).join("\n"));
+      writeFileSync(s.paths[1]!, lines(parts[1]!));
+      expect((await check(s, s.paths.slice(1))).code, counts.join()).not.toBe(10);
+      const t = made(parts, counts);
+      writeFileSync(t.paths[2]!, lines(parts[1]!));
+      expect((await check(t)).code, counts.join()).not.toBe(10);
+    }
   });
 
   it("with the proof file among them, as a shell's agent.log* has it: it is used as what it is (owner h5)", async () => {
