@@ -3,7 +3,7 @@
 // Says what went wrong, or null. Used by witness-rotation-ways.test.ts, and by hand for more:
 //   npx tsx test/witness-rotation-ways.ts <logs> <first seed>
 
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -56,7 +56,10 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const keep = pick(0, 0, 1, 2, 3); // how many older files stay, all with 0
   const watching = empties ? "no" : pick("no", "no", "yes", "at times");
   const equal = rnd(5) === 0; // the times of what is written between two looks are the same
-  const told: Told = { seed, way: `${copies ? "copy, " : ""}${empties ? "copy and empty, " : ""}${names}, ${pack}, time ${cut}${equal ? ", equal times" : ""}, ${create ? "create" : "nocreate"}, repeats ${repeats}, keeps ${keep === 0 ? "all" : keep}, watched ${watching}`, did: [], asked: 0, wrong: null, said: false, silent: false, ended: false };
+  // Programs that keep the file open that they once began with, over as many rotations as come, until they
+  // are started again. Drawn by itself, so that the logs without them stay as they were.
+  const keepers = process.platform === "linux" && !copies && !empties && seed % 2 === 1 ? 1 + (seed % 3 === 0 ? 1 : 0) : 0;
+  const told: Told = { seed, way: `${copies ? "copy, " : ""}${empties ? "copy and empty, " : ""}${names}, ${pack}, time ${cut}${equal ? ", equal times" : ""}, ${create ? "create" : "nocreate"}, repeats ${repeats}, keeps ${keep === 0 ? "all" : keep}, watched ${watching}${keepers > 0 ? `, ${keepers} keep it open` : ""}`, did: [], asked: 0, wrong: null, said: false, silent: false, ended: false };
   const { did } = told;
 
   // The log's older files in their true order, each by the path of its plain or packed form.
@@ -70,6 +73,29 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     const first = !existsSync(log) || statSync(log).size === 0;
     for (let i = 0; i < m; i++) appendFileSync(log, line(first && i === 0) + (rnd(12) === 0 ? "\r\n" : "\n"));
   };
+  const open: (number | null)[] = Array.from({ length: keepers }, () => null);
+  const idOf = (f: string | number): bigint => (typeof f === "number" ? fstatSync(f, { bigint: true }) : statSync(f, { bigint: true })).ino;
+  const program = (): void => {
+    const i = rnd(keepers);
+    if (open[i] === null) {
+      if (existsSync(log)) open[i] = openSync(log, "a");
+    } else if (rnd(3) === 0) {
+      closeSync(open[i]!);
+      open[i] = null;
+      did.push("a program ends");
+      return;
+    }
+    if (open[i] === null) return;
+    for (let k = 1 + rnd(2); k > 0; k--) appendFileSync(open[i]!, `${line(false)}\n`);
+    did.push(`a program writes to ${fstatSync(open[i]!).nlink === 0 ? "a file that is gone" : idOf(open[i]!) === (existsSync(log) ? idOf(log) : 0n) ? "the log" : "an older file"}`);
+  };
+  // The oldest file that one of them still has open, by its place among the older ones.
+  const keptOpen = (): number => {
+    const ids = open.flatMap((fd) => (fd === null ? [] : [idOf(fd)]));
+    return old.findIndex((f) => existsSync(f) && ids.includes(idOf(f)));
+  };
+  // All but what waits for such a file.
+  const onRecord = (): void => void (looked = keptOpen() < 0 ? old.length : Math.max(looked, keptOpen()));
   const forms = (f: string): string[] => [f, f.replace(/\.gz$/, ""), `${f}.gz`].filter((x, i, a) => existsSync(x) && a.indexOf(x) === i);
   const move = (from: string, to: string): string => {
     const p = from.replace(/\.gz$/, "");
@@ -156,10 +182,12 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const look = async (): Promise<string | null> => {
     if (live !== null) {
       try {
-        live.readNew(0);
+        if (keepers === 0) live.readNew(0);
+        else for (let i = 0; i < 3; i++) live.readNew(undefined, true), pass(6_000);
         await live.cover();
-        looked = old.length;
         did.push("seen");
+        onRecord();
+        if (keptOpen() >= 0) return live.tree.size <= total() ? null : "more on record than there is";
         return live.tree.size === total() ? null : `${live.tree.size} of ${total()} entries on record while watched`;
       } catch (e) {
         did.push(`watching ended: ${(e as Error).message.slice(0, 60)}`);
@@ -171,7 +199,8 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     if (!existsSync(log)) return null;
     let r = await run([log]);
     const aside: [string, string][] = [];
-    for (let i = 0; r.code === 2 && i < 3; i++) {
+    const waits = (): boolean => keptOpen() >= 0 && /still has the older file open for writing|a program may still write to/.test(r.out);
+    for (let i = 0; r.code === 2 && !waits() && i < 3; i++) {
       told.asked++;
       const a = answer(r.out);
       if (a === null) {
@@ -188,9 +217,10 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     }
     if (copies && aside.length > 0) old = [];
     for (const [from, to] of aside) if (!copies) renameSync(from, to);
+    if (waits()) return did.push("waited"), null;
     if (r.code !== 0) return `exit ${r.code}: ${r.out}`;
     did.push("witnessed");
-    looked = old.length;
+    onRecord();
     const kept = keptEntries(stateDirFor(log));
     if (kept !== total() && empties && /so it was taken for a copy/.test(r.out)) return (told.said = true), "said";
     return kept === total() ? null : `${kept} of ${total()} entries on record, and nothing said: ${r.out}`;
@@ -205,7 +235,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       if (live === null && (watching === "yes" || (watching === "at times" && rnd(2) === 0)) && existsSync(log)) {
         try {
           live = await LogWriter.open({ path: log, witness: w.opts, onNotice: () => {} });
-          looked = old.length;
+          onRecord();
           did.push("watch");
         } catch (e) {
           if (/CHANGED|SHORTER/.test((e as Error).message)) return fail((e as Error).message);
@@ -213,6 +243,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       }
       const from = new Date().getTime(); // the time that files get: hurry() sets Date.now ahead
       for (let k = 0, m = 1 + rnd(3); k < m; k++) {
+        if (keepers > 0) program();
         const op = rnd(3);
         if (op === 0) write(1 + rnd(3)), did.push("write");
         else {
@@ -246,6 +277,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       if (bad !== null) return told.said || told.ended ? told : fail(bad);
     }
     if (!existsSync(log)) write(1);
+    for (const [i, fd] of open.entries()) if (fd !== null) closeSync(fd), (open[i] = null);
     if ((bad = await look()) !== null) return told.said || told.ended ? told : fail(bad);
     const now = live as LogWriter | null;
     now?.close();
@@ -259,16 +291,19 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     return fail(`threw ${(e as Error).stack}`);
   } finally {
     (live as LogWriter | null)?.close();
+    for (const fd of open) if (fd !== null) closeSync(fd);
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 // The first run after a rotation looks for a while whether somebody still writes. Here nobody does.
+let ahead = 0;
+export const pass = (ms: number): void => void (ahead += ms);
 export function hurry(): () => void {
   const real = globalThis.setTimeout;
   const { now } = Date;
   const passed = performance.now.bind(performance);
-  let ahead = 0;
+  ahead = 0;
   Date.now = () => now() + ahead;
   performance.now = () => passed() + ahead;
   const quick = ((f: () => void, ms = 0, ...a: unknown[]) => {

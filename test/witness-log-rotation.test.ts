@@ -561,8 +561,11 @@ describe("which files belong to a log, after a gap", () => {
     shift();
     await pause();
     writeFileSync(log, "three\n");
+    shift();
+    await pause();
+    writeFileSync(log, "four\n");
     expect(await run([log], {}, [`${log}.1`, `${log}.2`])).toMatchObject({ code: 2, err: expect.stringContaining("Name the oldest first") });
-    expect(await run([log], {}, [`${log}.2`])).toMatchObject({ code: 2, err: expect.stringContaining('"agent.log.2" says what is on record as entry 1. Leave it out, and name those that came after it') });
+    expect(await run([log], {}, [`${log}.3`])).toMatchObject({ code: 2, err: expect.stringContaining('"agent.log.3" says what is on record as entry 1. Leave it out, and name those that came after it') });
     writeFileSync(`${log}.2.xz`, "x\n");
     expect(await run([log], {}, [`${log}.2.xz`])).toMatchObject({ code: 2, err: expect.stringContaining("Unpack it first") });
     expect(await run(["check", `${log}.2.xz`, log])).toMatchObject({ code: 2, out: expect.stringContaining("Unpack it first") });

@@ -1,7 +1,7 @@
 import { relative } from "node:path";
 import { firstOf, readable, rotatedFiles, type Entries } from "./files.js";
 import { byAge } from "./rotation.js";
-import { hasState, loadIdentity, readPlace, stateDirFor } from "./state.js";
+import { hasState, loadIdentity, readPlace, startsOf, stateDirFor } from "./state.js";
 import { keptContents } from "./store.js";
 import type { HashList } from "./tree.js";
 
@@ -22,7 +22,9 @@ export function olderParts(path: string): OlderPart[] {
   const dir = stateDirFor(path);
   if (!hasState(dir)) return [];
   const id = loadIdentity(dir);
-  const { start, starts, file } = readPlace(dir, id);
+  const place = readPlace(dir, id);
+  const { start, file } = place;
+  const starts = startsOf(place);
   const all = olderBeside(path);
   const parts = starts.map((from, i) => ({ from, want: keptContents(dir, from, starts[i + 1] ?? start) }));
   const out = new Map<number, OlderPart>();

@@ -22,7 +22,7 @@ import { checkActionReceipt, checkStatement, countOf, fetchAnchor, receiptFault,
 import { conclude, errorText, inCommand, quoted, refusal, refused, type Finding } from "./say.js";
 import { logIdOf, readingKeyLine, sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
-import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mayGoOn, mayLookInto, mustAgree, mustBeALog, named, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
+import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mayGoOn, mayLookInto, mustAgree, mustBeALog, named, readPlace, realPath, recoveryElsewhere, readStopped, startsOf, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
 import { atOnce, keptEntries } from "./store.js";
 import { succeed } from "./succeed.js";
 import { tagged } from "./tree.js";
@@ -735,8 +735,9 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   if (!itself) writeOut(out, text, logId, path);
   const parts = olderParts(path);
   const files = [...parts.map((p) => p.path), path];
-  const { start, starts } = readPlace(dir, loadIdentity(dir));
-  const known = (starts[0] ?? start) === 0; // where every older file begins
+  const place = readPlace(dir, loadIdentity(dir));
+  const starts = startsOf(place);
+  const known = (starts[0] ?? place.start) === 0; // where every older file begins
   const gone = starts.length + 1 - files.length;
   const count = new Counted();
   const large = [proofFileLimit(itself ? proofFileFor(path) : out, count), tooMuchFor(countOf(last))];

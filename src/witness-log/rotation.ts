@@ -5,6 +5,7 @@
 
 import { dirname } from "node:path";
 import { Entries, entriesOf, later, startsWith, surelyOurs, type Rotated } from "./files.js";
+import type { ReadFile } from "./state.js";
 import { atOnce, type Work } from "./store.js";
 import { HashList } from "./tree.js";
 
@@ -12,7 +13,7 @@ import { HashList } from "./tree.js";
 export interface OnRecord {
   size: number;
   start: number; // entries before the current file
-  starts: readonly number[]; // where the files before it began, oldest first
+  read: readonly ReadFile[]; // the files that were read to their end before it, oldest first
   here: boolean; // not a copy made elsewhere
   written: bigint | undefined; // when the current file was written last, before it was read
   alone: boolean; // and no older file at that same time
@@ -41,6 +42,9 @@ interface Candidate {
   others: readonly (readonly Rotated[])[]; // and those named in another way
 }
 
+// Not where a file system doesn't say when a file was made: its number may have been another's.
+const isOwn = (f: Rotated, r: ReadFile): boolean => f.id === r.id && !f.id.endsWith(".0");
+
 export const byAge = (a: Rotated, b: Rotated): number => (later(a, b) ? 1 : later(b, a) ? -1 : 0);
 
 // The latest that a file can have been written, by its time: some packers and disks keep that
@@ -48,6 +52,7 @@ export const byAge = (a: Rotated, b: Rotated): number => (later(a, b) ? 1 : late
 const US = 1_000n;
 const near = (t: bigint, unit: bigint): boolean => (t + US) % unit <= 2n * US;
 const latest = ({ mtime: t }: Rotated): bigint => t + US + (near(t, 1_000_000n * US) ? 2_000_000n * US : near(t, 1_000n * US) ? 1_000n * US : 0n);
+const abs = (t: bigint): bigint => (t < 0n ? -t : t);
 // The earliest: Node rounds to the nearest millisecond.
 const earliest = ({ mtime: t }: Rotated): bigint => t - US - (near(t, 1_000n * US) ? 500n * US : 0n);
 
@@ -64,7 +69,7 @@ const each = (l: HashList, to: (h: string) => void): void => {
 
 export class Beside {
   private readonly read = new Map<string, Entries | null>();
-  private readonly parts: { from: number; to: number }[];
+  private readonly parts: ReadFile[];
   private readonly current: HashList;
   readonly files: readonly Rotated[];
   // Packed files beside the ones that they were made from, as `gzip -k` leaves them, or a
@@ -72,18 +77,19 @@ export class Beside {
   // file that was read last is known by its number.
   private readonly twins = new Map<string, string>();
   private seenAt = 0n; // when the record was written last
+  private readonly placed = new Map<string, ReadFile | null>();
+  private heldParts: Set<ReadFile> | undefined;
 
   constructor(
     private readonly on: OnRecord,
     files: readonly Rotated[],
   ) {
-    const { starts, start } = on;
-    this.parts = starts.map((from, i) => ({ from, to: starts[i + 1] ?? start }));
-    this.current = on.contents(start, on.size);
+    this.parts = on.read.filter((r) => r.to > r.from);
+    this.current = on.contents(on.start, on.size);
     this.files = files;
     for (const f of files) {
       const plain = f.path.endsWith(".gz") ? files.find((g) => g.path === f.path.slice(0, -3)) : undefined;
-      if (plain !== undefined && (this.entries(f) === null || this.alike([plain], [f]))) this.twins.set(f.path, plain.path);
+      if (plain !== undefined && (this.entries(f) === null || this.entries(plain)?.sameUpTo(this.entries(f)!) === this.entries(f)!.length)) this.twins.set(f.path, plain.path);
     }
     this.files = files.filter((f) => !this.twins.has(f.path));
   }
@@ -91,6 +97,38 @@ export class Beside {
   // The entries of a file that goes on from the older ones.
   private asNext(e: Entries): HashList {
     return this.on.canRead(e, this.on.start + 1);
+  }
+
+  // What is on record of this very file. It is known by its ID, or, packed or copied since, by its time and
+  // by what it says: how it is named now, and how often the log says that, then doesn't matter.
+  recordOf({ path }: Pick<Rotated, "path">): ReadFile | null {
+    let is = this.placed.get(path);
+    if (is !== undefined) return is;
+    const f = this.files.find((g) => g.path === path);
+    is = f === undefined ? null : ([...this.on.read].reverse().find((r) => isOwn(f, r) && this.beginsLike(f, r)) ?? this.byTime(f));
+    this.placed.set(path, is);
+    return is;
+  }
+
+  // Not one that has an ID, since that would be on record, nor by a time that a packer cut: two files that
+  // say the same can share that.
+  private byTime(f: Rotated): ReadFile | null {
+    const fits = (g: Rotated, r: ReadFile): boolean => !near(g.mtime, 1_000n * US) && abs(g.mtime - BigInt(r.time)) <= US && this.beginsLike(g, r);
+    const own = this.parts.filter((r) => fits(f, r) && !this.files.some((g) => isOwn(g, r)));
+    if (own.length === 0 || (this.on.here && !f.path.endsWith(".gz") && !f.id.endsWith(".0"))) return null;
+    const alike = this.files.filter((g) => !this.on.read.some((r) => isOwn(g, r)) && own.some((r) => fits(g, r))).sort(byAge);
+    return alike.length > own.length ? null : own[own.length - alike.length + alike.indexOf(f)]!;
+  }
+
+  private beginsLike(f: Pick<Rotated, "path">, { from, to }: ReadFile): boolean {
+    const e = this.entries(f);
+    return e !== null && e.length >= to - from && this.on.canRead(e, from + 1).sameUpTo(this.on.contents(from, to)) === to - from;
+  }
+
+  // Whether the file that a part was read from is there.
+  private isHeld(i: number): boolean {
+    this.heldParts ??= new Set(this.files.flatMap((f) => this.recordOf(f) ?? []));
+    return this.heldParts.has(this.parts[i]!);
   }
 
   // The file that stands for this one.
@@ -119,7 +157,7 @@ export class Beside {
   isPart(f: Pick<Rotated, "path">, i: number): boolean {
     const e = this.entries(f);
     const { from, to } = this.parts[i]!;
-    return e !== null && e.length === to - from && this.on.canRead(e, from + 1).bytes.equals(this.on.contents(from, to).bytes);
+    return e?.length === to - from && this.beginsLike(f, this.parts[i]!);
   }
 
   // Whether a file can be the one that was read last.
@@ -131,9 +169,15 @@ export class Beside {
   // Whether it is a part on record to which lines were added after it was read. Not when that
   // part is there as it was: then this file only begins like it.
   private isLate(f: Pick<Rotated, "path">, i: number): boolean {
-    const e = this.entries(f);
-    const { from, to } = this.parts[i]!;
-    return e !== null && e.length > to - from && this.on.canRead(e, from + 1).sameUpTo(this.on.contents(from, to)) === to - from && !this.files.some((g) => g.path !== f.path && this.isPart(g, i));
+    return this.beginsLike(f, this.parts[i]!) && !this.isPart(f, i) && !this.files.some((g) => g.path !== f.path && this.isPart(g, i));
+  }
+
+  // The newest part before number `end` that this file can be; -1 for none.
+  private partOf(f: Pick<Rotated, "path">, end = this.parts.length): number {
+    const own = this.recordOf(f);
+    let i = end - 1;
+    while (i >= 0 && (own !== null ? this.parts[i] !== own : this.isHeld(i) || (!this.isPart(f, i) && !this.isLate(f, i)))) i--;
+    return i;
   }
 
   // Finds these files, oldest first, among the parts on record before number `end`. `odd`: one
@@ -144,8 +188,7 @@ export class Beside {
     let odd = false;
     for (const f of [...files].reverse()) {
       if (this.empty(f)) continue;
-      let i = end - 1;
-      while (i >= 0 && this.entries(f) !== null && !this.isPart(f, i) && !this.isLate(f, i)) i--;
+      const i = this.entries(f) === null ? end - 1 : this.partOf(f, end);
       if (i < 0) {
         extra++;
         continue;
@@ -203,7 +246,7 @@ export class Beside {
 
   // Whether a file isn't on record, or more files say this than there are on record.
   isNew(f: Rotated): boolean {
-    if (this.entries(f) === null) return false;
+    if (this.entries(f) === null || this.recordOf(f) !== null) return false;
     return !this.isKnown(f) || this.files.filter((g) => this.alike([f], [g])).length > this.parts.filter((_, i) => this.isPart(f, i)).length;
   }
 
@@ -212,14 +255,14 @@ export class Beside {
     return this.wasSince(f) && (this.entries(f) === null || this.isNew(f));
   }
 
-  // The file that was read last, written last at `at`: `last`, or what it was packed into. And
-  // whether another file came after it, by its name, or by its time where the names run the
-  // other way.
-  since(last: Rotated | undefined, at: bigint): { read: Rotated | undefined; missed: boolean } {
+  // The file that was read last, made at `born` (0 when that isn't known) and written last at `at`: `last`,
+  // or what it was packed into. And whether another file came after it, by its name, or by its time where
+  // the names run the other way. Its program can have written to it long after the next one was made.
+  since(last: Rotated | undefined, at: bigint, born: bigint): { read: Rotated | undefined; missed: boolean } {
     // By its name also when the clock was set back in between. A number may count the other way, and
     // then a later one is an older file, on record.
     const named = (f: Rotated): boolean => last !== undefined && f.name.how === last.name.how && dirname(f.path) === dirname(last.path) && later(f, last) && (f.name.number < 0 || this.isNew(f));
-    const fresh = this.files.filter((f) => f === last || ((latest(f) >= at || named(f)) && !this.empty(f))).sort(byAge);
+    const fresh = this.files.filter((f) => f === last || ((latest(f) >= at || (born > 0n && earliest(f) >= born) || named(f)) && !this.empty(f) && this.recordOf(f) === null)).sort(byAge);
     const says = (f: Rotated): boolean => this.entries(f) !== null && this.asNext(this.entries(f)!).bytes.equals(this.current.bytes);
     const read = last ?? fresh.find(says);
     const how = (f: Rotated): string => `${dirname(f.path)}\n${f.name.how}`;
@@ -239,15 +282,17 @@ export class Beside {
     // Where a file system doesn't say when a file was made, its number may have been another's.
     const byId = this.files.find((f) => f.id === last && (seg.length > 0 ? this.begins(f) : !f.id.endsWith(".0")));
     const families = this.families(byId);
-    const all: Candidate[] = [];
+    let all: Candidate[] = [];
+    // Whether it takes in the files that were seen at the log's path after the last one.
+    const hasSeen = ({ fresh }: Pick<Reading, "fresh">): boolean => seen.every((id) => !this.files.some((f) => f.id === id && !this.empty(f)) || fresh.some((f) => f.id === id));
     const [first = [], ...further] = families;
     if (byId === undefined && goesOn) for (const before of (first[0]?.name.number ?? -1) >= 0 ? [first, [...first].reverse()] : [first]) all.push({ fresh: [], before, others: further, byId: false, turned: before !== first, against: false });
     for (const f of families) {
       const others = families.filter((x) => x !== f);
       const from = (files: readonly Rotated[], turned: boolean, against: boolean): Candidate[] =>
         files.flatMap((x, at) => {
-          if (byId === undefined ? !this.begins(x) : x !== byId) return [];
-          const fresh = files.slice(at).filter((y) => !this.empty(y));
+          if (byId === undefined ? this.recordOf(x) !== null || !this.begins(x) : x !== byId) return [];
+          const fresh = files.slice(at).filter((y) => !this.empty(y) && (y === byId || this.recordOf(y) === null));
           return [{ fresh, before: files.slice(0, at), others, byId: byId !== undefined && fresh[0] === byId, turned, against }];
         });
       const usual = from(f, false, false);
@@ -256,19 +301,19 @@ export class Beside {
       const rise = f.every((x, i) => i === 0 || latest(x) >= f[i - 1]!.mtime);
       // So they do when one written since would have to be older than the record, or one to take
       // in wasn't written since.
-      const late = usual.some((c) => c.before.some((x) => latest(x) >= since && !this.empty(x) && (!this.isKnown(x) || this.wasSince(x))) || c.fresh.some((x) => x !== f[c.before.length] && latest(x) < since));
-      const turned = f.length > 1 && f[0]!.name.number >= 0 && (!rise || late || usual.some((c) => c.fresh.some((x) => x !== f[c.before.length]))) ? from([...f].reverse(), true, rise && !late && !usual.some((c) => c.fresh.length > 1)).filter((c) => late || c.fresh.length < 2 || c.fresh.every((x, i) => i === 0 || !wrongWay(c.fresh[i - 1]!, x))) : [];
+      const late = usual.some((c) => c.before.some((x) => latest(x) >= since && !this.empty(x) && this.recordOf(x) === null && (!this.isKnown(x) || this.wasSince(x))) || c.fresh.some((x) => x !== f[c.before.length] && latest(x) < since));
+      const turned = f.length > 1 && f[0]!.name.number >= 0 && (!rise || late || !usual.some(hasSeen) || usual.some((c) => c.fresh.some((x) => x !== f[c.before.length]))) ? from([...f].reverse(), true, rise && !late && !usual.some((c) => c.fresh.length > 1)).filter((c) => late || !usual.some(hasSeen) || c.fresh.length < 2 || c.fresh.every((x, i) => i === 0 || !wrongWay(c.fresh[i - 1]!, x))) : [];
       // Without any entry to go by, a name inside which a number stands may be another log's.
       if (byId === undefined && seg.length === 0 && !surelyOurs(f[0]!) && f[0]!.name.number >= 0 && !f.some((x) => latest(x) >= since) && !f.some((x) => this.parts.some((_, i) => this.isPart(x, i)))) continue;
       all.push(...usual, ...turned);
     }
+    if (all.some(hasSeen)) all = all.filter(hasSeen);
     if (seg.length > 0 && all.every((c) => c.fresh.length === 0 || all.length === 1)) return all.slice(0, 1).map((c) => (c.fresh.length > 1 ? this.readingOf(c) : { fresh: c.fresh, known: [], missing: 0, extra: 0, byId: c.byId }));
 
     let left = all.map((c) => this.readingOf(c));
     const least = Math.min(...left.filter((r) => !r.against).map((r) => r.missing));
     left = left.filter((r) => !r.against || r.missing < least);
     if (seg.length === 0 && left.some((r) => !r.odd)) left = left.filter((r) => !r.odd);
-    left = left.filter((r) => seen.every((id) => !this.files.some((f) => f.id === id && !this.empty(f)) || r.fresh.some((f) => f.id === id)));
     left = left.sort((a, b) => a.missing - b.missing || Number(a.turned) - Number(b.turned) || a.extra - b.extra).filter((r, i, l) => l.findIndex((q) => q.fresh.length === r.fresh.length && q.fresh.every((f, k) => f === r.fresh[k])) === i);
     // One for which every file on record is still there comes before those for which some are gone,
     // unless these take in what was written since: many rotations delete the oldest file. In a
@@ -302,17 +347,18 @@ export class Beside {
     return [...wanted.values()].every((n) => n > 1);
   }
 
-  // How many of these files, which somebody named oldest first, are on record: they are the last
-  // ones there, and the next one goes on from the entries read last. Undefined when none fits,
-  // null when it isn't certain.
+  // How many of these files, which somebody named oldest first and of which `recordOf` says nothing, are on
+  // record: they are the last ones there whose own file isn't, and the next one goes on from the entries
+  // read last. Undefined when none fits, null when it isn't certain.
   placeOf(paths: readonly string[], now: Entries | null): number | null | undefined {
-    const { start, starts } = this.on;
+    const { start } = this.on;
+    const parts = this.parts.map((_, i) => i).filter((i) => !this.isHeld(i));
     const seg = this.current;
     const files = paths.map((path) => ({ path }));
     const goesOn = (e: Entries | null | undefined): boolean => e != null && this.asNext(e).sameUpTo(seg) === seg.length;
     const fit: number[] = [];
-    for (let n = Math.min(files.length, this.parts.length); n >= 0; n--) {
-      if (goesOn(n === files.length ? now : this.entries(files[n]!)) && files.slice(0, n).every((f, i) => this.isPart(f, this.parts.length - n + i))) fit.push(n);
+    for (let n = Math.min(files.length, parts.length); n >= 0; n--) {
+      if (goesOn(n === files.length ? now : this.entries(files[n]!)) && files.slice(0, n).every((f, i) => this.isPart(f, parts[parts.length - n + i]!))) fit.push(n);
     }
     const most = fit[0];
     if (most === undefined) return undefined;
@@ -328,7 +374,7 @@ export class Beside {
     if (fit.length > 1 && fits.length === 1) return fits[0];
     if (files.slice(most).some(taken)) return null;
     // All files from entry 1 on, and more: only one place is left for each.
-    if (fit.length === 1 || (most === this.parts.length && most < files.length && (starts[0] ?? start) === 0)) return most;
+    if (fit.length === 1 || (most === parts.length && most < files.length && (this.parts[0]?.from ?? start) === 0)) return most;
     return files.slice(fit.at(-1), most).some(twice) ? null : most;
   }
 
@@ -357,8 +403,7 @@ export class Beside {
 
   // Which entries a file holds that is on record, with more behind them or without.
   onRecordAs(path: string): { from: number; to: number; late: boolean } | null {
-    let i = this.parts.length - 1;
-    while (i >= 0 && !this.isPart({ path }, i) && !this.isLate({ path }, i)) i--;
-    return i < 0 ? null : { from: this.parts[i]!.from + 1, to: this.parts[i]!.to, late: !this.isPart({ path }, i) };
+    const part = this.recordOf({ path }) ?? this.parts[this.partOf({ path })];
+    return part === undefined || part.apart === true ? null : { from: part.from + 1, to: part.to, late: this.entries({ path })!.length > part.to - part.from };
   }
 }
