@@ -27,6 +27,7 @@ const { runWitnessCli } = await import("../src/witness-log/command.js");
 const { openWitnessedLog } = await import("../src/witness-log/log.js");
 const { proofFileFor, readEvidence } = await import("../src/witness-log/prooffile.js");
 const { startReferenceWitness } = await import("../src/reference-witness/node.js");
+const { stateDirFor } = await import("../src/witness-log/state.js");
 
 let dir: string;
 let log: string;
@@ -184,4 +185,30 @@ it("part of a line left in the log itself stays an entry of its own, and the pro
   expect(JSON.parse(one!).action).toBe(1);
   expect(last).toBe(three.line);
   expect((await run(["check", log])).code).toBe(0);
+});
+
+it("as the lock is taken: says so, and leaves none that looks like another process's", async () => {
+  writeFileSync(log, "one\n");
+  expect((await run([log])).code).toBe(0);
+  const lock = join(stateDirFor(log), "lock");
+  disk.full = (what, [to]) => what === "writeFileSync" && to === lock;
+  expect((await run([log])).text).toContain("ENOSPC");
+  expect(existsSync(lock)).toBe(false);
+  disk.full = null;
+  expect((await run([log])).code).toBe(0);
+});
+
+it("as the recovery key is written: there is no key of the log yet, and the next run makes both", async () => {
+  const at = `${dir}.recovery.json`;
+  writeFileSync(log, "one\n");
+  disk.full = (what, [to]) => what === "writeFileSync" && to === at;
+  try {
+    expect((await run([log], { "recovery-key": at })).text).toContain("ENOSPC");
+    expect(existsSync(join(stateDirFor(log), "key.json"))).toBe(false);
+    disk.full = null;
+    expect((await run([log], { "recovery-key": at })).code).toBe(0);
+    expect(existsSync(at)).toBe(true);
+  } finally {
+    rmSync(at, { force: true });
+  }
 });
