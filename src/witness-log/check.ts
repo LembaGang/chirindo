@@ -1145,7 +1145,8 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     const against: Against = async (given, { plain = false, noAnchor = plain, apart, told = erased } = {}) => {
       const all = joined(given);
       const paths = given.map((f) => f.path);
-      const whole = salts !== null && starts.every((x) => all.seams.includes(x.first - 1)) && namedOrder(paths, newest)?.join("\0") === paths.join("\0") &&
+      const copy = (f: FileEntries): boolean => given.some((x) => x !== f && f.hashes.sameUpTo(x.hashes) === f.hashes.length);
+      const whole = salts !== null && !given.some(copy) && starts.every((x) => all.seams.includes(x.first - 1)) && namedOrder(paths, newest)?.join("\0") === paths.join("\0") &&
         all.seams.every((s, i) => starts.some((x) => x.first === s + 1 && given[i + 1]!.hashes.length > 0 && beginsAt(givenOf({ erased }, given[i + 1]!.hashes, false, salts, logId), x) !== false));
       const seen = await compared({
         ...q, ...(plain ? { from: undefined, through: undefined } : {}), noAnchor, id, witness, salts, erased: told, apart, begins, sorted,
@@ -1306,6 +1307,10 @@ function arranged(files: readonly NamedFile[], some: readonly { file: NamedFile;
   return { order: [...order, ...files.map((f) => f.path).filter((p) => !order.includes(p) && !copies.some((c) => c.path === p))], parts, copies };
 }
 
+// Whether a receipt shows what these entries say, and not only that some were erased: those look alike
+// everywhere.
+const shows = ({ coveredThrough, erased = [] }: Facts, from: number, to: number): boolean => Math.min(to, coveredThrough) - from + 1 > erased.filter((e) => e.entry >= from && e.entry <= Math.min(to, coveredThrough)).length;
+
 const OUT_OF_PLACE = "NOT CHECKED: the files don't fit as they were given, and each by itself does.";
 
 // The answer when each file fits by itself, and together they don't as they were given: some are
@@ -1322,17 +1327,17 @@ async function apart(files: readonly NamedFile[], { order, parts, copies, told }
   }
   const { found, notes, facts, place } = given.seen;
   const spots = runs.map(({ seen: { facts: f } }) => f);
-  // When they are all of the log's files, one stands elsewhere only if a receipt shows it there, by
-  // more than erased entries, which look alike everywhere, or if it is a copy.
+  // When they are all of the log's files, one stands elsewhere only if a receipt shows it there.
   const own = (f: NamedFile): number => (given.all.seams[files.findIndex((x) => x.path === f.path) - 1] ?? 0) + 1;
-  const shown = ({ files: some, at }: Laid["parts"][number], { coveredThrough, erased = [] }: Facts): boolean => {
+  const shown = ({ files: some, at }: Laid["parts"][number], f: Facts): boolean => {
     let n = at.first;
-    return some.some((f) => {
-      const [from, to] = [n, Math.min((n += f.hashes.length) - 1, coveredThrough)];
-      return from !== own(f) && to - from + 1 > erased.filter((e) => e.entry >= from && e.entry <= to).length;
+    return some.some((x) => {
+      const from = n;
+      n += x.hashes.length;
+      return from !== own(x) && shows(f, from, n - 1);
     });
   };
-  if (given.whole && copies.length === 0 && !parts.some((p, i) => shown(p, spots[i]!))) return undefined;
+  if (given.whole && !parts.some((p, i) => shown(p, spots[i]!))) return undefined;
   const top = facts.witnessed!;
   const gone: string[] = [];
   let next = 1;
@@ -1483,7 +1488,7 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
     const first = `NOT CHECKED: ${quoted(basename(home))} is the log's newest file, by the name of its proof file, and it wasn't named last.`;
     return fits ? await wrongOrder(run, order, first) : { ...given, seen: { ...given.seen, found: [{ exit: EXIT.usage, verdict: "NOT CHECKED", first: `${first} Name the files oldest first.` }], notes: [] } };
   }
-  const orders = [...(noted.length === paths.length ? [noted] : []), ...(named === null ? [] : [named]), [...others, last], [...others].reverse().concat(last), [...paths].reverse()];
+  const orders = [noted, ...(named === null ? [] : [named]), ...(noted.length === paths.length ? [] : [[...others, last], [...others].reverse().concat(last), [...paths].reverse()])].filter((o) => o.length === paths.length);
   const kept = (p: Place): number => reaches(p.at) - p.at.first + 1;
   let could: readonly string[] | undefined;
   let known: Run | undefined;
@@ -1495,7 +1500,11 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
     if (to == null || to.changed || kept(to) <= 0 || facts.incomplete === true) continue;
     // No better than the order given.
     if (!place.changed && place.doubt === undefined && kept(to) <= kept(place)) continue;
-    const all = to.doubt === undefined && run.all.seams.every((s, i) => reaches(to.at) >= to.at.first + s || (i === run.all.seams.length - 1 && order.at(-1) === home));
+    const { seams, hashes } = run.all;
+    const { first } = to.at;
+    // Against what their names say, a receipt has to show each file where it stands then.
+    const reached = named !== null && same(paths, named) ? (from: number, end: number) => from === end || shows(facts, first + from, first + end - 1) : (from: number) => reaches(to.at) >= first + from;
+    const all = to.doubt === undefined && [0, ...seams].every((s, i) => reached(s, seams[i] ?? hashes.length) || (i === seams.length && order.at(-1) === home));
     if ((all && (home === undefined || order.at(-1) === home)) || (named !== null && same(order, named))) return wrongOrder(run, order);
     could ??= order;
   }
