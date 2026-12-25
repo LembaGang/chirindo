@@ -134,8 +134,9 @@ export function checkStatement(b: unknown, w: KnownWitness): Statement {
   return { batch: Number(b["batch"]), receipts: Number(b["receipts"]), root, createdAt: String(b["created_at"]) };
 }
 
-// Checks a witness.anchor-proof/1 for exactly this receipt. Throws on any fault.
-export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: KnownWitness): AnchorCheck {
+// Checks that a witness.anchor-proof/1 shows exactly this receipt in the batch that it names. Throws
+// on any fault. What it says of Bitcoin isn't looked at.
+export function checkInBatch(proof: unknown, receipt: WitnessReceipt, w: KnownWitness): Pick<AnchorCheck, "batch" | "createdAt"> {
   const p = proof as Record<string, unknown> | null;
   if (typeof p !== "object" || p === null || p["type"] !== ANCHOR_PROOF_TYPE) throw new Error("it is not a proof for a witness receipt");
   const bytes = jcsBytes(receipt);
@@ -147,9 +148,16 @@ export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: KnownWit
   if (path === null || typeof index !== "number") throw new Error("it is malformed");
   const got = rootFromPath(leafHash(bytes), index, size, path);
   if (got === null || !got.equals(root)) throw new Error("the receipt is not in the batch it names");
+  return { batch, createdAt };
+}
+
+// Checks all of it.
+export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: KnownWitness): AnchorCheck {
+  const base = checkInBatch(proof, receipt, w);
+  const { createdAt } = base;
+  const p = proof as Record<string, unknown>;
   const ots = p["ots"] as Record<string, unknown> | null;
   if (typeof ots !== "object" || ots === null || Array.isArray(ots)) throw new Error("it has no timestamp part");
-  const base = { batch, createdAt };
   if (!isTime(createdAt)) throw new Error("its batch has a malformed time");
   if (!(Date.parse(createdAt) >= Date.parse(receipt["received_at"]!))) throw new Error("its batch is dated before the receipt");
   if (ots["proof_base64"] === null || ots["proof_base64"] === undefined) return { ...base, status: "failed", claims: [] };
@@ -157,7 +165,7 @@ export function checkAnchor(proof: unknown, receipt: WitnessReceipt, w: KnownWit
   const file = Buffer.from(ots["proof_base64"], "base64");
   if (file.toString("base64") !== ots["proof_base64"]) throw new Error("its timestamp part is malformed");
   const read = readOts(file);
-  if (read.digest !== createHash("sha256").update(jcsBytes(b)).digest("hex")) throw new Error("its timestamp is for something else");
+  if (read.digest !== createHash("sha256").update(jcsBytes(p["batch"])).digest("hex")) throw new Error("its timestamp is for something else");
   // What the proof ends in decides, not the status the witness reports.
   return { ...base, status: read.bitcoin.length > 0 ? "complete" : "pending", claims: read.bitcoin };
 }

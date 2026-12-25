@@ -4,7 +4,7 @@
 // only when a receipt fits, and a receipt fits only the true hashes and true entries.
 
 import type { WitnessReceipt } from "../witness.js";
-import { Counted } from "./files.js";
+import { Counted, type Counts } from "./files.js";
 import { MAX_COUNT, sealedLeaf, type Leaves, type SaltSource } from "./seal.js";
 import { TAGGED, decimal, isObject } from "./signed.js";
 import { nodeHash, tagged, untag, type HashList, type HashTree } from "./tree.js";
@@ -121,14 +121,15 @@ export class Work {
   readonly read = new Counted();
   constructor(private left = Infinity) {}
 
-  // Takes back all that is counted from here on: the files are read once more, because somebody
-  // wrote to them.
-  mark(): () => void {
+  // Takes back all that is counted from here on but for `but`: the files are read once more, because
+  // somebody wrote to them.
+  mark(): (but: Counts) => void {
     const { left, over } = this;
     const read = { ...this.read };
-    return () => {
+    return (but) => {
       Object.assign(this, { left, over });
       Object.assign(this.read, read);
+      this.read.add(but);
     };
   }
 

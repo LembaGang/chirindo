@@ -127,16 +127,20 @@ describe("limits", () => {
     const r = made([texts(1, 3), texts(4, 6), texts(7, 9)], [3, 6, 9]);
     alter(r);
     for (const p of r.paths.slice(1)) appendFileSync(p, '"witness.\n'.repeat(60_000));
-    over(await check(r), "holds more than 100000 lines, or 128 MB, of this package's own kind, with the files before it", 10);
+    over(await check(r), "there are more than 100000 signatures up to this place in", 10);
   }, 60_000);
 
   it("on signatures: the rest of the proof file isn't read, and what was changed is said all the same", async () => {
     const r = made([texts(1, 5)], [5]);
-    const many = '{"type":"witness.anchor/1"}\n'.repeat(200_000);
+    const many = '{"type":"witness.anchor/1"}\n'.repeat(100_000);
     writeFileSync(r.proof, r.rows + many);
-    over(await check(r), "there are more than 200000 signatures up to this place", 4);
+    over(await check(r), "there are more than 100000 signatures up to this place", 4);
     alter(r);
-    over(await check(r), "there are more than 200000 signatures up to this place", 10);
+    over(await check(r), "there are more than 100000 signatures up to this place", 10);
+    // Lines of the package's own kind in the log are signed, too.
+    writeFileSync(r.proof, r.rows + many.slice(0, many.length / 2));
+    appendFileSync(r.paths[0]!, '"witness.\n'.repeat(60_000));
+    over(await check(r), "there are more than 100000 signatures up to this place", 10);
   }, 60_000);
 
   it("on lines and receipts that can't be used", async () => {
@@ -175,7 +179,7 @@ describe("limits", () => {
     const s = new SaltSource([{ from: 1, entries: 2 ** 40, key: l.readingKey }, ...nodes], (e) => void bad.push(e));
     expect(s.salt(7)).toEqual(inside.salt(7));
     expect(bad.length).toBe(20_000 - 12_500);
-  });
+  }, 60_000);
 
   it("a notice is read once, whatever files it is looked at with, and in whatever order", () => {
     const l = new SealedLog().add("a", "b");
@@ -330,6 +334,18 @@ it("a closing line that lost its line break still closes the log (reader 8)", as
     // The old log's last line has no receipt, whichever way it ends.
     expect(a.code, a.out).toBe(5);
     expect(a.out.includes("Confirmed by the old log's last entry"), end).toBe(code === 0);
+  }
+});
+
+it("more reasons than anybody reads aren't repeated", async () => {
+  for (const [n, says] of [[100, true], [101, false]] as const) {
+    const l = new SealedLog().add(...texts(1, n));
+    const gone = Array.from({ length: n }, (_, i) => announce(l, [i + 1], `for-${String.fromCharCode(97 + i / 26, 97 + (i % 26))}`));
+    w.rows = receipts(l, [l.entries.length], signer);
+    const path = put(fresh(), "agent.log", lines([...texts(1, n).map(() => filler(8).toString()), ...l.entries.slice(n).map(String)]), proofRows(l, w.rows as never, new Map(gone.flatMap((g) => [...g]))));
+    const a = await cli(["check", path], { id: l.id }, w, signer);
+    expect(a, a.out).toMatchObject({ code: 12 });
+    expect(a.out.includes("for-ah")).toBe(says);
   }
 });
 

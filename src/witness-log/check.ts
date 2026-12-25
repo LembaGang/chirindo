@@ -19,9 +19,9 @@ import { oneHistory, type History } from "./history.js";
 import { KnownWitness, keyUnknown } from "./known.js";
 import { Work, contradicted, hashesBefore, lay, place, unreached, upTo as reaches, type Apart, type FileStart, type Given, type LeafOf, type Place, type Reading, type Signed, type Start } from "./partial.js";
 import { HEADLESS_ORACLE } from "./pins.js";
-import { MAX_FAULTS, MAX_SIGNED, evidenceBeside, proofFileFor, proofFileLogId, readEvidence, type AnchorProof, type Evidence } from "./prooffile.js";
+import { MAX_FAULTS, evidenceBeside, proofFileFor, proofFileLogId, readEvidence, type AnchorProof, type Evidence } from "./prooffile.js";
 import { usableProofs } from "./proofs.js";
-import { checkAnchor, countOf, fetchAnchor, firstSeenNote, receiptFault, type AnchorAnswer } from "./receipt.js";
+import { checkInBatch, countOf, fetchAnchor, firstSeenNote, receiptFault, type AnchorAnswer } from "./receipt.js";
 import { movedFile } from "./older.js";
 import { conclude, errorText, escaped, inCommand, plainName, quoted, quotedTo, refused, wordInCommand, type Finding } from "./say.js";
 import { SaltSource, checkHeader, logIdOf, readingKeyHash, sealInto, sealedLeaf, sessionIdOf, wholeTree, type Leaves, type LogHeader } from "./seal.js";
@@ -74,7 +74,7 @@ export interface CheckInput {
   // These aren't all of the files, but some that are looked at by themselves.
   apart?: Apart | undefined;
   // What all of the files announce as erased then, by the entries: where a notice stands isn't known.
-  elsewhere?: ReadonlyMap<number, readonly Erased[]> | undefined;
+  elsewhere?: (() => Iterable<Erased>) | undefined;
   // How much may still be computed.
   work?: Work | undefined;
   // What the receipts say by themselves, once it is known: with and without the witness's list.
@@ -410,7 +410,8 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
   // announcement is missing that can stand there.
   const until = later === undefined ? entries : later - 1;
   const { gone, still, away, silent } = announcements(got.all, logId, o.erased, { first, end, until, through }, all.filter((r) => countOf(r) <= through && !got.voided.has(r)), top);
-  const elsewhere = new Set([...silent].filter(([n, leaf]) => o.elsewhere?.get(n)?.some((e) => e.leaf.equals(leaf)) === true).map(([n]) => n));
+  const elsewhere = new Set<number>();
+  if (silent.size > 0) for (const e of o.elsewhere?.() ?? []) if (silent.get(e.entry)?.equals(e.leaf) === true) elsewhere.add(e.entry);
   const unreadable = upTo > end || first > 1 || got.misfit !== undefined || silent.size > 0 ? cut : undefined;
   const stops = later !== undefined || unreadable !== undefined;
   const damaged = cut !== undefined && got.misfit !== undefined && countOf(got.misfit) > first - 1 + (o.sure ?? Infinity);
@@ -456,7 +457,7 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
   }
 
   if (got.limited) {
-    const so = [got.place.at, ...(told === undefined ? [] : [told])].map((r) => changedIn(r, upTo)).find((c) => c !== undefined);
+    const so = [got.place.at, got.place.doubt, told].map((r) => (r === undefined ? r : changedIn(r, upTo))).find((c) => c !== undefined);
     found.push({ ...tooMuchWork(), more: so === undefined ? [] : [`As far as it was compared, something in ${so}.`] });
     facts.incomplete = true;
     return early();
@@ -659,8 +660,7 @@ async function bitcoinOf(o: CheckInput, all: readonly WitnessReceipt[], wholeBy:
   let anchor: AnchorAnswer = o.offline === true ? { kind: "none", why: "none was kept" } : await fetchAnchor(o.witness, wholeBy);
   let of = wholeBy;
   if ((anchor.kind !== "proof" || anchor.check.claims.length === 0) && o.proofs !== undefined && o.proofs.length > 0) {
-    const { good, wrong } = usableProofs(o.proofs, all, o.witness);
-    const best = good.filter((g) => countOf(g.receipt) <= through).at(-1);
+    const { good: [best], wrong } = usableProofs(o.proofs, all, o.witness, through);
     if (best !== undefined) {
       if (o.offline !== true && countOf(best.receipt) < through) lines.push(`For ${range(1, through)}: ${anchorLine(anchor)}`);
       anchor = { kind: "proof", proof: {}, check: best.check };
@@ -733,7 +733,7 @@ async function sortOut(o: Pick<CheckInput, "id" | "witness" | "kept" | "proofs" 
   const batches: Strings[] = [...(o.statements ?? [])];
   for (const p of o.proofs ?? []) {
     try {
-      checkAnchor(p, p.receipt, o.witness);
+      checkInBatch(p, p.receipt, o.witness);
       inBatch.push({ receipt: objectHash(p.receipt), batch: p.batch });
     } catch {
       /* said where the proofs are used */
@@ -1020,8 +1020,8 @@ export async function checkFiles(given: CheckRequest): Promise<FilesResult> {
 const MAX_WORK = 3_100_000;
 
 const TOO_MUCH = "comparing all this with the receipts takes more work than a check does";
-// Whether a check of this many entries with this proof file stops there.
-export const tooMuchFor = (entries: number, ev: Evidence): TooMuch | null => (entries > MAX_WORK || ev.signed > MAX_SIGNED ? new TooMuch(TOO_MUCH) : null);
+// Whether a check of this many entries stops there.
+export const tooMuchFor = (entries: number): TooMuch | null => (entries > MAX_WORK ? new TooMuch(TOO_MUCH) : null);
 
 // What there is beside the entries: the proof file, and without an ID given the log's own
 // private folder, which a file handed over with the log may not stand in for.
@@ -1051,10 +1051,8 @@ function readBeside(q: CheckRequest, home: string, last?: Beside): Beside {
   const faults = blank();
   const read = stateOf(q.receipts ?? proofFileFor(home));
   const all = q.work!.read;
-  if (last !== undefined && last.own === undefined && last.read === read) {
-    all.add(last.counted);
-    return last;
-  }
+  if (last !== undefined && last.own === undefined && last.read === read) return last;
+  if (last !== undefined) all.add(last.counted, -1);
   const before = { ...all };
   const fault = (exit: number, why: string): void => void faults.found.push(not(exit, why));
   const limits = q.noLimits !== true;
@@ -1127,7 +1125,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
   const states = (): string => [...q.paths, q.receipts ?? proofFileFor(home)].map(stateOf).join();
   for (let again = false; ; again = true) {
     const files: NamedFile[] = [];
-    back();
+    if (again) back(beside.counted);
     const was = states();
     for (const path of q.paths) files.push({ path, ...(await readGiven(path, false, q.noLimits !== true && q.chosen === undefined, q.work!.read)) });
     beside = readBeside(q, home, beside);
@@ -1137,8 +1135,9 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     const starts = [...(ev?.files ?? []), ...(begins === undefined || begins < 2 || ev?.files.some((f) => f.first === begins) === true ? [] : ownStart(own!, dir, begins)), ...(begins === undefined ? [] : sinceRotated(own!, dir, q.paths[0]!, files[0]!.hashes))];
     const known = own === undefined ? undefined : attempt(() => keptContents(dir));
     // What the notices in any of the files name.
-    const elsewhere = new Map<number, Erased[]>();
-    for (const f of files) for (const e of f.hashes.notices(1, logId)) once(elsewhere, e.entry, () => []).push(e);
+    const elsewhere = function* (): Generator<Erased> {
+      for (const f of files) yield* f.hashes.named(logId);
+    };
     const sorted = new Map<boolean, Promise<Sorted>>();
     // `plain`: whatever whoever checks wants to look at.
     const against: Against = async (given, { plain = false, noAnchor = plain, apart, told = erased } = {}) => {
@@ -1166,9 +1165,9 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
       });
       yield* ways(erased);
       // A notice in any of the files counts for all of them, once it is known to stand behind what it names.
-      const others = [...elsewhere].filter(([n]) => !erased.has(n));
-      if (others.length === 0) return;
-      for (const l of ways(new Map([...erased, ...others.map(([n, [e]]) => [n, e!] as const)]))) {
+      const others = addTo(new Map(erased), elsewhere());
+      if (others.size === erased.size) return;
+      for (const l of ways(others)) {
         const told = new Map(erased);
         for (const { files: part, at } of l.parts) {
           let n = at.first;

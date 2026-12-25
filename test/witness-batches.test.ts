@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { jcsBytes, publicKeyFromPrivate, rfc7638Thumbprint } from "../src/vendor/recorder/index.js";
 import { BATCHES_FILE, checkBatches, statementHash, type Signed } from "../src/witness-log/batches.js";
 import { runWitnessCli } from "../src/witness-log/command.js";
-import { ProofKeeper } from "../src/witness-log/proofs.js";
+import { ProofKeeper, usableProofs } from "../src/witness-log/proofs.js";
 import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
 import { KnownWitness } from "../src/witness-log/known.js";
 import { proofFileFor, type ProofFile, readEvidence } from "../src/witness-log/prooffile.js";
@@ -299,6 +299,17 @@ describe("a log remembers the witness's batches", () => {
 });
 
 describe("the time of the Bitcoin block", () => {
+  it("is taken from the proof for the most entries, and only so many proofs are tried for it", () => {
+    const at = (n: number, minute = 0) => signed({ type: "witness.checkpoint/1", witness: WIT, received_at: new Date(1_797_000_000_000 + minute * 60_000).toISOString(), kid: "k", session_id: "s", count: String(n), last_entry_hash: tagged(sha(Buffer.from([n]))) });
+    const rs = [at(1), at(2, 9), at(2), at(3), ...Array.from({ length: 100 }, (_, i) => at(4, i))];
+    const proofs = rs.map((r) => ({ ...proof(r, holding(r, 1, undefined)), ...(r["count"] === "4" ? { path: ["x"] } : {}) }));
+    const best = (some: readonly object[], through: number) => usableProofs(some, rs, w, through).good.map((g) => g.receipt);
+    expect(best(proofs, 3)).toEqual([rs[3]]);
+    expect(best(proofs, 2)).toEqual([rs[2]]);
+    expect(best(proofs.slice(0, 103), 4)).toEqual([rs[3]]);
+    expect(best(proofs, 4)).toEqual([]);
+  });
+
   const HOUR = 3_600_000;
   it("is refused when the block is older than what it is said to hold", async () => {
     const k = generateKeyPairSync("ed25519").privateKey;

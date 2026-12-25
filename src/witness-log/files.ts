@@ -33,8 +33,10 @@ const MAX_ENTRIES = 3_000_000;
 // The longest line that is read as one of the package's own (spec section 0), and how many of
 // those a check reads.
 const MAX_OWN = 1 << 20;
-const MAX_OWN_LINES = 100_000;
-const MAX_OWN_BYTES = 1 << 27;
+// Each signature takes time to check, about as much as twenty entries, and each entry that a notice
+// names takes many times its size in memory. These are for all of them, in the proof files and in the logs.
+export const MAX_SIGNED = 100_000;
+const MAX_OWN_BYTES = 1 << 26;
 
 // Opens a file that somebody named, or that lies where one is looked for: a pipe or a device
 // would keep whoever reads it waiting, or never end.
@@ -72,8 +74,14 @@ export class Counted {
   signed = 0;
   faults = 0;
 
-  add(o: Counts): void {
-    for (const k of Object.keys(o) as (keyof Counts)[]) this[k] += o[k];
+  add(o: Counts, sign: 1 | -1 = 1): void {
+    for (const k of Object.keys(o) as (keyof Counts)[]) this[k] += sign * o[k];
+  }
+
+  // Lines of this package's own kind in a log are signed, too.
+  limit(path: string): void {
+    if (this.signed + this.own > MAX_SIGNED) throw new TooMuch(`there are more than ${MAX_SIGNED} signatures up to this place in ${quoted(path)}`);
+    if (this.ownBytes > MAX_OWN_BYTES) throw new TooMuch(`there are more than 64 MB of notices and other lines of this package's own kind up to this place in ${quoted(path)}`);
   }
 
   // What was read since it stood at `before`.
@@ -83,7 +91,7 @@ export class Counted {
     return out;
   }
 }
-export type Counts = Omit<Counted, "add" | "since">;
+export type Counts = Omit<Counted, "add" | "since" | "limit">;
 
 export const unknownKind = (entry: number): string =>
   `entry ${entry} is a line of a kind that this version doesn't know. A newer version of the package made it, or somebody with the log's key wrote it.`;
@@ -152,15 +160,24 @@ export class EntrySplitter {
 // with, and in whatever order.
 class OwnText {
   private said: { logId: string; notice: Erased[] | null; later: number | null } | undefined;
+  private named: Map<number, number> | undefined;
   constructor(readonly line: Buffer) {}
 
   // The entries that it says were erased, or the number that a line of a kind unknown here is signed for.
   read(logId: string): { notice: Erased[] | null; later: number | null } {
     if (this.said?.logId !== logId) {
       const notice = readNotice(this.line, logId);
+      this.named = undefined;
       this.said = { logId, notice, later: notice === null ? fromLaterVersion(this.line, logId) : null };
     }
     return this.said!;
+  }
+
+  // What it says of this entry.
+  naming(entry: number, logId: string): Erased | undefined {
+    const { notice } = this.read(logId);
+    this.named ??= new Map((notice ?? []).map((e, i) => [e.entry, i] as const).reverse());
+    return notice?.[this.named.get(entry) ?? -1];
   }
 }
 
@@ -175,7 +192,7 @@ export class Entries extends HashList {
   private readonly inWords: number[] = []; // those of them that can hardly be a program's own line
   private places: Set<number> | undefined;
   private ownBytes = 0;
-  private read: { logId: string; own: number; rows: Map<number, { e: Erased; at: number }[]>; later: Map<number, number> } | undefined;
+  private read: { logId: string; own: number; rows: Map<number, number | number[]>; later: Map<number, number> } | undefined;
 
   static of(lines: readonly Buffer[]): Entries {
     const out = new Entries();
@@ -216,18 +233,20 @@ export class Entries extends HashList {
     return out;
   }
 
-  // What those lines say for this log: the notices by the entries that they name, in order.
+  // What those lines say for this log: which of them name an entry as erased, in order. There can be a
+  // million such entries, so one alone stands without a list around it.
   private lines(logId: string): NonNullable<Entries["read"]> {
     if (this.read?.logId !== logId || this.read.own !== this.own.length) {
-      const rows = new Map<number, { e: Erased; at: number }[]>();
+      const rows = new Map<number, number | number[]>();
       const later = new Map<number, number>();
-      for (const { at, text } of this.own) {
+      for (const [i, { at, text }] of this.own.entries()) {
         const { notice, later: n } = text.read(logId);
         if (n !== null && !later.has(n - at)) later.set(n - at, n);
-        for (const e of notice ?? []) {
-          const same = rows.get(e.entry);
-          if (same === undefined) rows.set(e.entry, [{ e, at }]);
-          else if (same.at(-1)!.at !== at) same.push({ e, at });
+        for (const { entry } of notice ?? []) {
+          const same = rows.get(entry);
+          if (same === undefined) rows.set(entry, i);
+          else if (typeof same !== "number") same.push(i);
+          else if (same !== i) rows.set(entry, [same, i]);
         }
       }
       this.read = { logId, own: this.own.length, rows, later };
@@ -247,14 +266,15 @@ export class Entries extends HashList {
     if (!this.isFiller(at)) return undefined;
     const e = told?.get(first + at);
     if (e !== undefined) return e;
-    const rows = this.lines(logId).rows.get(first + at) ?? [];
+    const row = this.lines(logId).rows.get(first + at);
+    const rows = row === undefined ? [] : typeof row === "number" ? [row] : row;
     let lo = 0;
     for (let hi = rows.length; lo < hi; ) {
       const mid = (lo + hi) >>> 1;
-      if (rows[mid]!.at <= at) lo = mid + 1;
+      if (this.own[rows[mid]!]!.at <= at) lo = mid + 1;
       else hi = mid;
     }
-    return rows[lo]?.e;
+    return lo === rows.length ? undefined : this.own[rows[lo]!]!.text.naming(first + at, logId);
   }
 
   // All of them.
@@ -274,7 +294,12 @@ export class Entries extends HashList {
     return ends === undefined ? undefined : first + ends.at;
   }
 
-  // What the notices among these name, each with the number of the entry that does so.
+  // The entries that the notices among these name.
+  *named(logId: string): Generator<Erased> {
+    for (const { text } of this.own) yield* text.read(logId).notice ?? [];
+  }
+
+  // The same, each with the number of the entry that names it.
   notices(first: number, logId: string): Announced[] {
     const out: Announced[] = [];
     for (const { at, text } of this.own) for (const e of text.read(logId).notice ?? []) out.push({ ...e, by: first + at });
@@ -585,7 +610,7 @@ export function limitsOf(path: string, limits: boolean, all = new Counted()): (e
     if (!limits) return;
     if (all.entries > MAX_ENTRIES) throw new TooMuch(`there are more than ${MAX_ENTRIES} entries up to this place in ${quoted(path)}`);
     if (waiting > MAX_ENTRY) throw new TooMuch(`${quoted(path)} has a line of more than 64 MB`);
-    if (all.own > MAX_OWN_LINES || all.ownBytes > MAX_OWN_BYTES) throw new TooMuch(`${quoted(path)} holds more than ${MAX_OWN_LINES} lines, or 128 MB, of this package's own kind${before.own > 0 ? ", with the files before it" : ""}`);
+    if (all.own > before.own) all.limit(path);
   };
 }
 

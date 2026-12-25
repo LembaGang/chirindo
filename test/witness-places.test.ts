@@ -286,10 +286,10 @@ it("each limit on what is handed over is named, and nothing before it is lost", 
   writeFileSync(newest, whole + "a\n".repeat(3_000_000));
   await stops("there are more than 3000000 entries up to this place");
   writeFileSync(newest, whole + '"witness.\n'.repeat(100_001));
-  await stops("holds more than 100000 lines, or 128 MB, of this package's own kind");
+  await stops("there are more than 100000 signatures up to this place in");
   // What was read before it still counts.
   writeFileSync(newest, whole.replace("refund 5", "altered") + '"witness.\n'.repeat(100_001));
-  await stops("holds more than 100000 lines, or 128 MB, of this package's own kind", 10);
+  await stops("there are more than 100000 signatures up to this place in", 10);
   writeFileSync(newest, whole);
   appendFileSync(join(r.dir, "agent.log.witness"), "x\n".repeat(1_002));
   await stops("has more than 1000 lines that can't be used");

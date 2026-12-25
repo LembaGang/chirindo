@@ -24,15 +24,21 @@ export interface SavedProof {
   statement: Signed; // of the batch it is in
 }
 
+// A small proof can take long to follow, so a check tries no more than these.
+const TRIES = 100;
+
 // The proofs that hold and name a block, newest state of the log last. `wrong` says
-// what is the matter with the first one that doesn't hold.
-export function usableProofs(proofs: readonly unknown[], receipts: readonly WitnessReceipt[], w: KnownWitness): { good: SavedProof[]; wrong?: string } {
+// what is the matter with the first one that doesn't hold. With `through` only the one for the most
+// entries up to there.
+export function usableProofs(proofs: readonly unknown[], receipts: readonly WitnessReceipt[], w: KnownWitness, through?: number): { good: SavedProof[]; wrong?: string } {
   const good: SavedProof[] = [];
   const bySignature = new Map([...receipts].reverse().map((r) => [r["signature"], r]));
+  let all = proofs.map((p) => ({ p, receipt: bySignature.get((p as { receipt?: Record<string, unknown> } | null)?.receipt?.["signature"] as string) }));
+  const count = (x: { receipt: WitnessReceipt | undefined }): number => (x.receipt === undefined ? 0 : countOf(x.receipt));
+  if (through !== undefined) all = all.filter((x) => count(x) <= through).sort((a, b) => count(b) - count(a) || (a.receipt?.["received_at"] ?? "").localeCompare(b.receipt?.["received_at"] ?? "")).slice(0, TRIES);
   let wrong: string | undefined;
-  for (const p of proofs) {
-    const own = (p as { receipt?: Record<string, unknown> } | null)?.receipt;
-    const receipt = bySignature.get(own?.["signature"] as string);
+  for (const { p, receipt } of all) {
+    if (through !== undefined && good.length > 0) break;
     try {
       if (receipt === undefined) throw new Error("it is for a receipt that isn't here");
       const check = checkAnchor(p, receipt, w);

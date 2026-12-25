@@ -737,8 +737,8 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   const { start, starts } = readPlace(dir, loadIdentity(dir));
   const known = (starts[0] ?? start) === 0; // where every older file begins
   const gone = starts.length + 1 - files.length;
-  const large = [proofFileLimit(itself ? proofFileFor(path) : out), tooMuchFor(countOf(last), ev)];
   const count = new Counted();
+  const large = [proofFileLimit(itself ? proofFileFor(path) : out, count), tooMuchFor(countOf(last))];
   for (const f of files) large.push(await readLog(f, false, true, count).then(() => null, (e: unknown) => (e instanceof TooMuch ? e : null)));
   io.err(
     (a.kind === "none" && !has ? `No Bitcoin proof for the newest receipt now: ${a.why}.\n` : "") +

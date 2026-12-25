@@ -44,7 +44,6 @@ export interface Evidence {
   statements: Strings[];
   files: FileStart[];
   keys: SaltNode[];
-  signed: number; // how many signatures there are in it
   // The entries that the copies of notices name, which stand where a key was.
   erased: Map<number, Erased>;
   // The last entry that the keys and those copies reach.
@@ -54,8 +53,6 @@ export interface Evidence {
 const MAX_FILE = 256 << 20;
 const MAX_LINE = 1 << 20;
 const MAX_LINES = 1_000_000;
-// Each signature takes time to check, about as much as fifteen entries.
-export const MAX_SIGNED = 200_000;
 // Lines, and receipts, whose signature is wrong.
 export const MAX_FAULTS = 1_000;
 
@@ -100,15 +97,11 @@ function* linesOf(path: string, limits: boolean, bad: OnFault = stop, all = new 
   }
 }
 
-// Whether a check stops at a proof file for its size, and at what.
-export function proofFileLimit(path: string): TooMuch | null {
-  try {
-    for (const _ of linesOf(path, true));
-    return null;
-  } catch (e) {
-    if (e instanceof TooMuch) return e;
-    throw e;
-  }
+// Whether a check stops at a proof file for what it holds, and at what.
+export function proofFileLimit(path: string, all: Counted): TooMuch | null {
+  let over: TooMuch | null = null;
+  readEvidence(path, true, true, (e) => void (e instanceof TooMuch && (over ??= e)), all);
+  return over;
 }
 
 // Reads a proof file, one that somebody handed over (`given`), or the one beside a log, which
@@ -116,7 +109,7 @@ export function proofFileLimit(path: string): TooMuch | null {
 // it may be a stranger's. A check gives `bad`: a line that can't be used is then told, and all
 // the others count. `all`: what was read of other files so far.
 export function readEvidence(path: string, given: boolean, limits = true, bad: OnFault = stop, all = new Counted()): Evidence {
-  const out: Evidence = { receipts: [], proofs: [], handovers: [], statements: [], files: [], keys: [], signed: 0, erased: new Map(), keysThrough: 0 };
+  const out: Evidence = { receipts: [], proofs: [], handovers: [], statements: [], files: [], keys: [], erased: new Map(), keysThrough: 0 };
   const name = quoted(path);
   const unreadable = (line: number, why: string): WitnessLogError => new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} ${why}.`);
   // Each once, though its proof holds it too. By all that it says: anybody can copy a signature.
@@ -139,9 +132,9 @@ export function readEvidence(path: string, given: boolean, limits = true, bad: O
       throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${name} line ${line} is damaged${ended ? "" : ": the file was cut short"}. ${given ? "Ask for it again." : `If this is your own log, move the file away and run chirindo witness on the log: it is made again.`}`);
     }
     if (!isObject(v)) throw unreadable(line, "is not JSON of the kind this file holds");
-    const signatures = SIGNATURES.get(v["type"]) ?? 0;
-    out.signed += signatures;
-    if ((all.signed += signatures) > MAX_SIGNED && limits) throw new TooMuch(`there are more than ${MAX_SIGNED} signatures up to this place in ${name}`);
+    all.signed += SIGNATURES.get(v["type"]) ?? 0;
+    if (v["type"] === NOTICE_TYPE) all.ownBytes += text.length;
+    if (limits) all.limit(path);
     // From here on a line has the shape of its kind, or it isn't used.
     const text1 = (o: unknown, what: string): Strings => {
       if (!allStrings(o)) throw unreadable(line, `holds ${what} with a member that isn't text`);
