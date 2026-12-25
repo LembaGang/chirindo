@@ -45,6 +45,7 @@ import { hostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkWitnessBaseUrl, parseWitnessKeyArg } from "../witness.js";
 import { clock, longAgo, sleep } from "./clock.js";
+import { pause } from "./limit.js";
 import { HEADLESS_ORACLE, type PinnedWitness } from "./pins.js";
 import { addTo, readKeyLines, readNotice, type Erased } from "./erased.js";
 import { inCommand, quoted, quotedTo } from "./say.js";
@@ -563,7 +564,7 @@ function writeIdentity(dir: string, id: Identity): void {
 export function readErasing(dir: string, logId: string): Map<number, Erased> {
   if (!existsSync(file(dir, "erasing.json"))) return new Map();
   const { entries, notices } = readJson(file(dir, "erasing.json")) as unknown as { entries: number[]; notices: string[] };
-  const named = notices.reduce((all, l) => addTo(all, readNotice(Buffer.from(l), logId) ?? []), new Map<number, Erased>());
+  const named = notices.reduce((all, l) => (pause(16), addTo(all, readNotice(Buffer.from(l), logId) ?? [])), new Map<number, Erased>());
   return new Map(entries.flatMap((n) => (named.has(n) ? [[n, named.get(n)!]] : [])));
 }
 

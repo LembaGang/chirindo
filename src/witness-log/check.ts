@@ -1588,6 +1588,7 @@ function closingOf({ all: { hashes, closing: lines, seams }, seen: { place } }: 
   const upTo = Math.min(first - 1 + hashes.length, most);
   let closing: Closing | undefined;
   for (const c of lines) {
+    pause(16);
     const n = first + c.at;
     const successor = closing === undefined && n <= most ? readSuccessor(c.entry, n, header) : null;
     if (successor !== null) closing = { entry: n, successor, recovery: header.recovery_key_sha256 !== "", after: 0 };

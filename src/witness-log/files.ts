@@ -768,6 +768,7 @@ export function rotatedFiles(log: string): Rotated[] {
       return; // not ours to read
     }
     for (const e of entries) {
+      pause();
       const path = join(dir, e.name);
       if (deeper && e.isDirectory()) lookIn(path, false);
       const name = readName(log, e.name);
