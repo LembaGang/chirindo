@@ -227,8 +227,8 @@ describe.skipIf(process.platform !== "linux")("the log was renamed, and its prog
     const done = runWitnessCli({ positional: [log], flags: new Map<string, string | true>([["witness", w.url], ["witness-key", w.opts.key], ["follow", true], ["rotated", `${log}.1`]]), multi: new Map([["rotated", [`${log}.2`, `${log}.1`]]]) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => stopped });
     try {
       await expect.poll(() => text, { timeout: 15_000 }).toContain("Watching");
-      await rest(1_500);
-      expect(text).toContain("entry 2: receipt signed"); // that of the older file, and none of the newest
+      // That of the older file, and none of the newest.
+      await expect.poll(() => text, { timeout: 15_000 }).toContain("entry 2: receipt signed");
       await p.write("late\n");
       await p.end();
       await expect.poll(() => text, { timeout: 15_000 }).toMatch(/entries \d to 5: receipt signed|entry 5: receipt signed/);

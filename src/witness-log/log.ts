@@ -480,6 +480,14 @@ export class LogWriter {
     this.place = readPlace(this.dir, this.identity);
     const since = this.since;
     let sealed = this.place.sealed;
+    const was = sealed === undefined ? undefined : this.wasLast(sealed.entries);
+    if (was !== undefined) {
+      const { file, next, read } = this.place;
+      const { id, from, time } = read[was]!;
+      const empty = read.slice(was + 1).filter((r) => r.apart !== true).map((r) => r.id);
+      this.place = { ...this.place, start: from, file: id, next: [...empty, ...(file === null ? [] : [file]), ...next], read: read.slice(0, was), written: time, alone: false };
+      sealed = undefined;
+    }
     const short = this.tree.kept <= SHORT_ENTRIES && (sealed?.receipts.count ?? 0) <= SHORT_RECEIPTS;
     if (short || (daily && longAgo(this.place.comparedAll, DAY_MS))) sealed = undefined;
     this.kept = new ProofFile(this.dir, this.identity, sealed?.receipts);
@@ -1218,6 +1226,7 @@ export class LogWriter {
     const newest = this.next.at(-1) ?? { fd: this.fd, ino: this.ino };
     const st = statSync(this.path, { bigint: true, throwIfNoEntry: false });
     if (st === undefined || st.ino === newest.ino) return; // or moved away and not made again yet
+    if (st.ino === this.ino) return this.takenBack();
     let fd: number;
     try {
       fd = openSync(this.path, "r");
@@ -1229,6 +1238,28 @@ export class LogWriter {
     this.next.push({ fd, ino: seen.ino, before: fateOf(newest.fd, this.path), at: clock() });
     this.place.next.push(fileId(seen));
     this.save();
+  }
+
+  // Somebody undid the rotation: the current file is at the log's path again.
+  private takenBack(): void {
+    if (this.next.some((n) => fstatSync(n.fd).size > 0)) this.onNotice(`${quoted(this.path)} is the file again that it was before the last rotation. What was written to the one in between isn't on record. If it belongs in the log, add it there.`);
+    for (const n of this.next) closeSync(n.fd);
+    this.next = [];
+    this.place.next = [];
+    this.unread = [];
+    this.behind = this.unseen = false;
+    this.save();
+  }
+
+  // The place in `read` of the file that held the last of `size` entries, when that was written to since, or is
+  // at the log's path again: what was added to it comes next then. Undefined when a later file held some.
+  private wasLast(size: number): number | undefined {
+    const { read, start, file } = this.place;
+    const i = read.reduce((a, r, k) => (r.to > r.from ? k : a), -1);
+    const r = read[i];
+    if (r === undefined || start !== size || r.to !== size || r.id === file || r.id.endsWith(".0")) return undefined;
+    const at = statSync(this.path, { bigint: true, throwIfNoEntry: false });
+    return (at !== undefined && fileId(at) === r.id) || rotatedFiles(this.path).some((f) => f.id === r.id && f.mtime > BigInt(r.time)) ? i : undefined;
   }
 
   private take(): void {
@@ -1340,6 +1371,7 @@ export class LogWriter {
     const kept = gone ? this.keptOf(rest, before === "rotated" ? null : now) : rest.length;
     if (kept < rest.length) this.onNotice(LOST);
     yield* this.add(rest.slice(0, kept));
+    if (this.wasLast(this.tree.size) !== undefined) throw new Reopen("Something was written to the file before the one that was empty.");
     const seg = this.segment;
     let packed = false;
     if (gone && seg.length > 0) {

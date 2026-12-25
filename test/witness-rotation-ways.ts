@@ -65,6 +65,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   // The log's older files in their true order, each by the path of its plain or packed form.
   let old: string[] = [];
   let looked = 0; // files that were there when it was last looked at
+  let back: string | null = null; // what was on record of a file whose rotation was taken back since
   let gone = 0; // entries in files that the rotation has deleted since
   let n = 0;
   let day = 0;
@@ -95,7 +96,10 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     return old.findIndex((f) => existsSync(f) && ids.includes(idOf(f)));
   };
   // All but what waits for such a file.
-  const onRecord = (): void => void (looked = keptOpen() < 0 ? old.length : Math.max(looked, keptOpen()));
+  const onRecord = (): void => {
+    looked = keptOpen() < 0 ? old.length : Math.max(looked, keptOpen());
+    back = null;
+  };
   const forms = (f: string): string[] => [f, f.replace(/\.gz$/, ""), `${f}.gz`].filter((x, i, a) => existsSync(x) && a.indexOf(x) === i);
   const move = (from: string, to: string): string => {
     const p = from.replace(/\.gz$/, "");
@@ -140,6 +144,16 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     }
   };
 
+  // Somebody undoes the last rotation, while the new file is still empty.
+  const takeBack = (): void => {
+    const last = old.at(-1);
+    if (copies || empties || last === undefined || forms(last).length !== 1 || last.endsWith(".gz") || !existsSync(log) || statSync(log).size > 0) return;
+    renameSync(old.pop()!, log);
+    if (looked > old.length) back = textOf(log);
+    looked = Math.min(looked, old.length);
+    did.push("rotation taken back");
+  };
+
   let live: LogWriter | null = null;
   const run = async (positional: string[], flags: Record<string, string | true> = {}, rotated: string[] = []) => {
     let out = "";
@@ -155,7 +169,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const plain = (f: string): string => f.replace(/\.gz$/, "");
   // Which answer is the true one: exactly the log's files that came since, in their order.
   const answer = (text: string): { command: string; away: string[] } | null => {
-    const since = (copies ? [] : old.slice(Math.min(old.length, looked))).filter((f) => existsSync(f) && countOf(f) > 0).map(plain);
+    const since = (copies ? [] : old.slice(Math.min(old.length, looked))).filter((f, i) => existsSync(f) && countOf(f) > 0 && !(i === 0 && textOf(f) === back)).map(plain);
     const all = (copies ? [] : old).map(plain);
     for (const l of text.split("\n")) {
       const command = /chirindo witness \S+(?: --rotated \S+)*$/.exec(/^NOT DONE/.test(l) ? (/once: (.*?)(?: If ".*)?$/.exec(l)?.[1] ?? "") : l)?.[0];
@@ -248,6 +262,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       const from = new Date().getTime(); // the time that files get: hurry() sets Date.now ahead
       for (let k = 0, m = 1 + rnd(3); k < m; k++) {
         if (keepers > 0) program();
+        if (seed % 5 === 0 && rnd(2) === 0) takeBack();
         const op = rnd(3);
         if (op === 0) write(1 + rnd(3)), did.push("write");
         else {
