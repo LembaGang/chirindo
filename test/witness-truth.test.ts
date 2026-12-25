@@ -419,6 +419,8 @@ describe("entries that contradict a receipt that the witness lists", () => {
         return;
       }
       if (before.length > 0) seen.before++;
+      // Without the witness's list an erasure is named, and what else is known decides.
+      const unasked = mute.endsWith("checkpoints") && flags["offline"] === undefined;
       if (j.contradicts) {
         seen.contradicts++;
         expect([10, 11], why).toContain(r.code);
@@ -432,11 +434,12 @@ describe("entries that contradict a receipt that the witness lists", () => {
         // begin can then name another start (spec section 9), and the change is said with it.
         const falseKey = rows.some((x) => JSON.stringify(x).includes(sha256("false").toString("hex")));
         if (j.covered > 0 && falseKey && r.code === 11) expect(r.first, why).toMatch(/where these entries begin isn't certain\. .* If it is entry 1, something in .* was changed/);
-        else if (j.covered > 0) expect(r.code, why).toBe(10);
+        else if (j.covered > 0 && unasked && through !== undefined) {
+          expect([2, 3, 4, 6, 10, 11, 12], why).toContain(r.code);
+          for (const n of j.erased) expect((r.json["erased"] as { entry: number }[]).some((e) => e.entry === n), why).toBe(true);
+        } else if (j.covered > 0) expect(r.code, why).toBe(10);
       } else if (j.erased.length > 0 && j.covered > 0) {
         seen.erased++;
-        // Without the witness's list an erasure is named, and what else is known decides.
-        const unasked = mute.endsWith("checkpoints") && flags["offline"] === undefined;
         // Files whose contents were exchanged fit in another order, which is named and isn't checked.
         const exchanged = /the files don't fit as they were given, and each by itself does\..* Name them oldest first, so: /.test(r.out);
         expect(unasked ? [2, 3, 4, 6, 10, 11, 12] : exchanged ? [4, 10, 11, 12] : [10, 11, 12], why).toContain(r.code);
