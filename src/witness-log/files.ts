@@ -3,7 +3,7 @@
 // a date behind it or before its ending, compressed or not. So may another log's name
 // look: a name alone never makes a file part of a log.
 
-import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync, type BigIntStats } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, createGunzip, gunzipSync } from "node:zlib";
 import { firstFrom, fromLaterVersion, isFiller, readNotice, saysErased, type Erased } from "./erased.js";
@@ -727,6 +727,17 @@ interface Name {
 
 export const COMPRESSED = /\.(gz|bz2|xz|zst)$/;
 
+// A log by its own path, and by the one that it leads to when it is a link: rotation renames the file there.
+function pathsOf(log: string): string[] {
+  const own = resolve(log);
+  if (lstatSync(own, { throwIfNoEntry: false })?.isSymbolicLink() !== true) return [own];
+  try {
+    return [own, realpathSync(own)];
+  } catch {
+    return [own, resolve(dirname(own), readlinkSync(own))]; // no file is there at the moment
+  }
+}
+
 function readName(log: string, file: string): Name | null {
   const base = basename(log);
   const ext = extname(base);
@@ -760,7 +771,7 @@ export interface Rotated {
 // rotation could have made.
 export function rotatedFiles(log: string): Rotated[] {
   const out: Rotated[] = [];
-  const lookIn = (dir: string, deeper: boolean): void => {
+  const lookIn = (log: string, dir: string, deeper: boolean): void => {
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -770,14 +781,14 @@ export function rotatedFiles(log: string): Rotated[] {
     for (const e of entries) {
       pause();
       const path = join(dir, e.name);
-      if (deeper && e.isDirectory()) lookIn(path, false);
+      if (deeper && e.isDirectory()) lookIn(log, path, false);
       const name = readName(log, e.name);
-      if (name === null) continue;
+      if (name === null || out.some((f) => f.path === path)) continue;
       const st = statSync(path, { bigint: true, throwIfNoEntry: false });
       if (st?.isFile() === true) out.push({ path, id: fileId(st), ino: st.ino, mtime: st.mtimeNs, name });
     }
   };
-  lookIn(dirname(resolve(log)), true);
+  for (const p of pathsOf(log)) lookIn(p, dirname(p), true);
   return out.sort((a, b) => (a.mtime < b.mtime ? -1 : a.mtime > b.mtime ? 1 : 0));
 }
 
@@ -811,10 +822,12 @@ export function surelyOurs(f: Rotated): boolean {
 export function fateOf(fd: number, log: string): "rotated" | "gone" | "renamed" {
   const st = fstatSync(fd, { bigint: true });
   if (st.nlink === 0n) return "gone";
-  const dir = dirname(resolve(log));
-  for (const f of readdirSync(dir)) {
-    if (f === basename(log)) continue;
-    if (statSync(join(dir, f), { bigint: true, throwIfNoEntry: false })?.ino === st.ino) return readName(log, f) === null ? "renamed" : "rotated";
+  const paths = pathsOf(log);
+  for (const p of paths) {
+    for (const f of readdirSync(dirname(p))) {
+      if (f === basename(p)) continue;
+      if (statSync(join(dirname(p), f), { bigint: true, throwIfNoEntry: false })?.ino === st.ino) return readName(p, f) === null ? "renamed" : "rotated";
+    }
   }
   let now: string;
   try {
@@ -823,6 +836,6 @@ export function fateOf(fd: number, log: string): "rotated" | "gone" | "renamed" 
     return "rotated"; // not Linux: it is in another folder, where no editor keeps one
   }
   const name = basename(now);
-  return name.replace(COMPRESSED, "") === basename(log) || readName(log, name) !== null ? "rotated" : "renamed";
+  return paths.some((p) => name.replace(COMPRESSED, "") === basename(p) || readName(p, name) !== null) ? "rotated" : "renamed";
 }
 

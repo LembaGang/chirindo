@@ -15,7 +15,7 @@ import { countOf } from "./receipt.js";
 import { inCommand, quoted } from "./say.js";
 import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, readingKeyLine, type LogHeader, type SaltNode } from "./seal.js";
 import { allStrings, isObject, objectHash, readJson, type Strings } from "./signed.js";
-import { EXIT, WitnessLogError, TooLong, hashOf, makeFile, named, openOrdinary, tooOld, type Identity, type Prefix } from "./state.js";
+import { EXIT, WitnessLogError, hashOf, makeFile, named, openOrdinary, tooOld, type Identity, type Prefix } from "./state.js";
 
 const ANCHOR = "witness.anchor/1";
 const ANCHOR_PROOF = "witness.anchor-proof/1";

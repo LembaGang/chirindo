@@ -239,11 +239,22 @@ describe("work that grew with the square of what was handed over", () => {
     put(dir, "leaves", "");
     truncateSync(join(dir, "leaves"), 32e6);
     const id = loadIdentity(dir);
-    writePlace(dir, id, { ...readPlace(dir, id), start: 1e6, starts: Array.from({ length: 1_000 }, (_, i) => (i % 2 ? 1e6 : 0)) });
+    writePlace(dir, id, { ...readPlace(dir, id), start: 1e6, read: Array.from({ length: 1_000 }, (_, i) => ({ id: `9.${i}`, time: `${i}`, size: 2, from: 0, to: 1e6 })) });
     const { rss } = process.memoryUsage();
     expect(await quick(15_000, () => run(["check", r.paths[0]!]))).toMatchObject({ code: 10 });
     expect(process.memoryUsage().rss - rss).toBeLessThan(600e6);
   }, 60_000);
+
+  it("a private folder whose record of older files is nonsense, signed with its key", async () => {
+    const r = made([["x", "y"]], [2]);
+    const dir = folder(r);
+    const id = loadIdentity(dir);
+    const good = readPlace(dir, id);
+    for (const read of [null, 5, "x", [null], [[]], [{}], [{ id: "1", time: "x", size: 0, from: 0, to: 1 }], [{ id: "1", time: "1", size: 0, from: -1, to: 1e300 }]]) {
+      writePlace(dir, id, { ...good, read: Object.assign(read ?? {}, { slice: () => read }) as never });
+      expect(await run(["check", r.paths[0]!]), JSON.stringify(read)).toMatchObject({ code: 0 });
+    }
+  });
 
   it("a year of rotated files on record, of which a few are there (reader r5)", async () => {
     const r = made([["x"]], [1]);
@@ -254,7 +265,7 @@ describe("work that grew with the square of what was handed over", () => {
     for (let k = 1; k <= 7; k++) put(r.dir, `agent.log.${k}`, jsonl(Array.from({ length: N }, (_, i) => (k === 3 && i % 3 === 0 ? "altered" : `${(DAYS - k) * N + i}`))));
     put(r.dir, "agent.log.8", jsonl(Array.from({ length: N }, (_, i) => `other ${i}`)));
     const id = loadIdentity(dir);
-    writePlace(dir, id, { ...readPlace(dir, id), start: DAYS * N, starts: Array.from({ length: DAYS }, (_, i) => i * N) });
+    writePlace(dir, id, { ...readPlace(dir, id), start: DAYS * N, read: Array.from({ length: DAYS }, (_, i) => ({ id: `9.${i}`, time: `${i}`, size: 2, from: i * N, to: (i + 1) * N })) });
     const found = await quick(4_000, () => olderFiles(r.paths[0]!));
     // One in which something was changed is still that file. The eighth is another's.
     expect(found.map((p) => p.split(".").at(-1))).toEqual(["7", "6", "5", "4", "3", "2", "1"]);

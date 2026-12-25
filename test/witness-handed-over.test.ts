@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { filler, noticeLine, type Erased } from "../src/witness-log/erased.js";
+import { filler, type Erased } from "../src/witness-log/erased.js";
+import { noticeLine } from "./witness-erasing.js";
 import { Counted, Entries, MAX_SIGNED, joined, piecesOf } from "../src/witness-log/files.js";
 import { checkKeepers, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
@@ -442,7 +443,7 @@ describe("files that were named", () => {
       if (process.platform !== "win32") expect(execFileSync("sh", ["-c", `printf %s ${inCommand(p)}`], { encoding: "utf8" })).toBe(p);
     }
     expect(inCommand("-x")).toBe("./-x");
-    for (const p of ["$(touch pwned)", "agent.log\u200b$(touch pwned)", "`id`", "a;b", "a|b", "a&b", "a>b", "a*b", 'a"b', "it's", "a\nb", "a\\b", "!!"]) expect(inCommand(p), p).toMatch(/^RENAME-FIRST_[\w.-]+$/);
+    for (const p of ["$(touch pwned)", "agent.log\u200b$(touch pwned)", "`id`", "a;b", "a|b", "a&b", "a>b", "a*b", 'a"b', "it's", "a\nb", "a\\b", "!!"]) expect(inCommand(p), p).toMatch(/^NAME-OF_[\w.-]+$/);
     expect(wordInCommand("http://[::1]:80")).toBe("'http://[::1]:80'");
 
     const r = made([texts(1, 3), texts(4, 6)], [3, 6]);

@@ -3,19 +3,17 @@
 // file moves. An entry added to the log before that, the notice, names it and the leaf that it had,
 // signed with the log's key: so the fact is on record with the witness like any other entry.
 
-import type { KeyObject } from "node:crypto";
 import { jcs } from "../vendor/recorder/index.js";
-import { HEADER_TYPE, READING_KEY_TYPE, SALT_LEVELS, SaltSource, checkReadingKeyLine, logIdOf, readingKeyLine, type LogHeader, type SaltNode } from "./seal.js";
+import { HEADER_TYPE, READING_KEY_TYPE, SALT_LEVELS, SaltSource, checkReadingKeyLine, logIdOf, type LogHeader, type SaltNode } from "./seal.js";
+import { HEX32, allStrings, decimal, readLine, signatureHolds, thumbprint } from "./signed.js";
 import { pause } from "./limit.js";
-import { HEX32, allStrings, decimal, keyHex, readLine, signatureHolds, signatureOver, thumbprint } from "./signed.js";
 import { PREDECESSOR_TYPE, SUCCESSOR_TYPE } from "./successor.js";
-import { tagged, untag } from "./tree.js";
+import { untag } from "./tree.js";
 
 export const NOTICE_TYPE = "witness.erasure/1";
-// One word and no more: a sentence would soon hold again what was to go.
-export const REASONS = ["request", "retention", "mistake", "other"] as const;
 // How many entries one notice names at most: about half of the longest entry.
 export const NOTICE_ENTRIES = 5_000;
+// One word and no more: a sentence would soon hold again what was to go.
 const REASON = /^[a-z-]{1,32}$/;
 const EVERY = 2 ** SALT_LEVELS;
 
@@ -33,12 +31,6 @@ export interface Erased {
   reason?: string;
   // The notice that names it, as it stands in the log.
   line: string;
-}
-
-export function noticeLine(h: LogHeader, erased: readonly Omit<Erased, "line">[], key: KeyObject): string {
-  const rows = erased.map((e) => ({ entry: String(e.entry), leaf_hash: tagged(e.leaf), ...(e.reason === undefined ? {} : { reason: e.reason }) }));
-  const o = { type: NOTICE_TYPE, log_id: logIdOf(h), erased: rows, public_key: keyHex(key) };
-  return jcs({ ...o, signature: signatureOver(o, key) });
 }
 
 // The erased entries that a notice names, or null when the entry is none, or isn't signed with
@@ -83,8 +75,6 @@ export function fromLaterVersion(line: Buffer, logId: string): number | null {
   return signedBy(v, logId) ? Number(v["entry"]) : null;
 }
 
-export const inOrder = (erased: ReadonlyMap<number, unknown>): number[] => [...erased.keys()].sort((a, b) => a - b);
-
 // Where the first of these numbers stands that is `from` or more.
 export function firstFrom(numbers: readonly number[], from: number): number {
   let lo = 0;
@@ -96,25 +86,8 @@ export function firstFrom(numbers: readonly number[], from: number): number {
   return lo;
 }
 
-// What lets the entries `from` to `through` be compared, as lines of JSON: signed keys, and where
-// the key of an erased entry was, a copy of its notice. `said`: the notices that are there already.
-// `gone`: the erased entries' numbers in order.
-export function keyLines(h: LogHeader, salts: SaltSource, erased: ReadonlyMap<number, Erased>, from: number, through: number, key: KeyObject, said = new Set<string>(), gone = inOrder(erased)): string[] {
-  const out: string[] = [];
-  let at = from;
-  for (let i = firstFrom(gone, from); ; i++) {
-    const n = Math.min(gone[i] ?? Infinity, through + 1);
-    if (at < n) out.push(JSON.stringify(readingKeyLine(h, salts, at, n - 1, key)));
-    if (n > through) return out;
-    const { line } = erased.get(n)!;
-    if (!said.has(line)) out.push(line);
-    said.add(line);
-    at = n + 1;
-  }
-}
-
-// The other way, for a log's own folder: lines that together reach every entry. An entry that has
-// no key there is an erased one, and a notice has to name it.
+// Lines in a log's own folder that together reach every entry. An entry that has no key there is an erased
+// one, and a notice has to name it.
 export function readKeyLines(lines: unknown, h: LogHeader): { salts: SaltSource; erased: Map<number, Erased> } {
   const nodes: SaltNode[] = [];
   const named = new Map<number, Erased>();

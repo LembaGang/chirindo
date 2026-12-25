@@ -11,7 +11,7 @@
 // Any number of processes may write the log. One of them asks for the receipts.
 
 import { createHash, randomBytes, type Hash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, statSync, truncateSync, utimesSync, writeSync, type Stats } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, statSync, truncateSync, utimesSync, writeSync, type BigIntStats, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { buildCheckpointFromHead } from "../checkpoint.js";
 import { publicKeyFromPrivate } from "../vendor/recorder/index.js";
@@ -53,6 +53,7 @@ import {
   readStopped,
   refuseClosed,
   returnTurn,
+  startsOf,
   stateDirFor,
   statOrNull,
   takeLock,
@@ -65,6 +66,7 @@ import {
   type Identity,
   type Lock,
   type Place,
+  type ReadFile,
   type Sealed,
   type WitnessOptions,
 } from "./state.js";
@@ -200,7 +202,7 @@ export function makeLog(path: string, last?: Stats): void {
   if (existsSync(path)) return;
   const older = newestOlder(path);
   const like = last ?? (older === undefined ? null : statOrNull(older.path));
-  const folder = statOrNull(stateDirFor(path));
+  const folder = statOrNull(stateDirFor(path)) ?? (process.geteuid?.() === 0 ? statOrNull(dirname(resolve(path))) : null);
   const mode = like === null ? 0o600 : like.mode & 0o777;
   try {
     makeFile(path, like ?? folder, mode);
@@ -218,6 +220,7 @@ export function makeLog(path: string, last?: Stats): void {
 export const lateText = (file: string, path: string): string =>
   `Lines were still written to ${file} after the log had moved on. They have no receipts, and a check of all files reads CHANGED from there. Move them from there to the end of ${quoted(basename(path))}: then they get theirs. Make the program reopen its log at rotation.`;
 
+const LATE_NEXT = "Something was written to the older file while the newer one was empty. It is read next.";
 const LOST = "Lines were written to an older file of the log after it was packed or deleted. They are in no file any more, so they are lost, and not on record. Make the program reopen its log at rotation, and let logrotate pack each file one rotation later (delaycompress).";
 
 // The same after a rotation that made no new file, when that is certain: the file that was read
@@ -226,7 +229,7 @@ export function makeAgain(path: string, last: Place, notice: (text: string) => v
   // It was packed since: then it is known by what it says. An empty one by the file before it.
   const saysTheLast = (f: Rotated): boolean => {
     const dir = stateDirFor(path);
-    const from = keptEntries(dir) > last.start ? last.start : (last.starts.at(-1) ?? 0);
+    const from = keptEntries(dir) > last.start ? last.start : (startsOf(last).at(-1) ?? 0);
     const want = keptContents(dir, from, from === last.start ? undefined : last.start);
     return want.length > 0 && atOnce(startsWith(f.path, want, (e) => e)) !== null;
   };
@@ -282,6 +285,7 @@ interface OldFile {
   foreign: boolean;
   start: number;
   atLine: AtLine;
+  record?: ReadFile; // what is kept of it
 }
 
 // The one process that asks for receipts: reads the file, keeps the tree.
@@ -333,6 +337,9 @@ export class LogWriter {
   private foreign = true; // another program wrote since the file was last compared
   // Files seen at the path since, still open, and how the one before each lost its name.
   private next: { fd: number; ino: bigint; before: ReturnType<typeof fateOf>; at: number }[] = [];
+  private unread: string[] = []; // files that came next and were packed before they could be read
+  private behind = false; // the current file was an older one already when this began to read it
+  private unseen = false; // files that nobody watched came after the current one, which is an older one by now
   private grewAt = 0; // when something was last added to the current file
   // Which process still has the current file open for writing, though another one is at the log's path.
   private heldBy: string | null = null;
@@ -407,10 +414,14 @@ export class LogWriter {
           // What was found while they were being renamed says nothing.
           const moved = e instanceof WitnessLogError && !(e instanceof NotNow) && filesOf(o.path) !== files;
           if (moved && last) throw new NotNow(`NOT DONE: files of ${quoted(o.path)} were renamed or packed while they were read. Nothing was sent. Run this again in a moment.`, 0);
-          if (!(moved || e instanceof NotNow) || last) throw e;
+          if (!(moved || e instanceof NotNow || e instanceof Reopen) || last) {
+            const right = await w.putRight(e, o.older ?? []);
+            if (right === true) break;
+            if (right === false || last) throw e;
+          }
           w.closeFiles();
           w = undefined;
-          await sleep(100);
+          await sleep(e instanceof NotNow ? 100 : 300);
         }
       }
       writeStopped(dir, null);
@@ -470,6 +481,14 @@ export class LogWriter {
     this.place = readPlace(this.dir, this.identity);
     const since = this.since;
     let sealed = this.place.sealed;
+    const was = sealed === undefined ? undefined : this.wasLast(sealed.entries);
+    if (was !== undefined) {
+      const { file, next, read } = this.place;
+      const { id, from, time } = read[was]!;
+      const empty = read.slice(was + 1).filter((r) => r.apart !== true).map((r) => r.id);
+      this.place = { ...this.place, start: from, file: id, next: [...empty, ...(file === null ? [] : [file]), ...next], read: read.slice(0, was), written: time, alone: false };
+      sealed = undefined;
+    }
     const short = this.tree.kept <= SHORT_ENTRIES && (sealed?.receipts.count ?? 0) <= SHORT_RECEIPTS;
     if (short || (daily && longAgo(this.place.comparedAll, DAY_MS))) sealed = undefined;
     this.kept = new ProofFile(this.dir, this.identity, sealed?.receipts);
@@ -493,7 +512,7 @@ export class LogWriter {
     if (this.place.file === null) this.checkOrder(older);
     if (sealed === undefined) this.tree.resume(0, "");
     yield* this.tree.remake();
-    if (!(yield* this.holdsAll(this.receipts.slice(this.kept.verified)))) return yield* this.repair(older);
+    if (!(yield* this.holdsAll(this.receipts.slice(this.kept.verified)))) return void (yield* this.repair(older));
     for (const r of this.receipts) this.fits(r, false);
     this.standOn();
     if (sealed !== undefined) {
@@ -504,7 +523,7 @@ export class LogWriter {
       // Something is different: `leaves`, which now has to say what, is checked first.
       this.tree.resume(0, "");
       yield* this.tree.remake();
-      if (!(yield* this.holdsAll(this.receipts))) return yield* this.repair(older);
+      if (!(yield* this.holdsAll(this.receipts))) return void (yield* this.repair(older));
     }
 
     const now = yield* this.whole();
@@ -512,7 +531,7 @@ export class LogWriter {
       // The first time, or `state.json` is lost.
       if (this.receipts.length > 0 && (older.length > 0 || this.same(now) < this.segment.length)) {
         this.rewind();
-        return yield* this.repair(older);
+        return void (yield* this.repair(older));
       }
       if (this.receipts.length === 0) {
         const beside = rotatedFiles(this.path);
@@ -520,27 +539,29 @@ export class LogWriter {
         const others = older.length === 0 && this.tree.size > 0 ? [] : beside.filter((f) => surelyOurs(f) && f.ino !== this.ino && !named.includes(f)).sort(byAge);
         const between = others.filter((f) => named.some((n) => later(f, n)) && readable(f.path).length > 0);
         if (between.length > 0) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${between.map((f) => quoted(basename(f.path))).join(", ")} came in between, going by ${between.length === 1 ? "its name, and wasn't" : "their names, and weren't"} named. Give every older file, oldest first. If ${between.length === 1 ? "it isn't part of the log, move it" : "they aren't part of the log, move them"} to another folder first. Nothing was sent.`);
+        const apart = others.map((f) => ({ ...readFile(statSync(f.path, { bigint: true }), 0, 0), apart: true }));
         if (others.length > 0) this.onNotice(`${others.map((f) => quoted(basename(f.path))).join(", ")} ${others.length === 1 ? "isn't" : "aren't"} part of this record: it begins with ${quoted(basename(older[0] ?? this.path))}. An older file can only be taken in now, before the first receipt, with --rotated.`);
         yield* this.tree.replace(new HashList()); // nothing vouched for what a stopped process left
         this.place.start = 0;
-        this.place.starts = [];
-        const files: Entries[] = [];
-        for (const f of older) files.push((yield* entriesOf(f, true)).hashes);
+        this.place.read = apart;
+        this.settled(older);
+        const files: { e: Entries; st: BigIntStats }[] = [];
+        for (const f of older) files.push({ st: statSync(f, { bigint: true }), e: (yield* entriesOf(f, true)).hashes });
         const all = new Entries();
-        for (const f of [...files, now]) all.append(f);
+        for (const e of [...files.map((f) => f.e), now]) all.append(e);
         this.canRead(all, 1);
-        for (const f of files) {
-          yield* this.add(f);
-          this.endFile();
+        for (const { e, st } of files) {
+          yield* this.add(e);
+          this.endFile(st);
         }
       }
       yield* this.goOnIn(now);
     } else {
-      yield* this.afterGap(now, older, since);
+      yield* this.afterGap(now, older, since, last);
       this.tellLate(since);
     }
     this.place.file = this.id;
-    this.place.next = this.place.next.slice(0, this.next.length);
+    this.place.next = this.place.next.slice(0, this.unread.length + this.next.length);
     this.place.comparedAll = Date.now();
     this.save();
   }
@@ -556,10 +577,10 @@ export class LogWriter {
     if (old === undefined || !stillWritten(old.path)) return undefined;
     if (!last) throw new NotNow("", HELD_MS);
     const fd = openSync(old.path, "r");
+    this.unseen = files.some((f) => f.name.how === old.name.how && f !== old && !next.includes(f.id) && !this.place.read.some((r) => r.id === f.id) && f.mtime >= this.since);
     // Those that were seen in between.
-    const between = files.filter((f) => next.includes(f.id)).sort((a, b) => next.indexOf(a.id) - next.indexOf(b.id));
-    this.next = between.map((f) => ({ fd: openSync(f.path, "r"), ino: f.ino, before: "rotated", at: clock() }));
-    this.place.next = between.map((f) => f.id);
+    const packed = this.packed(files);
+    this.stayAt(next.flatMap((id) => files.find((f) => f.id === id) ?? (packed.includes(id) ? { path: ".gz", id } : [])));
     return fd;
   }
 
@@ -573,33 +594,71 @@ export class LogWriter {
     return true;
   }
 
+  // Whether the log goes on although its files aren't what is kept here: the witness itself signed for them
+  // as they are, for the first entry that differs too. Then another version of the log was in their place
+  // for a while, an older backup for example, and what is kept came from that.
+  // Undefined: not known yet, since they were put there a moment ago.
+  private async putRight(e: unknown, older: readonly string[]): Promise<boolean | undefined> {
+    if (!(e instanceof WitnessLogError) || ![EXIT.changed, EXIT.shorter].includes(e.exit as 10) || this.next.length > 0 || this.fd < 0) return false;
+    const { kid, sessionId } = this.identity;
+    const all: WitnessReceipt[] = [];
+    try {
+      await this.learnKeys();
+      for await (const page of receiptPages(this.witness.url, kid, sessionId)) all.push(...(page as WitnessReceipt[]));
+    } catch (no) {
+      if (!(no instanceof NoList)) throw no;
+      throw new WitnessLogError(e.exit, `${e.message}\nThe witness couldn't be asked whether it signed for the log as it is now. If you have put the right file back, run this again when it can be reached.`);
+    }
+    if (all.some((r) => receiptFault(r, this.identity, this.witness) !== null || r["fork"] === "true")) return false;
+    this.rewind();
+    const was = keptContents(this.dir);
+    return inSlices(this.repair(older, all.filter((r) => !this.receipts.some((x) => x["signature"] === r["signature"])), (now, n) => {
+      const same = now.sameUpTo(was);
+      if (n <= same) return false;
+      this.onNotice(`${quoted(this.path)} is what the witness signed for: its receipts fit entries 1 to ${n} as they are now. What was kept here of entry ${same + 1} and later came from another version of the file, such as an older backup, and was replaced. The same record goes on.`);
+      return true;
+    })).catch((no: unknown) => {
+      if (no instanceof WitnessLogError) return no instanceof NotNow ? undefined : false;
+      throw no;
+    });
+  }
+
   // The hashes kept here are damaged or lost, or older than the log. The log's own files replace
-  // them, if they are what the receipts say: those that are named, or that stand beside it.
-  private *repair(older: readonly string[]): Work<void> {
+  // them, if they are what the receipts say: those that are named, or that stand beside it. `more`: what the
+  // witness lists beyond those kept here. `may` is asked before anything is replaced, with the entries and
+  // the last one that has a receipt.
+  private *repair(older: readonly string[], more: readonly WitnessReceipt[] = [], may: (now: HashList, n: number) => boolean = () => true): Work<boolean> {
+    const receipts = [...this.receipts, ...more];
     const now = yield* this.whole();
     const beside = byName(this.path, oneOfEach(rotatedFiles(this.path).filter((f) => surelyOurs(f) && f.ino !== this.ino).map((f) => f.path)));
     let alone: LogTree | undefined;
     for (const files of older.length > 0 || beside === null ? [older] : [[], beside]) {
+      this.settled(files);
       const read = new Entries();
-      const starts: number[] = [];
+      const ended: ReadFile[] = [];
       for (const f of files) {
-        starts.push(read.length);
+        const st = statSync(f, { bigint: true });
+        const from = read.length;
         read.append((yield* entriesOf(f, true)).hashes);
+        ended.push(readFile(st, from, read.length));
       }
       const start = read.length;
       read.append(now);
       const all = this.toItsEnd(this.canRead(read, 1), 1);
       const t = new LogTree();
       yield* sealInto(t, all, this.salts);
-      if (this.receipts.length === 0 || !this.receipts.every((r) => heldBy(t, r))) {
+      if (receipts.length === 0 || !receipts.every((r) => heldBy(t, r))) {
         if (files.length === 0) alone = t;
         continue;
       }
+      if (!may(all, Math.max(...receipts.map(countOf)))) return false;
       yield* this.tree.replace(all);
       for (const r of this.receipts) this.fits(r);
       this.standOn();
-      this.place = { ...this.place, start, ...(files.length > 0 ? { starts } : {}), file: this.id, next: [], comparedAll: Date.now() };
-      return this.save();
+      this.place = { ...this.place, start, ...(files.length > 0 ? { read: ended } : {}), file: this.id, next: [], comparedAll: Date.now() };
+      for (const r of more) this.takeIn(r);
+      this.save();
+      return true;
     }
     if (this.place.start === 0 && alone !== undefined) for (const r of this.receipts) this.fits(r, true, alone);
     throw new WitnessLogError(EXIT.unreadable, `${quoted(join(this.dir, "leaves"))} is damaged. Run once with every older file of the log: --rotated <file>, oldest first.`);
@@ -644,30 +703,42 @@ export class LogWriter {
 
   // Goes on after a time in which nothing watched the log. `now` are the entries of the
   // file that is at its path.
-  private *afterGap(now: Entries, older: readonly string[], since: bigint): Work<void> {
+  private *afterGap(now: Entries, older: readonly string[], since: bigint, last: boolean): Work<void> {
     const same = this.same(now);
     const seg = this.segment;
     const sameFile = this.place.file === this.id;
     const goesOn = sameFile && same === seg.length;
-    const files = rotatedFiles(this.path).filter((f) => f.ino !== this.ino);
-    const beside = this.beside(files);
+    const all = rotatedFiles(this.path);
+    const beside = this.beside(all.filter((f) => f.ino !== this.ino));
     // Beside the same file, only a program that copies the log and empties it can have put a new part.
     const copied = (f: Rotated): boolean => (surelyOurs(f) || beside.files.some((g) => g.name.how === f.name.how && beside.onRecordAs(g.path) !== null)) && BigInt(f.id.split(".")[1]!) >= since && beside.begins(f) && beside.isNew(f);
-    if (older.length === 0 && goesOn && !beside.files.some(copied)) return yield* this.add(now.slice(same));
+    if (older.length === 0 && goesOn && (all.some((f) => f.ino === this.ino) || !beside.files.some(copied))) return yield* this.add(now.slice(same));
     const readings = yield* beside.readings(now, sameFile, this.place.file, this.place.next, since);
-    if (older.length > 0) return yield* this.takeNamed(beside, older, readings, now);
+    if (older.length > 0) return yield* this.takeNamed(beside, older, readings, now, last);
     const [r, ...more] = readings;
     if (r === undefined) {
-      this.mayBeIn(files, beside);
+      this.mayBeIn(beside.files, beside);
       this.differs(now);
     }
     if (more.length > 0) this.unsure(beside, readings, now);
     const copies = beside.files.filter((f) => !r.fresh.includes(f) && copied(f)).map((f) => quoted(basename(f.path)));
     if ((sameFile || r.byId) && copies.length > 0) this.onNotice(`${copies.join(", ")} came since the last run and says what the log's newest file begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
-    if (r.fresh.length === 0) return yield* this.add(now.slice(same));
+    if (r.fresh.length === 0) {
+      const empty = seg.length === 0 && !sameFile ? all.find((f) => f.id === this.place.file) : undefined;
+      if (empty !== undefined) this.endFile(statSync(empty.path, { bigint: true }));
+      return yield* this.add(now.slice(same));
+    }
     if (!r.byId && (seg.length === 0 || this.looksEdited(now))) this.unsure(beside, readings, now);
-    if (r.fresh.slice(1).some((f) => !this.place.next.includes(f.id))) this.unsure(beside, readings, now);
-    yield* this.goOnWith(r.fresh.map((f) => f.path), now);
+    // Those that came between were seen, or packed since: as many as aren't there any more.
+    const strange = r.fresh.slice(1).filter((f) => !this.place.next.includes(f.id));
+    if (strange.length > this.packed(all).length || strange.some((f) => !f.path.endsWith(".gz"))) this.unsure(beside, readings, now);
+    yield* this.goOnWith(r.fresh.map((f) => f.path), now, last);
+  }
+
+  // Of the files that were seen after the one read last, those that nothing here has the ID of.
+  private packed(files: readonly Rotated[]): string[] {
+    const now = statSync(this.path, { bigint: true, throwIfNoEntry: false });
+    return this.place.next.filter((id) => !files.some((f) => f.id === id) && (now === undefined || fileId(now) !== id));
   }
 
   // When the record was written last.
@@ -677,14 +748,20 @@ export class LogWriter {
 
   // Older files that are on record, and got more lines since.
   private tellLate(since: bigint): void {
-    const beside = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== this.ino && f.mtime >= since));
-    for (const f of beside.files) if (beside.onRecordAs(f.path)?.late === true) this.onNotice(lateText(quoted(basename(f.path)), this.path));
+    const beside = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== this.ino));
+    for (const f of beside.files.filter((g) => g.mtime >= since)) {
+      const record = beside.recordOf(f);
+      if (record !== null) record.time = String(f.mtime);
+      if (beside.onRecordAs(f.path)?.late === true) this.onNotice(lateText(quoted(basename(f.path)), this.path));
+    }
   }
 
   private beside(files: readonly Rotated[]): Beside {
     const { size } = this.tree;
-    const { start, starts, here, written, alone } = this.place;
-    return new Beside({ size, start, starts, here, written: written === undefined ? undefined : BigInt(written), alone: alone === true, contents: (from, to) => this.tree.contents(from, to), canRead: (e, first) => this.canRead(e, first) }, files);
+    const { start, file, here, written, alone } = this.place;
+    // One that is emptied in place is the same file again.
+    const read = this.place.read.map((r) => (r.id === file ? { ...r, id: "" } : r));
+    return new Beside({ size, start, read, here, written: written === undefined ? undefined : BigInt(written), alone: alone === true, contents: (from, to) => this.tree.contents(from, to), canRead: (e, first) => this.canRead(e, first) }, files);
   }
 
   // Refuses files with --rotated that can't be meant.
@@ -713,26 +790,29 @@ export class LogWriter {
 
   // Takes in the files that somebody named, oldest first. Those that are on record already say
   // where the others belong, and nothing else.
-  private *takeNamed(beside: Beside, older: readonly string[], readings: readonly Reading[], now: Entries): Work<void> {
-    const paths = older.map((f) => beside.plain(resolve(f))).filter((f, i, all) => all.indexOf(f) === i && beside.entries({ path: f })?.length !== 0);
-    for (const f of paths) if (beside.entries({ path: f }) === null) yield* entriesOf(f, true); // says why
+  private *takeNamed(beside: Beside, older: readonly string[], readings: readonly Reading[], now: Entries, last: boolean): Work<void> {
+    const named = older.map((f) => beside.plain(resolve(f))).filter((f, i, all) => all.indexOf(f) === i && beside.entries({ path: f })?.length !== 0);
+    for (const f of named) if (beside.entries({ path: f }) === null) yield* entriesOf(f, true); // says why
+    const own = named.filter((path) => beside.recordOf({ path })?.apart === undefined && beside.recordOf({ path }) !== null);
+    const paths = named.filter((f) => !own.includes(f));
     const place = beside.placeOf(paths, now);
     const fresh = paths.slice(place ?? 0);
     const agreed = readings.find((r) => r.fresh.length === fresh.length && r.fresh.every((f, i) => f.path === fresh[i]));
     if (agreed === undefined) this.checkOrder(older);
     if (this.place.file === this.id && agreed === undefined && fresh.length > 0 && this.same(now) === this.segment.length) throw new WitnessLogError(EXIT.usage, `NOT DONE: the log's file is still the one that was read last, so nothing came between that ${quoted(basename(fresh[0]!))} could hold. Nothing was sent. Run it without --rotated.`);
     if (place == null) {
-      const known = paths.map((f) => ({ f, on: beside.onRecordAs(f) })).filter((x) => x.on !== null);
-      if (known.length === 0) return yield* this.goOnWith(paths, now); // says how it differs
-      const { f, on } = known.at(-1)!;
+      const said = named.map((f) => ({ f, on: beside.onRecordAs(f) })).filter((x) => x.on !== null);
+      if (said.length === 0) return yield* this.goOnWith(paths, now, last); // says how it differs
+      const { f, on } = said.at(-1)!;
       const all = `Name every file that the log has had, from entry 1 on, oldest first, also one that isn't beside it any more.`;
       throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(basename(f))} says what is on record as ${on!.from === on!.to ? `entry ${on!.from}` : `entries ${on!.from} to ${on!.to}`}${on!.late ? ", and lines that were added to it later, which can't be put on record any more" : ""}. ${place === null ? `It isn't certain whether it is that file or a later one. ${all}` : "Leave it out, and name those that came after it, oldest first."} Nothing was sent.`);
     }
-    const last = beside.files.find((f) => f.path === (fresh[0] ?? paths.at(-1)));
-    const left = last === undefined ? [] : this.leftOut(beside, last, [...paths, ...(agreed?.known ?? []).map((f) => f.path)]);
+    const first = beside.files.find((f) => f.path === (fresh[0] ?? named.at(-1)));
+    const left = first === undefined ? [] : this.leftOut(beside, first, [...named, ...(agreed?.known ?? []).map((f) => f.path)]);
     if (left.length > 0) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${left.map((f) => quoted(basename(f.path))).join(", ")} came in between and ${left.length === 1 ? "wasn't" : "weren't"} named. Give every older file, oldest first. If ${left.length === 1 ? "it isn't" : "they aren't"} part of the record, move ${left.length === 1 ? "it" : "them"} to another folder first.`);
-    if (place > 0) this.onNotice(`${paths.slice(0, place).map((f) => quoted(basename(f))).join(", ")} ${place === 1 ? "is" : "are"} on record already, and nothing was added from ${place === 1 ? "it" : "them"}.`);
-    if (fresh.length > 0) return yield* this.goOnWith(fresh, now);
+    const known = named.filter((f) => own.includes(f) || paths.indexOf(f) < place);
+    if (known.length > 0) this.onNotice(`${known.map((f) => quoted(basename(f))).join(", ")} ${known.length === 1 ? "is" : "are"} on record already, and nothing was added from ${known.length === 1 ? "it" : "them"}.`);
+    if (fresh.length > 0) return yield* this.goOnWith(fresh, now, last);
     yield* this.add(now.slice(this.same(now)));
   }
 
@@ -741,7 +821,7 @@ export class LogWriter {
   // were written since the record was.
   private leftOut(beside: Beside, last: Rotated, but: readonly string[]): Rotated[] {
     const missed = (f: Rotated): boolean => last.id !== this.place.file && later(last, f) && beside.missed(f);
-    return beside.files.filter((f) => surelyOurs(f) && (later(f, last) || missed(f)) && !but.includes(f.path) && beside.entries(f)?.length !== 0).sort(byAge);
+    return beside.files.filter((f) => surelyOurs(f) && (later(f, last) || missed(f)) && !but.includes(f.path) && beside.recordOf(f) === null && beside.entries(f)?.length !== 0).sort(byAge);
   }
 
   // Asks whoever runs the log which of these is so. Each command brings about just what it is for.
@@ -750,7 +830,7 @@ export class LogWriter {
     const names = [...new Map(readings.flatMap((r) => r.fresh).map((f) => [f.path, f])).values()].sort(byAge).map((f) => quoted(shown(f.path))).join(", ");
     const log = `chirindo witness ${inCommand(this.path)}`;
     const command = (r: Reading): string | undefined =>
-      [r.fresh, [...r.known, ...r.fresh]].map((l) => l.map((f) => f.path)).filter((l) => beside.placeOf(l, now) === l.length - r.fresh.length).map((l) => `${log} ${l.map((f) => `--rotated ${inCommand(join(dirname(this.path), shown(f)))}`).join(" ")}`)[0];
+      [r.fresh, [...r.known.filter((f) => beside.recordOf(f) === null), ...r.fresh]].map((l) => l.map((f) => f.path)).filter((l) => beside.placeOf(l, now) === l.length - r.fresh.length).map((l) => `${log} ${l.map((f) => `--rotated ${inCommand(join(dirname(this.path), shown(f)))}`).join(" ")}`)[0];
     // A packed one that stands beside its plain one goes with it, or it would be asked about next.
     const list = (files: readonly Rotated[], twins = true): string => files.flatMap((f) => [f.path, ...(twins && existsSync(`${f.path}.gz`) ? [`${f.path}.gz`] : [])]).map((f) => quoted(shown(f))).join(", ");
     // Never left out by a command alone: whoever forgot one would lose what it holds.
@@ -773,42 +853,64 @@ export class LogWriter {
     throw new WitnessLogError(EXIT.usage, `${head} Run once what is true. A wrong answer can't be taken back, so ask somebody who knows if you don't:\n${lines.join("\n")}`);
   }
 
-  // Takes in the rest of these files, the first of which was being read, and then the
-  // current file as a new one.
-  private *goOnWith(files: readonly string[], now: Entries): Work<void> {
-    let left = this.segment.length;
+  // The current file is an older one, and these came after it.
+  private stayAt(after: readonly { path: string; id: string }[]): void {
+    this.behind = true;
+    const plain = after.filter((f) => !f.path.endsWith(".gz"));
+    this.next = plain.map((f) => ({ fd: openSync(f.path, "r"), ino: BigInt(f.id.split(".")[0]!), before: "rotated", at: clock() }));
+    this.unread = after.filter((f) => !plain.includes(f)).map((f) => f.id);
+    this.place.next = after.map((f) => f.id);
+  }
+
+  // Before anything that comes after them goes on record.
+  private settled(files: readonly string[]): void {
     const open = files.find(stillWritten);
     if (open !== undefined) throw new NotNow(`NOT DONE: the log was rotated a moment ago, and a program may still write to ${quoted(open)}. Nothing was sent. Run this again in a moment. If it stays so, make that program reopen its log, or restart it.`, HELD_MS);
+  }
+
+  // Takes in the rest of these files, the first of which was being read, and then the
+  // current file as a new one. `last`: up to the first one that a program still has open, and stays there.
+  private *goOnWith(files: readonly string[], now: Entries, last: boolean): Work<void> {
+    let left = this.segment.length;
+    if (!last) this.settled(files);
+    const held = files.findIndex(stillWritten);
     const after = this.next.length > 0 ? this.place.next : [];
-    const ids = files.map((f) => fileId(statSync(f, { bigint: true })));
+    const stats = files.map((f) => statSync(f, { bigint: true }));
+    const ids = stats.map(fileId);
+    const here = this.id;
     for (const [i, f] of files.entries()) {
-      const { hashes } = yield* entriesOf(f, true);
+      if (i === held) {
+        closeSync(this.fd);
+        this.openFile(openSync(f, "r"));
+      }
+      const hashes = i === held ? yield* this.whole() : (yield* entriesOf(f, true)).hashes;
       const ok = left === 0 ? 0 : this.same(hashes);
       if (ok < left) {
         if (ok === 0) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(f)} isn't the file that holds the log's entries from number ${this.place.start + 1} on. Nothing was sent.`);
         throw new WitnessLogError(EXIT.changed, `CHANGED: ${quoted(f)} should go on from entry ${this.place.start + 1}, and it differs from entry ${this.place.start + ok + 1} on. Nothing was sent.`);
       }
       if (i > 0) {
-        this.endFile();
+        this.endFile(stats[i - 1]!);
         this.place.file = ids[i]!;
-        this.place.next = [...ids.slice(i + 1), this.id, ...after];
+        this.place.next = [...ids.slice(i + 1), here, ...after];
         this.save(true, [files[i - 1]!, f]); // as in newFile
       }
       left = 0;
       yield* this.add(hashes.slice(ok));
+      if (i === held) return this.stayAt(files.slice(i + 1).map((path, k) => ({ path, id: ids[i + 1 + k]! })));
     }
     this.place.next = after;
-    yield* this.newFile(now, files.map((f) => `${quoted(basename(f))} read to the end`).join(", "), "");
+    yield* this.newFile(now, stats.at(-1)!, files.map((f) => `${quoted(basename(f))} read to the end`).join(", "), "");
   }
 
-  // What comes now is another file's.
-  private endFile(): void {
-    if (this.tree.size > this.place.start) this.place.starts.push(this.place.start);
+  // What comes now is another file's than this one.
+  private endFile(was: BigIntStats): void {
+    this.place.read.push(readFile(was, this.place.start, this.tree.size));
     this.place.start = this.tree.size;
   }
 
-  private *newFile(now: Entries, how: string, ending: string): Work<void> {
-    this.endFile();
+  private *newFile(now: Entries, was: BigIntStats, how: string, ending: string): Work<void> {
+    this.endFile(was);
     this.place.file = this.id;
     const next = this.tree.size + 1;
     this.save(true); // before its entries: they must not be taken for the last file's
@@ -922,7 +1024,7 @@ export class LogWriter {
   // Notes where each file of a rotated log begins, so that newer files can be checked
   // without the older ones.
   private noteFiles(): void {
-    for (const s of [...this.place.starts, this.place.start]) {
+    for (const s of [...startsOf(this.place), this.place.start]) {
       if (s > 0 && s < this.tree.size && !this.kept.hasNoted(s + 1)) this.kept.note(fileLine(this.tree, s + 1, basename(this.path)));
     }
   }
@@ -1045,7 +1147,7 @@ export class LogWriter {
   // Whether another file is at the log's path whose entries aren't on record yet, since the one before
   // may still be written to.
   get rotating(): boolean {
-    return this.next.some((n) => fstatSync(n.fd).size > 0);
+    return this.unseen || this.unread.length > 0 || this.next.some((n) => fstatSync(n.fd).size > 0);
   }
 
   // Why they aren't.
@@ -1094,6 +1196,7 @@ export class LogWriter {
     // One that was saved anew, or deleted, holds nothing of the log any more.
     if (held !== "gone" && graceMs > 0 && !(into && this.next[0]!.before !== "rotated") && this.mayGrow(graceMs)) return;
     if (held === "packing" && fstatSync(this.fd).nlink > 0) this.take();
+    if (this.unread.length > 0) throw new Reopen("A file that came in between was packed. It is read now that nobody writes to the one before it.");
     atOnce(this.replaced());
     if (this.next.length > 0) this.look(graceMs, into);
   }
@@ -1128,6 +1231,7 @@ export class LogWriter {
     const newest = this.next.at(-1) ?? { fd: this.fd, ino: this.ino };
     const st = statSync(this.path, { bigint: true, throwIfNoEntry: false });
     if (st === undefined || st.ino === newest.ino) return; // or moved away and not made again yet
+    if (st.ino === this.ino) return this.takenBack();
     let fd: number;
     try {
       fd = openSync(this.path, "r");
@@ -1139,6 +1243,32 @@ export class LogWriter {
     this.next.push({ fd, ino: seen.ino, before: fateOf(newest.fd, this.path), at: clock() });
     this.place.next.push(fileId(seen));
     this.save();
+  }
+
+  // Somebody undid the rotation: the current file is at the log's path again.
+  private takenBack(): void {
+    if (this.next.some((n) => fstatSync(n.fd).size > 0)) this.onNotice(`${quoted(this.path)} is the file again that it was before the last rotation. What was written to the one in between isn't on record. If it belongs in the log, add it there.`);
+    for (const n of this.next) closeSync(n.fd);
+    this.next = [];
+    this.place.next = [];
+    this.unread = [];
+    this.behind = this.unseen = false;
+    this.save();
+  }
+
+  // The first of the files read to their end after which nothing went on record, and that got more since or is
+  // at the log's path again: what was added to it comes next then. Its place in `read`.
+  private wasLast(size: number): number | undefined {
+    const { read, start, file } = this.place;
+    if (start !== size) return undefined;
+    const at = statSync(this.path, { bigint: true, throwIfNoEntry: false });
+    const files = rotatedFiles(this.path);
+    const i = read.findIndex((r) => {
+      if (r.to !== size || r.apart === true || r.id === file || r.id.endsWith(".0")) return false;
+      const own = files.find((f) => f.id === r.id);
+      return (at !== undefined && fileId(at) === r.id) || (own !== undefined && statSync(own.path).size !== r.size);
+    });
+    return i < 0 ? undefined : i;
   }
 
   private take(): void {
@@ -1214,6 +1344,7 @@ export class LogWriter {
     const now = atOnce(this.whole());
     const seg = this.segment;
     let copy = "";
+    let was = fstatSync(this.fd, { bigint: true });
     if (seg.length > 0) {
       const beside = this.beside(rotatedFiles(this.path));
       const readings = atOnce(beside.readings(null, true, null, [], 0n));
@@ -1221,9 +1352,10 @@ export class LogWriter {
       if (r === undefined) this.differs(now);
       if (more.length > 0 || r.fresh.length > 1 || this.looksEdited(now)) this.unsure(beside, readings, now);
       copy = `${quoted(basename(r.fresh[0]!.path))} read to the end`;
+      was = statSync(r.fresh[0]!.path, { bigint: true });
       atOnce(this.add(beside.entries(r.fresh[0]!)!.slice(seg.length)));
     }
-    atOnce(this.newFile(now, copy, " Lines written while it was copied and emptied may be missing from the record; rotating by rename loses none."));
+    atOnce(this.newFile(now, was, copy, " Lines written while it was copied and emptied may be missing from the record; rotating by rename loses none."));
     this.save();
   }
 
@@ -1231,6 +1363,7 @@ export class LogWriter {
   // has been read to its end. Nothing but those two is read.
   private *replaced(): Work<void> {
     const { fd, before } = this.next.shift()!;
+    this.behind = this.unseen = false;
     this.heldBy = null;
     this.toldHeld = false;
     const from = this.ino;
@@ -1238,20 +1371,24 @@ export class LogWriter {
     const gone = fateOf(this.fd, this.path) === "gone";
     const rest = yield* this.read();
     rest.append(Entries.of(this.splitter.end()));
-    this.old.push({ fd: this.fd, offset: this.offset, until: clock() + WATCH_OLD_MS, told: false, foreign: this.foreign, start: this.place.start, atLine: this.atLine });
+    let was = fstatSync(this.fd, { bigint: true });
+    const old: OldFile = { fd: this.fd, offset: this.offset, until: clock() + WATCH_OLD_MS, told: false, foreign: this.foreign, start: this.place.start, atLine: this.atLine };
+    this.old.push(old);
     this.openFile(fd);
     this.place.next.shift();
     const now = yield* this.whole();
     const kept = gone ? this.keptOf(rest, before === "rotated" ? null : now) : rest.length;
     if (kept < rest.length) this.onNotice(LOST);
     yield* this.add(rest.slice(0, kept));
+    if (this.wasLast(this.tree.size) !== undefined) throw new Reopen(LATE_NEXT);
     const seg = this.segment;
     let packed = false;
     if (gone && seg.length > 0) {
       const beside = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== this.ino));
-      const readings = yield* beside.readings(now, false, null, [], 0n);
+      packed = beside.packedAt(since) !== undefined;
+      const readings = packed ? [] : yield* beside.readings(now, false, null, [], 0n);
       if (readings.length > 1 || (readings[0]?.fresh.length ?? 0) > 1) this.unsure(beside, readings, now);
-      packed = readings[0]?.fresh.length === 1;
+      packed ||= readings[0]?.fresh.length === 1;
       if (!packed && this.same(now) < seg.length) this.mayBeIn(beside.files, beside);
     }
     if (before !== "rotated" && !packed) {
@@ -1269,12 +1406,14 @@ export class LogWriter {
     // seen at the log's path.
     const all = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== this.ino && !this.next.some((n) => n.ino === f.ino)));
     const last = all.files.find((f) => f.ino === from);
-    const { read, missed } = all.since(last, since);
+    const { read, missed } = all.since(last, since, was.birthtimeNs);
     if (missed) {
-      const readings = yield* all.readings(null, false, last?.id ?? null, [], since);
+      const readings = yield* all.readings(null, false, last?.id ?? null, [], was.birthtimeNs || since);
       if (readings.length !== 1 || readings[0]!.fresh.some((f) => f !== read)) this.unsure(all, readings, now, "more than once between two looks at it");
     }
-    yield* this.newFile(now, last === undefined ? "" : `${quoted(basename(last.path))} read to the end`, "");
+    if (last === undefined && read !== undefined) was = statSync(read.path, { bigint: true });
+    yield* this.newFile(now, was, last === undefined ? "" : `${quoted(basename(last.path))} read to the end`, "");
+    old.record = this.place.read.at(-1)!;
     this.save();
   }
 
@@ -1283,17 +1422,27 @@ export class LogWriter {
   private keptOf(rest: Entries, saved: Entries | null): number {
     const all = new HashList(Buffer.concat([this.segment.bytes, rest.bytes]));
     const least = all.length - rest.length;
-    const packed = rotatedFiles(this.path).filter((f) => f.path.endsWith(".gz")).map((f) => readable(f.path));
-    const fit = packed.filter((e) => e.length >= least && e.length > 0 && e.sameUpTo(all) === e.length).map((e) => e.length - least);
-    if (fit.length > 0) return Math.max(...fit);
+    const beside = this.beside(rotatedFiles(this.path));
+    const fits = beside.files.filter((f) => {
+      const e = f.path.endsWith(".gz") && beside.recordOf(f) === null ? beside.entries(f) : null;
+      return e !== null && e.length >= least && e.length > 0 && e.sameUpTo(all) === e.length;
+    });
+    // Those of the next file can say the same. It was packed later.
+    const [first] = fits.sort((a, b) => Number(a.mtime - b.mtime) || byAge(a, b));
+    if (first !== undefined) return beside.entries(first)!.length - least;
     return saved === null ? rest.length : Math.max(0, saved.sameUpTo(all) - least);
   }
 
   private lateLines(): void {
     this.old = this.old.filter((o) => {
-      if (!o.told && fstatSync(o.fd).size > o.offset) {
+      const { size, nlink, mtimeNs } = fstatSync(o.fd, { bigint: true });
+      if (nlink > 0n && o.record !== undefined) {
+        if (size > BigInt(o.offset) && o.record.to === this.tree.size) throw new Reopen(LATE_NEXT);
+        o.record.time = String(mtimeNs); // it is known by that when it is packed
+      }
+      if (!o.told && size > BigInt(o.offset)) {
         o.told = true;
-        this.onNotice(fstatSync(o.fd).nlink === 0 ? LOST : lateText("the older file", this.path));
+        this.onNotice(nlink === 0n ? LOST : lateText("the older file", this.path));
       }
       if (o.foreign || (clock() < o.until && !o.told)) return true;
       closeSync(o.fd);
@@ -1313,7 +1462,7 @@ export class LogWriter {
     this.kept.flush();
     // Its time says up to when no file can have been missed: not while another one waits.
     const state = join(this.dir, "state.json");
-    const at = older !== undefined ? statSync(older[0]).mtimeMs + 1 : this.next.length === 0 ? undefined : statSync(state, { throwIfNoEntry: false })?.mtimeMs;
+    const at = older !== undefined ? statSync(older[0]).mtimeMs + 1 : this.next.length === 0 && !this.behind ? undefined : statSync(state, { throwIfNoEntry: false })?.mtimeMs;
     const { mtimeNs } = older === undefined ? fstatSync(this.fd, { bigint: true }) : statSync(older[1], { bigint: true });
     this.place.written = String(mtimeNs);
     this.place.alone = !rotatedFiles(this.path).some((f) => f.mtime === mtimeNs);
@@ -1544,12 +1693,14 @@ export class LogWriter {
   }
 }
 
+const readFile = (st: BigIntStats, from: number, to: number): ReadFile => ({ id: fileId(st), time: String(st.mtimeNs), size: Number(st.size), from, to });
+
 function heldBy(tree: HashTree, r: WitnessReceipt): boolean {
   return countOf(r) <= tree.size && tagged(tree.root(countOf(r))) === r["last_entry_hash"];
 }
 
 function forked(n: number, path: string): string {
-  return `FORKED: the witness already holds a different record of ${n === 1 ? "entry 1" : `entries 1 to ${n}`} under this log's ID. Two copies of the log are being written, or its key was used elsewhere. Stopped: a log ID belongs to one log in one place. If this is the true one, leave it as it is and go on in a new log that says so: chirindo witness successor --overtaken ${inCommand(path)} <new log>. Give the new ID to whoever has this one's.`;
+  return `FORKED: the witness already holds a different record of ${n === 1 ? "entry 1" : `entries 1 to ${n}`} under this log's ID. Two copies of the log are being written, or its key was used elsewhere. Stopped: a log ID belongs to one log in one place. If an older copy of the log is here, put the newest one in its place and run this again. If this is the true one, leave it as it is and go on in a new log that says so: chirindo witness successor --overtaken ${inCommand(path)} <new log>. Give the new ID to whoever has this one's.`;
 }
 
 export function accountKeyOf(): string | undefined {
@@ -2218,7 +2369,8 @@ export async function openWitnessedLog(path: string, o: OpenOptions = {}): Promi
 export function withEntry(path: string, r: ActionReceipt): ActionReceipt {
   const hash = keptContents(stateDirFor(path), r.entry - 1, r.entry).at(0);
   const bytes = findEntry([path, ...rotatedFiles(path).reverse().map((f) => f.path)], hash);
-  return bytes === null ? r : withText(r, bytes);
+  // One with a carriage return in it is an entry, and no line of text.
+  return bytes === null || bytes.includes(13) ? r : withText(r, bytes);
 }
 
 // Whether a receipt goes on from the ones kept with it, as the witness has to sign them.

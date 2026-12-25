@@ -1,7 +1,7 @@
 // `chirindo witness`: an outside receipt for every entry of any log.
 // src/cli.ts dispatches here; the tests call runWitnessCli in the same process.
 
-import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, relative } from "node:path";
 import { findDuplicateMember, strictJsonParse } from "../vendor/recorder/index.js";
 import type { WitnessReceipt } from "../witness.js";
@@ -12,19 +12,20 @@ import { checkFiles, checkSilence, flagsFor, tooMuchFor, unusable, witnessNamed,
 import { Counted, EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
-import { LogWriter, NOT_RECORDED, NotNow, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, lateText, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
+import { LogWriter, NOT_RECORDED, NotNow, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, lateText, makeLog, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { pause, within } from "./limit.js";
 import { runWitnessMcp } from "./mcp.js";
 import { olderFiles, olderParts } from "./older.js";
 import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLimit, proofFileLogId, readEvidence } from "./prooffile.js";
 import { ProofKeeper, usableProofs } from "./proofs.js";
 import { checkActionReceipt, checkStatement, countOf, fetchAnchor, receiptFault, type ActionReceipt } from "./receipt.js";
-import { conclude, errorText, inCommand, quoted, refusal, refused, type Finding } from "./say.js";
+import { aboutNames, conclude, errorText, inCommand, quoted, refusal, refused, type Finding } from "./say.js";
 import { logIdOf, readingKeyLine, sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
-import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mayGoOn, mayLookInto, mustAgree, mustBeALog, named, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
+import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mayGoOn, mayLookInto, mustAgree, mustBeALog, named, readPlace, realPath, recoveryElsewhere, readStopped, startsOf, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
 import { atOnce, keptEntries } from "./store.js";
 import { succeed } from "./succeed.js";
+import { readPredecessor } from "./successor.js";
 import { tagged } from "./tree.js";
 
 export const WITNESS_BOOLEAN_FLAGS = ["follow", "bitcoin", "offline", "sealed", "whole", "lost-key", "overtaken", "no-limits"] as const;
@@ -202,15 +203,21 @@ export const processIo: WitnessCliIo = {
     new Promise((r) => {
       process.once("SIGINT", () => r());
       process.once("SIGTERM", () => r());
-      process.stdout.once("error", () => r()); // nobody reads it any more
+      process.stdout.on("error", (e: NodeJS.ErrnoException) => void (e.code === "EPIPE" && r())); // nobody reads it any more
     }),
 };
 
 // A reader that goes away, as `| head -1` does, changes nothing in the exit code. An answer that
-// can't be written for another reason, on a full disk for example, never ends with 0.
+// can't be written for another reason, on a full disk for example, never ends with 0, and that is said.
 function keepExitCode(): void {
   let lost = false;
-  for (const s of [process.stdout, process.stderr]) s.on("error", (e: NodeJS.ErrnoException) => void (lost ||= !["EPIPE", "ERR_STREAM_DESTROYED"].includes(e.code ?? "")));
+  for (const s of [process.stdout, process.stderr]) {
+    s.on("error", (e: NodeJS.ErrnoException) => {
+      if (lost || ["EPIPE", "ERR_STREAM_DESTROYED"].includes(e.code ?? "")) return;
+      lost = true;
+      if (s === process.stdout) process.stderr.write(`The output can't be written to where it should go (${e.code ?? e.message}), and is lost. What was done counts all the same: an entry that was recorded is in the log, so don't record it again.\n`);
+    });
+  }
   process.once("exit", () => {
     if (lost && !process.exitCode) process.exitCode = EXIT.unreadable;
   });
@@ -246,7 +253,12 @@ export function jsonText(v: unknown, indent?: number): string {
 }
 
 export async function runWitnessCli(args: WitnessCliArgs, given: WitnessCliIo = processIo): Promise<number> {
-  const io: WitnessCliIo = { ...given, out: (t) => given.out(plain(t)), err: (t) => given.err(plain(t)) };
+  let about: string | null = null;
+  const say = (to: (t: string) => void) => (t: string): void => {
+    about ??= aboutNames(t);
+    to(plain(t));
+  };
+  const io: WitnessCliIo = { ...given, out: say(given.out), err: say(given.err) };
   if (given === processIo) keepExitCode();
   // A program that asked for JSON gets it also when there is nothing to report but this.
   const failed = (exit: number, why: string): number => {
@@ -260,6 +272,8 @@ export async function runWitnessCli(args: WitnessCliArgs, given: WitnessCliIo = 
   } catch (e) {
     if (e instanceof WitnessLogError) return failed(e.exit, e.message);
     return failed(EXIT.usage, wentWrong(e));
+  } finally {
+    if (about !== null) given.err(`${about}\n`);
   }
 }
 
@@ -435,6 +449,7 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
       io.out(`NOTHING TO WITNESS YET: there are no finished entries (an entry ends with a newline).\n${idText(log, path, true)}`);
       return EXIT.ok;
     }
+    if (log.tree.size === 0) io.out(`NOTHING WITNESSED YET.\n${idText(log, path, true)}`);
     const { covered: before, first } = log;
     if (!(await pump.close(ONCE_MS))) {
       if (pump.fatal !== undefined) throw pump.fatal;
@@ -442,15 +457,15 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
       const later = why.error === "pacing" || why.limit !== undefined || why.error === "quota_exceeded";
       throw new WitnessLogError(later ? EXIT.waiting : EXIT.unreachable, `NO RECEIPT: ${sentence(explain(why, log.witness.url))} The log is untouched. It is safe to run this again; one receipt then covers everything.`);
     }
-    const last = log.receipts.reduce((a, b) => (countOf(b) >= countOf(a) ? b : a));
-    io.out(
+    const last = log.receipts.reduce<WitnessReceipt | undefined>((a, b) => (a !== undefined && countOf(b) < countOf(a) ? a : b), undefined);
+    if (last !== undefined) io.out(
       (before === log.covered ? `ALREADY WITNESSED: ${all(log.covered)}, seen ${last["received_at"]}.\n` : `WITNESSED: ${entriesText(log.covered)}, seen ${last["received_at"]}.\n`) +
         idText(log, path, first) +
         (log.unfinished ? "The last line has no newline yet, so it isn't covered.\n" : "") +
         `Entries added after this need a new receipt: run this again, or leave it running with --follow.\n`,
     );
     if (log.rotating) {
-      io.err(`NOT ALL: the entries in ${quoted(basename(path))} aren't among them: ${log.between}. Run this again then.\n`);
+      io.err(`NOT ALL: the entries in ${quoted(basename(path))} aren't on record yet: ${log.between}. Run this again then.\n`);
       return EXIT.waiting;
     }
     await new ProofKeeper(log.dir, log.witness, log.kept, () => log.holdsLock(), (t) => io.err(t + "\n")).step(Date.now(), 5_000).catch(() => {});
@@ -525,7 +540,7 @@ function attempt<T>(f: () => T): T | Error {
 async function follow(path: string, older: readonly string[], witness: WitnessOptions, naming: Naming, io: WitnessCliIo): Promise<number> {
   needKey(stateDirFor(path), witness);
   if (!existsSync(path) && !hasState(stateDirFor(path))) {
-    closeSync(openSync(path, "a", 0o600));
+    makeLog(path);
     io.err(`${quoted(path)} wasn't there, so it was made. Is that the right name?\n`);
   }
   let stop = false;
@@ -535,6 +550,7 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
   let missing = false;
   let trouble = ""; // what passing trouble, a full disk for example, was told last
   let ran = false;
+  const named = [...older]; // until they are taken in
   for (let looks = 0; ; looks++) {
     // Between two files of a rotation the program that writes the log makes the next one:
     // made here, it could belong to the wrong user.
@@ -544,11 +560,11 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
     // A full disk can show here too: then it waits, like one that it meets later.
     const lock = attempt(() => (there ? tryLock(stateDirFor(path)) : null));
     if (there && lock === null && looks === 0 && hasState(stateDirFor(path))) mustAgree(stateDirFor(path), { witness, ...naming });
-    if (there && lock === null && older.length > 0) throw new WitnessLogError(EXIT.usage, "NOT DONE: another process gets this log's receipts, so --rotated can't be used. Stop that one first.");
+    if (there && lock === null && named.length > 0) throw new WitnessLogError(EXIT.usage, "NOT DONE: another process gets this log's receipts, so --rotated can't be used. Stop that one first.");
     if (lock !== null) {
       try {
         if (lock instanceof Error) throw lock;
-        return await watch(path, older, witness, naming, lock, () => stop, io);
+        return await watch(path, named, witness, naming, lock, () => stop, io);
       } catch (e) {
         ran ||= e instanceof Reopen;
         if (existsSync(path) && !(e instanceof NotNow) && (e instanceof WitnessLogError || !ran)) throw e;
@@ -556,7 +572,6 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
         if (!(e instanceof TakenOver) && message !== trouble) io.err(`waiting: ${sentence((trouble = message))} Entries get no receipts until that is over.\n`);
         looks = 0;
       }
-      older = []; // taken in by now
     }
     if (there && looks === 2) io.out("Another process gets this log's receipts. This one waits, and takes over when that one ends. Stop with Ctrl+C.\n");
     await Promise.race([stopped, new Promise((r) => setTimeout(r, TAKE_OVER_MS))]);
@@ -564,8 +579,9 @@ async function follow(path: string, older: readonly string[], witness: WitnessOp
   }
 }
 
-async function watch(path: string, older: readonly string[], witness: WitnessOptions, naming: Naming, lock: Lock, stop: () => boolean, io: WitnessCliIo): Promise<number> {
+async function watch(path: string, older: string[], witness: WitnessOptions, naming: Naming, lock: Lock, stop: () => boolean, io: WitnessCliIo): Promise<number> {
   const log = await LogWriter.open({ path, older, witness, ...naming, lock, daily: true, onNotice: (t) => io.out(t + "\n") });
+  older.length = 0;
   let shown = log.covered;
   const pump = new Pump(log, {
     onCovered: (count, at) => {
@@ -605,6 +621,7 @@ async function watch(path: string, older: readonly string[], witness: WitnessOpt
 // JSON is kept as it was given: parsing and writing it again would round large
 // numbers and drop trailing zeros. Newlines in it can only be white space.
 function lineFor(text: string): string {
+  if (text.trim() === "") throw new WitnessLogError(EXIT.usage, "NOT RECORDED: the entry is empty.");
   let valid = true;
   try {
     JSON.parse(text);
@@ -687,7 +704,7 @@ async function receipt(path: string, entry: number, out: string | undefined, sea
     io.out(`Receipt for entry ${entry} written to ${quoted(out)}. Check it with: chirindo witness verify ${inCommand(out)}${flagsFor(witness)}\n`);
   }
   if (sealed) io.err("Sealed: the entry isn't in it, and nobody can tell from it what the entry says.\n");
-  else if (doc.entry_text === undefined) io.err("The entry itself isn't in it: none of the log's files here has it as text. Hand over its line too: verify takes it with --entry.\n");
+  else if (doc.entry_text === undefined) io.err("The entry itself isn't in it: none of the log's files here has it as one line of text. Hand over its line too: verify takes it with --entry.\n");
   if (a.kind === "none") io.err(`No Bitcoin proof in it: ${a.why}.\n`);
   else if (a.kind === "not_yet" || a.check.claims.length === 0) io.err("No Bitcoin block in it yet. Make it again tomorrow for one that has it.\n");
   return EXIT.ok;
@@ -735,18 +752,21 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   if (!itself) writeOut(out, text, logId, path);
   const parts = olderParts(path);
   const files = [...parts.map((p) => p.path), path];
-  const { start, starts } = readPlace(dir, loadIdentity(dir));
-  const known = (starts[0] ?? start) === 0; // where every older file begins
+  const place = readPlace(dir, loadIdentity(dir));
+  const starts = startsOf(place);
+  const known = (starts[0] ?? place.start) === 0; // where every older file begins
   const gone = starts.length + 1 - files.length;
   const count = new Counted();
   const large = [proofFileLimit(itself ? proofFileFor(path) : out, count), tooMuchFor(countOf(last))];
-  for (const f of files) large.push(await readLog(f, false, true, count).then(() => null, (e: unknown) => (e instanceof TooMuch ? e : null)));
+  let begins: Buffer | undefined;
+  for (const f of files) large.push(await readLog(f, false, true, count).then((l) => ((begins = f === files[0] ? l.first : begins), null), (e: unknown) => (e instanceof TooMuch ? e : null)));
   io.err(
     parts.filter((p) => p.late).map((p) => `${lateText(quoted(p.path), path)}\n`).join("") +
       (a.kind === "none" && !has ? `No Bitcoin proof for the newest receipt now: ${a.why}.\n` : "") +
       `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? ": run this again tomorrow" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
       `Hand over together: ${[...files, itself ? `${path}.witness` : out].map(inCommand).join(", ")}, and the log ID.${!known ? " Older files of the log are missing in this list: name them first." : gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them too, oldest first.` : ""}\n` +
       `Whoever has them checks with: chirindo witness check ${files.map(inCommand).join(" ")} ${idFlag(logId)}${itself ? "" : ` --receipts ${inCommand(out)}`} --bitcoin${flagsFor(witness)}\nWithout the witness: add --offline (exit 7: no fault found; exit 8: none either, but no Bitcoin proof yet after 48 hours).\n` +
+      (begins === undefined || !known || readPredecessor(begins) === null ? "" : "This log goes on from another one: name that one's files too, each with --before, oldest first. Without them a check ends with 5 at best.\n") +
       large.map((l) => (l === null ? "" : `${l.what}. A check stops there unless whoever checks adds --no-limits: tell them so.\n`)).join(""),
   );
   return EXIT.ok;

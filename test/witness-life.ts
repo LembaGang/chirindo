@@ -93,8 +93,12 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
     compress: pick(["", "compress", "compress\ndelaycompress"]),
     dates: rnd(4) === 0,
     create: rnd(2) === 0,
+    stay: false,
   };
   if (how.by === "mv") Object.assign(how, { dates: false, compress: "" });
+  // The programs keep their file open over some rotations. Drawn by itself, so that the other cases stay as they
+  // were. What copies or packs would lose what they write afterwards.
+  how.stay = seed % 3 === 0 && !how.copy && how.compress === "";
   const conf = join(base, "rotate.conf");
 
   let quietly = false;
@@ -161,7 +165,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
         clearTimeout(end);
         const x = e as { code?: unknown; signal?: string } | null;
         const killed = ["SIGKILL", "SIGINT"].includes(x?.signal ?? "") || x?.code === 137; // SIGINT: before the command had begun
-        r({ code: x === null ? 0 : typeof x.code === "number" ? x.code : -1, killed, text: out + err });
+        r({ code: x === null ? 0 : typeof x.code === "number" ? x.code : -1, killed, text: out + err + (x === null || typeof x.code === "number" ? "" : `(ended by ${String(x.signal ?? x.code)})`) });
       });
       const wake = o.env?.["PAUSE_AT"] === undefined ? undefined : setInterval(() => child.kill("SIGCONT"), 500 + rnd(4_000));
       const end = o.killAfter === undefined ? undefined : setTimeout(() => child.kill(o.signal ?? "SIGKILL"), o.killAfter);
@@ -196,13 +200,14 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
     if (how.copy || how.compress === "compress") return quiet(run);
     await run();
     await sleep(rnd(100));
-    await Promise.all(logs.map((l) => l.closed()));
+    if (!how.stay || rnd(4) === 0) await Promise.all(logs.map((l) => l.closed()));
   };
   const ops: Record<string, (l: Log) => Promise<unknown>> = {
     rotate,
     gzip: async (l) => {
       const f = l.files().slice(0, -1).filter((x) => !x.endsWith(".gz") && x !== l.path);
       if (f.length === 0) return;
+      if (how.stay) await l.closed();
       const keep = rnd(3) === 0;
       // logrotate leaves such a file where it is, and gives its number to another one.
       if (how.by === "logrotate" && (keep || how.compress === "")) stay = true;

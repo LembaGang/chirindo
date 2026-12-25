@@ -324,6 +324,24 @@ export function makeFile(path: string, like: Stats | null, mode = 0o600): void {
   }
 }
 
+// A log's private folder, for the user that the log belongs to, or the folder it is in: root may run the
+// first command for it.
+function makeDir(dir: string): void {
+  const folder = dirname(dirname(dir));
+  const log = lstatSync(join(folder, basename(dir)), { throwIfNoEntry: false });
+  for (const d of [dirname(dir), dir]) {
+    if (existsSync(d)) continue;
+    mkdirSync(d, { recursive: true, mode: 0o700 });
+    if (process.geteuid?.() !== 0) continue;
+    const fd = openSync(d, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      belongTo(fd, log?.isFile() === true ? log : statSync(folder));
+    } finally {
+      closeSync(fd);
+    }
+  }
+}
+
 export function loadIdentity(dir: string): Identity {
   const path = file(dir, "key.json");
   const o = readJson(path);
@@ -529,7 +547,7 @@ function make(o: Start, k: NewKeys): { identity: Identity; created: boolean } {
     throw new WitnessLogError(EXIT.unreadable, `NOT DONE: --id says ${quoted(o.expect)}, and ${quoted(dir)}, which held that log's key, isn't there. Going on would start another record. Bring the folder back.`);
   }
   const id: Identity = { kid: header.kid, sessionId: sessionIdOf(header), logId, header, privateKey: k.privateKey, salts: new SaltSource([wholeTree(k.readingKey)]), erased: new Map(), witness: o.choice ?? HEADLESS_ORACLE, ...(k.secretName === undefined ? {} : { secretName: k.secretName }), ...(o.before === undefined ? {} : { before: o.before }) };
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makeDir(dir);
   const { key, file: to } = k.recovery;
   if (key !== undefined && to !== undefined) {
     const doc = { note: "A recovery key of witnessed logs. Whoever holds it can say which log goes on from them. Keep it away from the logs and from every agent.", made_for: logId, jwk: key.export({ format: "jwk" }) };
@@ -619,8 +637,8 @@ export interface Place {
   // Files seen at the log's path since, oldest first: the current one isn't read to its
   // end yet.
   next: string[];
-  // Where the files before the current one start, oldest first; the last thousand.
-  starts: number[];
+  // The files that were read to their end before the current one, oldest first; the last thousand.
+  read: ReadFile[];
   // How far the log, the receipts and the hashes beside them were found to agree. It
   // counts only with a MAC under the log's own key: whoever edits the log and this file
   // without that key makes the whole log be compared again.
@@ -636,6 +654,21 @@ export interface Place {
   alone?: boolean | undefined; // no older file had the same one
 }
 
+// What is on record of a file that isn't the current one any more.
+export interface ReadFile {
+  id: string;
+  time: string; // when it was written last, in nanoseconds
+  size: number; // in bytes, as it was read
+  from: number; // the entries before it, and up to its end: as many when it was empty
+  to: number;
+  apart?: boolean; // it isn't part of the record, and stood there when that began
+}
+
+const isReadFile = (r: ReadFile | null): boolean => typeof r?.id === "string" && /^-?\d{1,20}$/.test(r.time) && [r.size, r.from, r.to].every((n) => Number.isSafeInteger(n) && n >= 0);
+
+// Where the files before the current one begin.
+export const startsOf = ({ read }: Pick<Place, "read">): number[] => read.filter((r) => r.to > r.from).map((r) => r.from);
+
 export interface Sealed {
   entries: number;
   root: string;
@@ -644,7 +677,7 @@ export interface Sealed {
 }
 
 export function readPlace(dir: string, id?: Identity): Place {
-  const none = { start: 0, file: null, next: [], starts: [], askedAll: 0, comparedAll: 0, here: false };
+  const none = { start: 0, file: null, next: [], read: [], askedAll: 0, comparedAll: 0, here: false };
   const path = file(dir, "state.json");
   if (!existsSync(path)) return none;
   let all: Record<string, unknown>;
@@ -658,12 +691,13 @@ export function readPlace(dir: string, id?: Identity): Place {
   const n = o["segment_start"];
   if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return none;
   const place = { start: n, file: typeof o["file"] === "string" ? o["file"] : null };
-  if (id === undefined || mac !== macOf(id, o)) return { ...place, next: [], starts: [], askedAll: 0, comparedAll: 0, here: false };
-  return { ...place, next: o["next"] as string[], starts: o["starts"] as number[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number, here: o["folder"] === folderId(dir), written: o["written"] as string | undefined, alone: o["alone"] as boolean | undefined };
+  // Whoever hands over this folder has the key for the MAC too.
+  if (id === undefined || mac !== macOf(id, o) || !Array.isArray(o["next"]) || !Array.isArray(o["read"]) || !o["read"].every(isReadFile)) return { ...place, next: [], read: [], askedAll: 0, comparedAll: 0, here: false };
+  return { ...place, next: o["next"] as string[], read: o["read"] as ReadFile[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number, here: o["folder"] === folderId(dir), written: o["written"] as string | undefined, alone: o["alone"] as boolean | undefined };
 }
 
 export function writePlace(dir: string, id: Identity, p: Place): void {
-  const o = { segment_start: p.start, file: p.file, next: p.next, starts: p.starts.slice(-1000), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll, folder: folderId(dir), written: p.written, alone: p.alone };
+  const o = { segment_start: p.start, file: p.file, next: p.next, read: p.read.slice(-1000), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll, folder: folderId(dir), written: p.written, alone: p.alone };
   replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n", true);
 }
 
@@ -882,7 +916,7 @@ function keepsOwners(dir: string, fd: number): void {
 
 // The lock, or null while another process holds it.
 export function tryLock(dir: string): Lock | null {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makeDir(dir);
   const path = file(dir, "lock");
   const token = randomUUID();
   const mine = `${process.pid} ${token} ${here()} ${startOf(process.pid)}`;

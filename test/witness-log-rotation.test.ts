@@ -451,12 +451,11 @@ describe("which files belong to a log, after a gap", () => {
     expect(await checks(id, [`${log}.1`, `${log}.2`])).toBe(0);
   });
   it("a file from before the record that comes after the newest one by its number is asked about with both answers", async () => {
-    writeFileSync(`${log}.1`, "old\n");
     writeFileSync(log, "one\n");
     await run([log]);
     const id = (await run(["id", log])).out.trim();
     await pause(20);
-    utimesSync(`${log}.1`, new Date(), new Date());
+    writeFileSync(`${log}.1`, "old\n");
     renameSync(log, `${log}.2`);
     writeFileSync(log, "two\n");
     const r = await run([log]);
@@ -469,12 +468,24 @@ describe("which files belong to a log, after a gap", () => {
     expect((await run([log], {}, [`${log}.2`])).out).toContain("WITNESSED: 2 entries");
     expect(await checks(id, [`${log}.2`])).toBe(0);
   });
-  it("where it says to move a file away, it names the packed one beside it too", async () => {
+  it("one that was there at the first run and isn't part of the record is never asked about, whatever is written to it", async () => {
     writeFileSync(`${log}.1`, "old\n");
+    writeFileSync(log, "one\n");
+    expect((await run([log])).err).toContain('"agent.log.1" isn\'t part of this record');
+    await pause(20);
+    appendFileSync(`${log}.1`, "one\n");
+    shift();
+    writeFileSync(log, "two\n");
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 0, out: expect.stringContaining("WITNESSED: 2 entries") });
+    expect(r.err).not.toContain("still written");
+    expect((await run([log], {}, [`${log}.2`])).err).not.toContain("is on record already");
+  });
+  it("where it says to move a file away, it names the packed one beside it too", async () => {
     writeFileSync(log, "one\n");
     await run([log]);
     await pause(20);
-    utimesSync(`${log}.1`, new Date(), new Date());
+    writeFileSync(`${log}.1`, "old\n");
     writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(`${log}.1`)));
     renameSync(log, `${log}.2`);
     writeFileSync(log, "two\n");
@@ -561,8 +572,11 @@ describe("which files belong to a log, after a gap", () => {
     shift();
     await pause();
     writeFileSync(log, "three\n");
+    shift();
+    await pause();
+    writeFileSync(log, "four\n");
     expect(await run([log], {}, [`${log}.1`, `${log}.2`])).toMatchObject({ code: 2, err: expect.stringContaining("Name the oldest first") });
-    expect(await run([log], {}, [`${log}.2`])).toMatchObject({ code: 2, err: expect.stringContaining('"agent.log.2" says what is on record as entry 1. Leave it out, and name those that came after it') });
+    expect(await run([log], {}, [`${log}.3`])).toMatchObject({ code: 2, err: expect.stringContaining('"agent.log.3" says what is on record as entry 1. Leave it out, and name those that came after it') });
     writeFileSync(`${log}.2.xz`, "x\n");
     expect(await run([log], {}, [`${log}.2.xz`])).toMatchObject({ code: 2, err: expect.stringContaining("Unpack it first") });
     expect(await run(["check", `${log}.2.xz`, log])).toMatchObject({ code: 2, out: expect.stringContaining("Unpack it first") });
@@ -608,6 +622,23 @@ describe("which files belong to a log, after a gap", () => {
     writeFileSync(log, "two\n");
     expect(() => l.readNew(0)).toThrow(/more than once between two looks at it/);
     l.close();
+  });
+  it("a check of the newest file names all older ones, also when two say the same and the newest was rotated since", async () => {
+    for (const lines of ["start\n", "start\nok\n"]) {
+      writeFileSync(log, lines);
+      await run([log]);
+      const id = (await run(["id", log])).out.trim();
+      shift();
+      writeFileSync(log, lines);
+      await run([log]);
+      shift();
+      writeFileSync(log, "x\n");
+      const r = await run(["check", log]);
+      expect(/All of it: chirindo witness check (\S+) (\S+) (\S+) /.exec(r.err)?.slice(1).map((f) => f.split("/").pop())).toEqual(["agent.log.2", "agent.log.1", "agent.log"]);
+      expect(await checks(id, [`${log}.2`, `${log}.1`])).toBe(5);
+      dir = mkdtempSync(join(root, "t-"));
+      log = join(dir, "agent.log");
+    }
   });
   it("the names that evidence prints are each file once, also when files say the same", async () => {
     writeFileSync(log, "ok\n");

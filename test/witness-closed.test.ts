@@ -2,7 +2,8 @@
 // erasures, by no command and by no process that was open already, and nothing else gets a
 // receipt. `successor` finishes when it is run again.
 
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -205,3 +206,44 @@ it("ending a log once more leaves it ended", async () => {
     expect(await run(["record", log, "x"])).toMatchObject({ code: 2, text: ended });
   }
 }, 30_000);
+
+describe.skipIf(process.platform === "win32")("after successor, as the README says it", () => {
+  const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+  const block = (has: string): string => [...readme.matchAll(/```\n([^`]*)```/g)].map((m) => m[1]!).find((b) => b.includes(has))!;
+  const sh = (commands: string): void => void execFileSync("sh", ["-e", "-c", commands.replaceAll("agent-2.log", "agent-b.log")], { cwd: join(log, "..") });
+
+  it("the new log takes the old one's name, and both check", async () => {
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, "two\n");
+    expect((await run([log])).code).toBe(0);
+    expect((await run(["successor", log, next])).code).toBe(0);
+    const id = (await run(["id", next])).text;
+    sh(block("mkdir -p old/.witness"));
+    expect((await run(["id", log])).text).toBe(id);
+    expect(await run(["record", log, "goes on"])).toMatchObject({ code: 0, text: expect.stringContaining('"entry":2') });
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, "more\n");
+    expect((await run([log])).code).toBe(0);
+    const old = join(log, "..", "old", "agent.log");
+    expect((await run(["check", `${old}.1`, old])).code).toBe(0);
+    let text = "";
+    const say = (t: string): void => void (text += t);
+    const code = await runWitnessCli({ positional: ["check", `${log}.1`, log], flags: new Map(Object.entries({ witness: opts.url, "witness-key": opts.key, "witness-name": opts.name, before: old })), multi: new Map([["before", [`${old}.1`, old]]]) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
+    expect([code, text]).toEqual([5, expect.stringContaining("the old log's last entry says the same")]);
+  });
+
+  it("the old one is deleted, all that successor names; evidence of the new one says what a check ends with", async () => {
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, "two\n");
+    expect((await run([log])).code).toBe(0);
+    const { text } = await run(["successor", log, next]);
+    const named = [.../If the old one has to go, delete all of it: (.*)\. A check of the new one then ends with 5 at best\./.exec(text)![1]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+    expect(named.map((f) => f.split("/").pop())).toEqual(["agent.log.1", "agent.log", "agent.log.witness", "agent.log"]);
+    for (const f of named) rmSync(f, { recursive: true });
+    expect(await run(["check", next])).toMatchObject({ code: 5, text: expect.stringMatching(/^UNCHANGED, but where it comes from is NOT CONFIRMED/) });
+    let e = "";
+    const say = (t: string): void => void (e += t);
+    await runWitnessCli({ positional: ["evidence", next], flags: new Map() }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
+    expect(e).toContain("This log goes on from another one: name that one's files too, each with --before, oldest first. Without them a check ends with 5 at best.");
+  });
+});

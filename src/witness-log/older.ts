@@ -2,7 +2,7 @@ import { relative } from "node:path";
 import { firstOf, readable, rotatedFiles, type Entries } from "./files.js";
 import { look, pause } from "./limit.js";
 import { byAge } from "./rotation.js";
-import { hasState, loadIdentity, readPlace, stateDirFor } from "./state.js";
+import { hasState, loadIdentity, readPlace, startsOf, stateDirFor } from "./state.js";
 import { keptContents, keptEntries } from "./store.js";
 import { HASH, type HashList } from "./tree.js";
 
@@ -24,7 +24,10 @@ export function olderParts(path: string): OlderPart[] {
   const dir = stateDirFor(path);
   if (!hasState(dir)) return [];
   const id = loadIdentity(dir);
-  const { start, starts, file } = readPlace(dir, id);
+  const place = readPlace(dir, id);
+  const { start, file } = place;
+  const starts = startsOf(place);
+  const ids = place.read.filter((r) => r.to > r.from).map((r) => r.id);
   const all = olderBeside(path);
   const parts = starts.map((from, i) => ({ from, to: Math.max(from, starts[i + 1] ?? start) }));
   const erased = id.erased.size > 0;
@@ -40,7 +43,8 @@ export function olderParts(path: string): OlderPart[] {
     if (!all.some((f) => f.hashes.length >= to - from && (first === undefined || erased || f.hashes.has(0, first)))) continue;
     const want = keptContents(dir, from, to);
     const says = all.map((f) => (f.hashes.kept(from + 1, id.erased).sameUpTo(want) === want.length ? f.hashes.length - want.length : -1));
-    const at = says.includes(0) ? says.lastIndexOf(0) : says.reduce((last, more, k) => (more > 0 && all[k]!.id !== file ? k : last), -1);
+    const own = all.findIndex((f, k) => f.id === ids[i] && says[k]! >= 0);
+    const at = own >= 0 ? own : says.includes(0) ? says.lastIndexOf(0) : says.reduce((last, more, k) => (more > 0 && all[k]!.id !== file ? k : last), -1);
     if (at >= 0) out.set(i, { path: take(all, at), late: says[at]! > 0 });
   }
   for (const [i, { from, to }] of parts.entries()) {
@@ -95,10 +99,10 @@ function timesOf({ bytes }: HashList): Map<number, number> {
 export function movedFile(path: string, now: Entries, beside = olderBeside(path)): { path: string; from: number; hashes: HashList } | undefined {
   const dir = stateDirFor(path);
   const id = loadIdentity(dir);
-  const { start } = readPlace(dir, id);
+  const { start, file } = readPlace(dir, id);
   if (!beside.some((f) => f.hashes.length >= keptEntries(dir) - start)) return undefined;
   const want = keptContents(dir, start);
   if (want.length === 0 || now.kept(start + 1, id.erased).sameUpTo(want) > 0) return undefined;
-  const was = beside.map((f) => ({ path: f.path, from: start, hashes: f.hashes.kept(start + 1, id.erased) })).filter((f) => f.hashes.sameUpTo(want) === want.length);
-  return was.length === 1 ? was[0] : undefined;
+  const was = beside.map((f) => ({ path: f.path, id: f.id, from: start, hashes: f.hashes.kept(start + 1, id.erased) })).filter((f) => f.hashes.sameUpTo(want) === want.length);
+  return was.length === 1 ? was[0] : was.find((f) => f.id === file); // two can say the same
 }
