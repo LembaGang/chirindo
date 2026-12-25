@@ -217,7 +217,11 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     }
     if (copies && aside.length > 0) old = [];
     for (const [from, to] of aside) if (!copies) renameSync(from, to);
-    if (waits()) return did.push("waited"), null;
+    if (waits()) {
+      did.push("waited");
+      if (r.code === 5) onRecord();
+      return null;
+    }
     if (r.code !== 0) return `exit ${r.code}: ${r.out}`;
     did.push("witnessed");
     onRecord();

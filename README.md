@@ -230,7 +230,7 @@ that the witness contradicts itself and prints both. A witness from before this 
 that this isn't covered.
 
 <a id="when-a-log-cant-go-on"></a>**When a log can't go on.** The program stops, and asks for no more receipts, when a copy or a thief got ahead under the log's ID (`FORKED`), or when
-the file isn't what was recorded any more (`CHANGED`, `SHORTER`). Put the right file back if you can. If you can't, leave the old log as it is and run `chirindo witness
+the file isn't what was recorded any more (`CHANGED`, `SHORTER`). Put the right file back if you can, and run the same command again: when the witness's receipts fit it, the log goes on, also after an older backup had been in its place. If you can't, leave the old log as it is and run `chirindo witness
 successor --overtaken agent.log agent-2.log`: the new log goes on from the last receipt that the old file still fits. When none fits, start a new log. Either way, give
 the new ID to whoever has the old one.
 
