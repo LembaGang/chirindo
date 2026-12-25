@@ -1625,7 +1625,9 @@ async function goOnFrom(q: CheckRequest, id: LogId, witness: KnownWitness, openi
   const old = paths === undefined || visited.size >= MAX_LOGS ? undefined : await part(seen, () => checkOne({ paths, id: p.logId, witness: q.witness, chosen: q.chosen, offline: q.offline, older: q.older, noLimits: q.noLimits, work: q.work, onWait: q.onWait }, visited), `${BEFORE}${quoted(basename(paths.at(-1)!))}`);
   const list: Listed = old !== undefined ? { rows: old.used ?? [] } : await listOf(witness, oldId, q);
   const receipts = list.trouble !== undefined ? [] : judgeReceipts(witness.history, list.rows.filter((r) => receiptFault(r, oldId, witness) === null) as WitnessReceipt[]).good;
-  if (list.trouble !== undefined) found.push({ ...list.trouble, more: [`Entry 1 says that this log goes on from ${p.logId}, and nothing is known of that one.`] });
+  // Then its receipts may not all have been looked at.
+  if (old !== undefined && isLate()) found.push(stopped(tooLong()));
+  else if (list.trouble !== undefined) found.push({ ...list.trouble, more: [`Entry 1 says that this log goes on from ${p.logId}, and nothing is known of that one.`] });
   else if (receipts.length === 0 && (q.offline === true || old?.exit === EXIT.unreachable)) found.push(notConfirmed(`Entry 1 says that this log goes on from ${p.logId} after its entry ${p.entries}. The witness was not asked about that log.`));
   else {
     const link = checkLink(`${id.kid}/${id.sessionId}`, p, receipts, old === undefined ? undefined : (old.closing ?? null));
@@ -1641,7 +1643,7 @@ async function goOnFrom(q: CheckRequest, id: LogId, witness: KnownWitness, openi
   const [first = "", ...more] = old.text.split("\n");
   // When it is about a log further back, that one is named and not the ones in between.
   const further = first.startsWith(`${old.verdict}, in ${BEFORE}`) ? first.slice(`${old.verdict}, in ${BEFORE}`.length) : first.startsWith(`${old.verdict}, in ${FURTHER}`) ? first.slice(`${old.verdict}, in ${FURTHER}`.length) : null;
-  const where = further !== null ? `${FURTHER}${further}` : `${BEFORE}${quoted(basename(paths!.at(-1)!))}: ${first.slice(old.verdict.length).replace(/^(:|, but)? */, "")}`;
+  const where = further !== null ? `${FURTHER}${further}` : `${BEFORE}${quoted(basename(paths!.at(-1)!))}: ${first.slice(old.verdict.length).replace(/^( to the end:|:|, but)? */, "")}`;
   found.push({ exit: old.exit, verdict: old.verdict, first: `${old.verdict}, in ${where}`, more: more.map((l) => `  ${l}`) });
 }
 
@@ -1699,7 +1701,7 @@ async function notBefore(q: CheckRequest, { paths, logId }: OlderLog, mine: stri
   const r = await part(alone, () => checkOne({ paths, id: logId, witness: q.witness, chosen: q.chosen, offline: q.offline, older: () => [], noLimits: q.noLimits, work: q.work, onWait: q.onWait }, new Set()));
   const [first = "", ...more] = (r?.text ?? alone.found[0]!.first).split("\n");
   const found = [not(EXIT.unreadable, `${name}, which --before names, is the log ${logId}. ${why}, so nothing ties the two together. That log alone reads: ${first}`)];
-  if (r !== undefined && ([EXIT.changed, EXIT.shorter] as number[]).includes(r.exit)) found.push({ exit: r.exit, verdict: r.verdict, first: `${r.verdict}, in ${name}, which --before names: ${first.slice(r.verdict.length).replace(/^(:|,)? */, "")}`, more: more.map((l) => `  ${l}`) });
+  if (r !== undefined && ([EXIT.changed, EXIT.shorter] as number[]).includes(r.exit)) found.push({ exit: r.exit, verdict: r.verdict, first: `${r.verdict}, in ${name}, which --before names: ${first.slice(r.verdict.length).replace(/^( to the end:|:|,)? */, "")}`, more: more.map((l) => `  ${l}`) });
   return found;
 }
 
