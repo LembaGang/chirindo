@@ -10,7 +10,7 @@ import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { filler, noticeLine } from "../src/witness-log/erased.js";
-import { Entries, joined } from "../src/witness-log/files.js";
+import { Counted, Entries, joined, piecesOf } from "../src/witness-log/files.js";
 import { checkKeepers, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { olderFiles } from "../src/witness-log/older.js";
@@ -142,6 +142,19 @@ describe("limits", () => {
     appendFileSync(r.paths[0]!, '"witness.\n'.repeat(60_000));
     over(await check(r), "there are more than 100000 signatures up to this place", 10);
   }, 60_000);
+
+  it("on what is read", async () => {
+    const path = put(fresh(), "agent.log", "refund 1\n");
+    const read = async (limits: boolean): Promise<string> => {
+      const all = new Counted();
+      all.bytes = 2 ** 34 - 8;
+      let out = "";
+      for await (const c of piecesOf(path, limits, all)) out += c.toString();
+      return out;
+    };
+    await expect(read(true)).rejects.toThrow("the files hold more than 16 GB up to this place");
+    expect(await read(false)).toBe("refund 1\n");
+  });
 
   it("on lines and receipts that can't be used", async () => {
     const r = made([texts(1, 5)], [5]);
