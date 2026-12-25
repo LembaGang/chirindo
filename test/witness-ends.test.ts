@@ -247,12 +247,14 @@ describe("work that grew with the square of what was handed over", () => {
 
   it("a private folder whose record of older files is nonsense, signed with its key", async () => {
     const r = made([["x", "y"]], [2]);
+    writeFileSync(r.paths[0]!, "x\nz\n");
+    put(r.dir, "agent.log.1", "q\n");
     const dir = folder(r);
     const id = loadIdentity(dir);
     const good = readPlace(dir, id);
     for (const read of [null, 5, "x", [null], [[]], [{}], [{ id: "1", time: "x", size: 0, from: 0, to: 1 }], [{ id: "1", time: "1", size: 0, from: -1, to: 1e300 }]]) {
       writePlace(dir, id, { ...good, read: Object.assign(read ?? {}, { slice: () => read }) as never });
-      expect(await run(["check", r.paths[0]!]), JSON.stringify(read)).toMatchObject({ code: 0 });
+      expect(await run(["check", r.paths[0]!]), JSON.stringify(read)).toMatchObject({ code: 10, out: expect.stringMatching(/^CHANGED/) });
     }
   });
 
