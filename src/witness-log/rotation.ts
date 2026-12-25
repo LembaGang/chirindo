@@ -60,6 +60,9 @@ const earliest = ({ mtime: t }: Rotated): bigint => t - US - (near(t, 1_000n * U
 // that leaves the time at which it packed.
 const timeKept = (f: Rotated): boolean => !f.path.endsWith(".gz") || f.id.endsWith(".0") || (near(f.mtime, 1_000n * US) ? earliest(f) : f.mtime) < BigInt(f.id.split(".")[1]!);
 
+// Whether that is the very time at which a file was written last, as gzip keeps it.
+const isAt = (f: Rotated, t: bigint): boolean => !near(f.mtime, 1_000n * US) && abs(f.mtime - t) <= US;
+
 // Whether the first is the newer one by its name and by its time.
 export const wrongWay = (a: Rotated, b: Rotated): boolean => later(a, b) && a.mtime > latest(b);
 
@@ -113,7 +116,7 @@ export class Beside {
   // Not one that has an ID, since that would be on record, nor by a time that a packer cut: two files that
   // say the same can share that.
   private byTime(f: Rotated): ReadFile | null {
-    const fits = (g: Rotated, r: ReadFile): boolean => !near(g.mtime, 1_000n * US) && abs(g.mtime - BigInt(r.time)) <= US && this.beginsLike(g, r);
+    const fits = (g: Rotated, r: ReadFile): boolean => isAt(g, BigInt(r.time)) && this.beginsLike(g, r);
     const own = this.parts.filter((r) => fits(f, r) && !this.files.some((g) => isOwn(g, r)));
     if (own.length === 0 || (this.on.here && !f.path.endsWith(".gz") && !f.id.endsWith(".0"))) return null;
     const alike = this.files.filter((g) => !this.on.read.some((r) => isOwn(g, r)) && own.some((r) => fits(g, r))).sort(byAge);
@@ -253,6 +256,11 @@ export class Beside {
   // Whether a file isn't on record though it was written since the record was, or can't be read.
   missed(f: Rotated): boolean {
     return this.wasSince(f) && (this.entries(f) === null || this.isNew(f));
+  }
+
+  // The file into which the one that was read last was packed, written last at `at`.
+  packedAt(at: bigint): Rotated | undefined {
+    return this.files.find((f) => f.path.endsWith(".gz") && isAt(f, at) && this.entries(f) !== null && this.asNext(this.entries(f)!).bytes.equals(this.current.bytes));
   }
 
   // The file that was read last, made at `born` (0 when that isn't known) and written last at `at`: `last`,

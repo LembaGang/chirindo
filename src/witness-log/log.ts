@@ -336,6 +336,7 @@ export class LogWriter {
   private foreign = true; // another program wrote since the file was last compared
   // Files seen at the path since, still open, and how the one before each lost its name.
   private next: { fd: number; ino: bigint; before: ReturnType<typeof fateOf>; at: number }[] = [];
+  private unread: string[] = []; // files that came next and were packed before they could be read
   private unseen = false; // files that nobody watched came after the current one, which is an older one by now
   private grewAt = 0; // when something was last added to the current file
   // Which process still has the current file open for writing, though another one is at the log's path.
@@ -411,7 +412,7 @@ export class LogWriter {
           // What was found while they were being renamed says nothing.
           const moved = e instanceof WitnessLogError && !(e instanceof NotNow) && filesOf(o.path) !== files;
           if (moved && last) throw new NotNow(`NOT DONE: files of ${quoted(o.path)} were renamed or packed while they were read. Nothing was sent. Run this again in a moment.`, 0);
-          if (!(moved || e instanceof NotNow) || last) throw e;
+          if (!(moved || e instanceof NotNow || e instanceof Reopen) || last) throw e;
           w.closeFiles();
           w = undefined;
           await sleep(100);
@@ -545,7 +546,7 @@ export class LogWriter {
       this.tellLate(since);
     }
     this.place.file = this.id;
-    this.place.next = this.place.next.slice(0, this.next.length);
+    this.place.next = this.place.next.slice(0, this.unread.length + this.next.length);
     this.place.comparedAll = Date.now();
     this.save();
   }
@@ -565,7 +566,8 @@ export class LogWriter {
     // Those that were seen in between.
     const between = files.filter((f) => next.includes(f.id)).sort((a, b) => next.indexOf(a.id) - next.indexOf(b.id));
     this.next = between.map((f) => ({ fd: openSync(f.path, "r"), ino: f.ino, before: "rotated", at: clock() }));
-    this.place.next = between.map((f) => f.id);
+    this.unread = this.packed(files);
+    this.place.next = next.filter((id) => this.unread.includes(id) || between.some((f) => f.id === id));
     return fd;
   }
 
@@ -674,8 +676,16 @@ export class LogWriter {
     if ((sameFile || r.byId) && copies.length > 0) this.onNotice(`${copies.join(", ")} came since the last run and says what the log's newest file begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
     if (r.fresh.length === 0) return yield* this.add(now.slice(same));
     if (!r.byId && (seg.length === 0 || this.looksEdited(now))) this.unsure(beside, readings, now);
-    if (r.fresh.slice(1).some((f) => !this.place.next.includes(f.id))) this.unsure(beside, readings, now);
+    // Those that came between were seen, or packed since: as many as aren't there any more.
+    const strange = r.fresh.slice(1).filter((f) => !this.place.next.includes(f.id));
+    if (strange.length > this.packed(all).length || strange.some((f) => !f.path.endsWith(".gz"))) this.unsure(beside, readings, now);
     yield* this.goOnWith(r.fresh.map((f) => f.path), now);
+  }
+
+  // Of the files that were seen after the one read last, those that nothing here has the ID of.
+  private packed(files: readonly Rotated[]): string[] {
+    const now = statSync(this.path, { bigint: true, throwIfNoEntry: false });
+    return this.place.next.filter((id) => !files.some((f) => f.id === id) && (now === undefined || fileId(now) !== id));
   }
 
   // When the record was written last.
@@ -1111,6 +1121,7 @@ export class LogWriter {
     // One that was saved anew, or deleted, holds nothing of the log any more.
     if (held !== "gone" && graceMs > 0 && !(into && this.next[0]!.before !== "rotated") && this.mayGrow(graceMs)) return;
     if (held === "packing" && fstatSync(this.fd).nlink > 0) this.take();
+    if (this.unread.length > 0) throw new Reopen("A file that came in between was packed. It is read now that nobody writes to the one before it.");
     atOnce(this.replaced());
     if (this.next.length > 0) this.look(graceMs, into);
   }
@@ -1270,9 +1281,10 @@ export class LogWriter {
     let packed = false;
     if (gone && seg.length > 0) {
       const beside = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== this.ino));
-      const readings = yield* beside.readings(now, false, null, [], 0n);
+      packed = beside.packedAt(since) !== undefined;
+      const readings = packed ? [] : yield* beside.readings(now, false, null, [], 0n);
       if (readings.length > 1 || (readings[0]?.fresh.length ?? 0) > 1) this.unsure(beside, readings, now);
-      packed = readings[0]?.fresh.length === 1;
+      packed ||= readings[0]?.fresh.length === 1;
       if (!packed && this.same(now) < seg.length) this.mayBeIn(beside.files, beside);
     }
     if (before !== "rotated" && !packed) {
@@ -1306,9 +1318,14 @@ export class LogWriter {
   private keptOf(rest: Entries, saved: Entries | null): number {
     const all = new HashList(Buffer.concat([this.segment.bytes, rest.bytes]));
     const least = all.length - rest.length;
-    const packed = rotatedFiles(this.path).filter((f) => f.path.endsWith(".gz")).map((f) => readable(f.path));
-    const fit = packed.filter((e) => e.length >= least && e.length > 0 && e.sameUpTo(all) === e.length).map((e) => e.length - least);
-    if (fit.length > 0) return Math.max(...fit);
+    const beside = this.beside(rotatedFiles(this.path));
+    const fits = beside.files.filter((f) => {
+      const e = f.path.endsWith(".gz") && beside.recordOf(f) === null ? beside.entries(f) : null;
+      return e !== null && e.length >= least && e.length > 0 && e.sameUpTo(all) === e.length;
+    });
+    // Those of the next file can say the same. It was packed later.
+    const [first] = fits.sort((a, b) => Number(a.mtime - b.mtime) || byAge(a, b));
+    if (first !== undefined) return beside.entries(first)!.length - least;
     return saved === null ? rest.length : Math.max(0, saved.sameUpTo(all) - least);
   }
 

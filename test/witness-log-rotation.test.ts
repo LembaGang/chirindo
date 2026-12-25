@@ -451,12 +451,11 @@ describe("which files belong to a log, after a gap", () => {
     expect(await checks(id, [`${log}.1`, `${log}.2`])).toBe(0);
   });
   it("a file from before the record that comes after the newest one by its number is asked about with both answers", async () => {
-    writeFileSync(`${log}.1`, "old\n");
     writeFileSync(log, "one\n");
     await run([log]);
     const id = (await run(["id", log])).out.trim();
     await pause(20);
-    utimesSync(`${log}.1`, new Date(), new Date());
+    writeFileSync(`${log}.1`, "old\n");
     renameSync(log, `${log}.2`);
     writeFileSync(log, "two\n");
     const r = await run([log]);
@@ -469,12 +468,24 @@ describe("which files belong to a log, after a gap", () => {
     expect((await run([log], {}, [`${log}.2`])).out).toContain("WITNESSED: 2 entries");
     expect(await checks(id, [`${log}.2`])).toBe(0);
   });
-  it("where it says to move a file away, it names the packed one beside it too", async () => {
+  it("one that was there at the first run and isn't part of the record is never asked about, whatever is written to it", async () => {
     writeFileSync(`${log}.1`, "old\n");
+    writeFileSync(log, "one\n");
+    expect((await run([log])).err).toContain('"agent.log.1" isn\'t part of this record');
+    await pause(20);
+    appendFileSync(`${log}.1`, "one\n");
+    shift();
+    writeFileSync(log, "two\n");
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 0, out: expect.stringContaining("WITNESSED: 2 entries") });
+    expect(r.err).not.toContain("still written");
+    expect((await run([log], {}, [`${log}.2`])).err).not.toContain("is on record already");
+  });
+  it("where it says to move a file away, it names the packed one beside it too", async () => {
     writeFileSync(log, "one\n");
     await run([log]);
     await pause(20);
-    utimesSync(`${log}.1`, new Date(), new Date());
+    writeFileSync(`${log}.1`, "old\n");
     writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(`${log}.1`)));
     renameSync(log, `${log}.2`);
     writeFileSync(log, "two\n");
