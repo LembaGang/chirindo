@@ -210,7 +210,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
           if (/CHANGED|SHORTER/.test((e as Error).message)) return fail((e as Error).message);
         }
       }
-      const from = Date.now();
+      const from = new Date().getTime(); // the time that files get: hurry() sets Date.now ahead
       for (let k = 0, m = 1 + rnd(3); k < m; k++) {
         const op = rnd(3);
         if (op === 0) write(1 + rnd(3)), did.push("write");
