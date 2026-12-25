@@ -337,6 +337,7 @@ export class LogWriter {
   // Files seen at the path since, still open, and how the one before each lost its name.
   private next: { fd: number; ino: bigint; before: ReturnType<typeof fateOf>; at: number }[] = [];
   private unread: string[] = []; // files that came next and were packed before they could be read
+  private behind = false; // the current file was an older one already when this began to read it
   private unseen = false; // files that nobody watched came after the current one, which is an older one by now
   private grewAt = 0; // when something was last added to the current file
   // Which process still has the current file open for writing, though another one is at the log's path.
@@ -565,6 +566,7 @@ export class LogWriter {
     if (old === undefined || !stillWritten(old.path)) return undefined;
     if (!last) throw new NotNow("", HELD_MS);
     const fd = openSync(old.path, "r");
+    this.behind = true;
     this.unseen = files.some((f) => f.name.how === old.name.how && f !== old && !next.includes(f.id) && !this.place.read.some((r) => r.id === f.id) && f.mtime >= this.since);
     // Those that were seen in between.
     const between = files.filter((f) => next.includes(f.id)).sort((a, b) => next.indexOf(a.id) - next.indexOf(b.id));
@@ -1299,6 +1301,7 @@ export class LogWriter {
   // has been read to its end. Nothing but those two is read.
   private *replaced(): Work<void> {
     const { fd, before } = this.next.shift()!;
+    this.behind = this.unseen = false;
     this.heldBy = null;
     this.toldHeld = false;
     const from = this.ino;
@@ -1393,7 +1396,7 @@ export class LogWriter {
     this.kept.flush();
     // Its time says up to when no file can have been missed: not while another one waits.
     const state = join(this.dir, "state.json");
-    const at = older !== undefined ? statSync(older[0]).mtimeMs + 1 : this.next.length === 0 ? undefined : statSync(state, { throwIfNoEntry: false })?.mtimeMs;
+    const at = older !== undefined ? statSync(older[0]).mtimeMs + 1 : this.next.length === 0 && !this.behind ? undefined : statSync(state, { throwIfNoEntry: false })?.mtimeMs;
     const { mtimeNs } = older === undefined ? fstatSync(this.fd, { bigint: true }) : statSync(older[1], { bigint: true });
     this.place.written = String(mtimeNs);
     this.place.alone = !rotatedFiles(this.path).some((f) => f.mtime === mtimeNs);

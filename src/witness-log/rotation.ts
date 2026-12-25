@@ -60,6 +60,9 @@ const earliest = ({ mtime: t }: Rotated): bigint => t - US - (near(t, 1_000n * U
 // that leaves the time at which it packed.
 const timeKept = (f: Rotated): boolean => !f.path.endsWith(".gz") || f.id.endsWith(".0") || (near(f.mtime, 1_000n * US) ? earliest(f) : f.mtime) < BigInt(f.id.split(".")[1]!);
 
+// Packed within a tick of the disk's clock after its last line: then it has one time for both.
+const inATick = (f: Rotated): boolean => f.id.endsWith(`.${f.mtime}`);
+
 // Whether that is the very time at which a file was written last, as gzip keeps it.
 const isAt = (f: Rotated, t: bigint): boolean => !near(f.mtime, 1_000n * US) && abs(f.mtime - t) <= US;
 
@@ -113,12 +116,12 @@ export class Beside {
     return is;
   }
 
-  // Not one that has an ID, since that would be on record, nor by a time that a packer cut: two files that
-  // say the same can share that.
+  // Not one that has an ID, since that would be on record, nor by a time that a packer cut, or that the file
+  // read last has too: two files that say the same can share that.
   private byTime(f: Rotated): ReadFile | null {
     const fits = (g: Rotated, r: ReadFile): boolean => isAt(g, BigInt(r.time)) && this.beginsLike(g, r);
     const own = this.parts.filter((r) => fits(f, r) && !this.files.some((g) => isOwn(g, r)));
-    if (own.length === 0 || (this.on.here && !f.path.endsWith(".gz") && !f.id.endsWith(".0"))) return null;
+    if (own.length === 0 || (this.on.written !== undefined && isAt(f, this.on.written)) || (this.on.here && !f.path.endsWith(".gz") && !f.id.endsWith(".0"))) return null;
     const alike = this.files.filter((g) => !this.on.read.some((r) => isOwn(g, r)) && own.some((r) => fits(g, r))).sort(byAge);
     return alike.length > own.length ? null : own[own.length - alike.length + alike.indexOf(f)]!;
   }
@@ -247,6 +250,11 @@ export class Beside {
     return this.onRecordAs(f.path)?.late === false;
   }
 
+  // The same, in a log in which what it says stands nowhere else.
+  private isSurelyKnown(f: Rotated): boolean {
+    return this.isKnown(f) && !this.repeats(this.entries(f)!, new HashList(), [f]);
+  }
+
   // Whether a file isn't on record, or more files say this than there are on record.
   isNew(f: Rotated): boolean {
     if (this.entries(f) === null || this.recordOf(f) !== null) return false;
@@ -274,7 +282,8 @@ export class Beside {
     const says = (f: Rotated): boolean => this.entries(f) !== null && this.asNext(this.entries(f)!).bytes.equals(this.current.bytes);
     const read = last ?? fresh.find(says);
     const how = (f: Rotated): string => `${dirname(f.path)}\n${f.name.how}`;
-    const missed = fresh.some((f) => f !== read && (read === undefined || (how(f) === how(read) && (later(f, read) || timeKept(f)))));
+    // Where the first number is the newest file's, the one read last has that.
+    const missed = fresh.some((f) => f !== read && (read === undefined || (how(f) === how(read) && (later(f, read) || timeKept(f) || (read.name.number > 1 && inATick(f) && !this.isSurelyKnown(f))))));
     return { read, missed };
   }
 
@@ -386,10 +395,9 @@ export class Beside {
     return files.slice(fit.at(-1), most).some(twice) ? null : most;
   }
 
-  // Whether a file was written after the record was, as far as its time can say that. One that was
-  // packed within a tick of the disk's clock has one time for both.
+  // Whether a file was written after the record was, as far as its time can say that.
   private wasSince(f: Rotated): boolean {
-    return this.on.here && this.seenAt > 0n && (timeKept(f) || f.id.endsWith(`.${f.mtime}`)) && latest(f) >= this.seenAt;
+    return this.on.here && this.seenAt > 0n && (timeKept(f) || inATick(f)) && latest(f) >= this.seenAt;
   }
 
   // Whether a file was written last when the current one was, before the record was written.
