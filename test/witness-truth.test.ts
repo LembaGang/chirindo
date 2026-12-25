@@ -313,6 +313,8 @@ async function check(paths: string[], flags: Record<string, string | true>): Pro
   return { ...r, json, order: named ?? order ?? paths };
 }
 
+const startsOf = (t: Truth): number[] => t.files.map((_, i) => 1 + t.files.slice(0, i + 1).reduce((a, b) => a + b, 0));
+
 // The lines of the files, in the order that the check took them.
 const held = (r: Checked): string[] => r.order.flatMap((p) => readFileSync(p, "utf8").split("\n").filter((x) => x !== ""));
 
@@ -438,6 +440,10 @@ describe("entries that contradict a receipt that the witness lists", () => {
           // Nothing then sounds like an erasure and no more (spec section 8).
           expect([2, 3, 4, 6, 10, 11], why).toContain(r.code);
           for (const n of j.erased) expect((r.json["erased"] as { entry: number }[]).some((e) => e.entry === n), why).toBe(true);
+        } else if (j.covered > 0 && t.files.length > 0 && r.code === 11 && rows.some((x) => (x as { type?: string }).type === "witness.file/1" && !startsOf(t).includes(Number((x as { first: string }).first)))) {
+          // With a note of a file that never was, one with a change in it can pass for one that comes later, and
+          // the change is said with it, too (spec section 9).
+          expect(r.first, why).toMatch(/If these are all of the log's files, something in .* was changed/);
         } else if (j.covered > 0) expect(r.code, why).toBe(10);
       } else if (j.erased.length > 0 && j.covered > 0) {
         seen.erased++;

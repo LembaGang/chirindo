@@ -1324,9 +1324,15 @@ async function apart(files: readonly NamedFile[], { order, parts, copies, told }
   const spots = runs.map(({ seen: { facts: f } }) => f);
   // When they are all of the log's files, one stands elsewhere only if a receipt shows it there, by
   // more than erased entries, which look alike everywhere, or if it is a copy.
-  const own = (f: NamedFile): number => given.all.seams[files.findIndex((x) => x.path === f.path) - 1] ?? 0;
-  const shown = ({ coveredThrough, first, erased = [] }: Facts): boolean => coveredThrough - first + 1 > erased.filter((e) => e.entry <= coveredThrough).length;
-  if (given.whole && copies.length === 0 && !parts.some(({ files: [f], at }, i) => at.first !== own(f!) + 1 && shown(spots[i]!))) return undefined;
+  const own = (f: NamedFile): number => (given.all.seams[files.findIndex((x) => x.path === f.path) - 1] ?? 0) + 1;
+  const shown = ({ files: some, at }: Laid["parts"][number], { coveredThrough, erased = [] }: Facts): boolean => {
+    let n = at.first;
+    return some.some((f) => {
+      const [from, to] = [n, Math.min((n += f.hashes.length) - 1, coveredThrough)];
+      return from !== own(f) && to - from + 1 > erased.filter((e) => e.entry >= from && e.entry <= to).length;
+    });
+  };
+  if (given.whole && copies.length === 0 && !parts.some((p, i) => shown(p, spots[i]!))) return undefined;
   const top = facts.witnessed!;
   const gone: string[] = [];
   let next = 1;
