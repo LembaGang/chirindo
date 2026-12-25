@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { filler, noticeLine } from "../src/witness-log/erased.js";
+import { filler, noticeLine, type Erased } from "../src/witness-log/erased.js";
 import { Counted, Entries, joined, piecesOf } from "../src/witness-log/files.js";
 import { checkKeepers, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
@@ -42,6 +42,12 @@ const fresh = (): string => mkdtempSync(join(root, "t-"));
 const lines = (x: readonly string[]): string => x.map((l) => `${l}\n`).join("");
 const texts = (a: number, b: number): string[] => Array.from({ length: b - a + 1 }, (_, i) => `refund ${a + i}`);
 const rowsText = (rows: readonly object[]): string => rows.map((r) => `${JSON.stringify(r)}\n`).join("");
+
+// Notices that aren't in the log yet: only the proof file has them.
+const noticesOf = (l: SealedLog, entries: number[]): [number, Erased][] => entries.map((entry) => {
+  const leaf = l.tree.leaf(entry - 1);
+  return [entry, { entry, leaf, line: noticeLine(l.header, [{ entry, leaf }], l.key) }];
+});
 
 interface Made {
   l: SealedLog;
@@ -361,6 +367,15 @@ describe("files that were named", () => {
     writeFileSync(r.paths[0]!, lines(["start", "a", "altered", "c"]));
     writeFileSync(r.paths[1]!, lines(["ok"]));
     for (const paths of [r.paths, [...r.paths].reverse()]) expect(await check(r, paths)).toMatchObject({ code: 10 });
+
+    // Erased entries look alike everywhere, and here the first one could be the third.
+    const l = new SealedLog().add(...texts(1, 3));
+    const gone = new Map(noticesOf(l, [1, 3]));
+    w.rows = receipts(l, [1, 2], signer);
+    const newest = put(fresh(), "agent.log", lines([filler(20).toString()]), [...proofRows(l, w.rows as never, gone), String(gone.get(3)!.line), fileLine(l.tree, 3, "agent.log")]);
+    writeFileSync(`${newest}.1`, lines([filler(8).toString(), "altered"]));
+    const e = await cli(["check", `${newest}.1`, newest], { id: l.id }, w, signer);
+    expect(e, e.out).toMatchObject({ code: 10 });
 
     // True files with those names and lengths, when the oldest is missing and the proof file is older
     // than the last rotation, or when the newest is an older copy: nobody is accused.
