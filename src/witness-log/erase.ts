@@ -13,7 +13,7 @@ import { LogWriter, ONCE_MS, Pump, ROTATE_GRACE_MS, explain, sentence, type Fit 
 import { finishWriting, overwrite } from "./overwrite.js";
 import { proofFileFor } from "./prooffile.js";
 import { inCommand, quoted } from "./say.js";
-import { EXIT, SECRET_ENV, WitnessLogError, hasState, loadIdentity, readPlace, realPath, stateDirFor, takeLock } from "./state.js";
+import { EXIT, SECRET_ENV, WitnessLogError, hasState, realPath, stateDirFor, takeLock } from "./state.js";
 import { readPredecessor, readSuccessor } from "./successor.js";
 import { copierOf } from "./writers.js";
 
@@ -57,13 +57,6 @@ export async function erase(o: Erase): Promise<number> {
   if (lock === null) return refuse(`another process gets this log's receipts (witness --follow, or a service that uses this package). Stop it, erase, and start it again.`);
   try {
     finishWriting(dir, [path, ...rotatedFiles(path).map((f) => f.path), ...o.older]);
-    // Rotated a moment ago: its program may still write to the file before.
-    const { file } = readPlace(dir, loadIdentity(dir));
-    const isNew = (): boolean => {
-      const st = statSync(path, { bigint: true, throwIfNoEntry: false });
-      return st === undefined || (fileId(st) !== file && Date.now() - Number(st.birthtimeMs) < ROTATE_GRACE_MS);
-    };
-    for (let i = 0; i * SETTLE_MS < ROTATE_GRACE_MS && isNew(); i++) await sleep(SETTLE_MS);
   } catch (e) {
     lock.release();
     throw e;

@@ -38,8 +38,13 @@ it.each<Case["hits"][number]["event"]>(["kill", "full once", "line", "rotate, wr
   }
 }, 120_000);
 
-it("rotated just before the announcement is written, and its program still writes to the file before", async () => {
-  for (let at = 0; at < 15; at++) expect(await wrong({ where: "current", hits: [{ event: "rotate, late line", at }], between: ["nothing"] }), `write ${at}`).toBeNull();
+it("rotated just before the log is opened, or the announcement is written, and its program still writes to the file before", async () => {
+  for (let at = -1; at < 15; at++) {
+    // The clock goes back to the disk's: how old a file is counts here.
+    calm();
+    calm = hurry();
+    expect(await wrong({ where: "current", hits: [{ event: "rotate, late line", at }], between: ["nothing"] }), `write ${at}`).toBeNull();
+  }
 }, 60_000);
 
 it("stopped in the middle of a write over a long entry: the check says what it looks like, and the next command finishes it", async () => {

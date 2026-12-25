@@ -279,6 +279,7 @@ export class LogWriter {
   begun: ReadonlyMap<number, Erased>;
   private asked: readonly number[] = []; // to be erased now
   private again = false; // what was erased can be back
+  private waits = false; // for the last lines of a file that was rotated a moment ago
   private holding: readonly string[] = [];
   tookHolding = false;
   private onRecord: Leaves | undefined;
@@ -360,7 +361,12 @@ export class LogWriter {
       w.asked = o.erasing ?? [];
       w.holding = o.holding ?? [];
       w.recovery = created ? aboutRecovery(identity, o.recovery) : null;
-      await inSlices(w.load(o.older ?? [], o.make === true, o.daily === true));
+      const until = Date.now() + 3 * ROTATE_GRACE_MS;
+      do {
+        w.waits = w.again && Date.now() < until;
+        await inSlices(w.load(o.older ?? [], o.make === true, o.daily === true));
+        if (w.waits) await sleep(300);
+      } while (w.waits);
       writeStopped(dir, null);
       return w;
     } catch (e) {
@@ -430,6 +436,13 @@ export class LogWriter {
     if (make) makeLog(this.path);
     else makeAgain(this.path, this.place, this.onNotice);
     this.openFile();
+    // Its program may still write to the file before.
+    this.waits &&= this.place.file !== null && this.id !== this.place.file && Date.now() - Number(fstatSync(this.fd, { bigint: true }).birthtimeMs) < ROTATE_GRACE_MS;
+    if (this.waits) {
+      closeSync(this.fd);
+      this.fd = -1;
+      return;
+    }
     this.checkNamed(older);
     older = oneOfEach(older);
     if (this.place.file === null) this.checkOrder(older);

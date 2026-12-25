@@ -68,6 +68,16 @@ for (const name of WRITES) {
     return plain(...a);
   };
 }
+// Nothing is written between a last look at the log and the moment at which it is opened: -1.
+(fs as unknown as Record<string, unknown>)["openSync"] = (...a: Parameters<typeof fs.openSync>): number => {
+  if (now.on && now.at === -1 && now.event !== null && a[1] === "r" && String(a[0]).endsWith("agent.log")) {
+    const { event } = now;
+    now.event = null;
+    now.others(event);
+    if (!real.existsSync(a[0])) real.appendFileSync(String(a[0]), "");
+  }
+  return real.openSync(...a);
+};
 syncBuiltinESMExports();
 
 export interface Case {
