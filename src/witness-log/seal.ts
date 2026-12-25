@@ -111,14 +111,6 @@ export class SaltSource {
     return this.nodes[0]?.entries === ALL ? this.nodes[0].key : undefined;
   }
 
-  // Forgets one entry's salt for good: the keys above it give way to those beside its path.
-  drop(entry: number): void {
-    const at = this.place(entry);
-    const n = this.nodes[at];
-    if (n === undefined || entry >= n.from + n.entries) return;
-    this.nodes.splice(at, 1, ...(entry > n.from ? keysFor(new SaltSource([n]), n.from, entry - 1) : []), ...(entry < n.from + n.entries - 1 ? keysFor(new SaltSource([n]), entry + 1, n.from + n.entries - 1) : []));
-  }
-
   // The last node that begins at `entry` or before it; -1 when there is none.
   private place(entry: number): number {
     let lo = 0;

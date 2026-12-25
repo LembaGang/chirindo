@@ -8,8 +8,6 @@
 //   closed.json      the log that this one goes on in.
 //   pace.json        how many receipts this log may still ask for right now.
 //   quota.json       how many a day the account's plan allows, as the witness says.
-//   erasing.json     the erasure that was begun and isn't finished.
-//   writing.json     the file that it writes over at this moment: see overwrite.ts.
 //   lock             held by the one process that asks for receipts.
 //
 // The receipts are in the proof file, <log name>.witness beside the log: see prooffile.ts.
@@ -20,8 +18,6 @@
 import { createHash, createHmac, createPrivateKey, generateKeyPairSync, randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import {
   accessSync,
-  chmodSync,
-  chownSync,
   closeSync,
   constants,
   existsSync,
@@ -50,9 +46,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { checkWitnessBaseUrl, parseWitnessKeyArg } from "../witness.js";
 import { clock, longAgo, sleep } from "./clock.js";
 import { HEADLESS_ORACLE, type PinnedWitness } from "./pins.js";
-import { addTo, keyLines, readKeyLines, readNotice, type Erased } from "./erased.js";
+import { addTo, readKeyLines, readNotice, type Erased } from "./erased.js";
 import { inCommand, quoted, quotedTo } from "./say.js";
-import { SALT_LEVELS, SESSION_ID, SaltSource, checkHeader, checkLogName, keysFromSecret, logIdOf, makeHeader, readingKeyHash, sessionIdOf, wholeTree, type LogHeader } from "./seal.js";
+import { SESSION_ID, SaltSource, checkHeader, checkLogName, keysFromSecret, logIdOf, makeHeader, readingKeyHash, sessionIdOf, wholeTree, type LogHeader } from "./seal.js";
 import { HEX32, TAGGED, keyHash, keyHex, thumbprint } from "./signed.js";
 
 export const URL_ENV = "CHIRINDO_WITNESS_URL";
@@ -163,7 +159,7 @@ export interface Identity extends LogId {
   logId: string;
   header: LogHeader;
   privateKey: KeyObject;
-  // Its reading key, or once an entry was erased what is left of it: the keys of all others.
+  // Its reading key, or once a later version has erased an entry what is left of it: the keys of all others.
   salts: SaltSource;
   erased: Map<number, Erased>;
   // Its name under the secret in the environment, when it was made from one.
@@ -223,6 +219,15 @@ function readJson(path: string): Record<string, unknown> {
   }
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged. ${wayOut(path)}`);
   return v as Record<string, unknown>;
+}
+
+// A later version of the package has erased entries of a log, and this one would spoil what that did.
+export const tooOld = (what: string, more: string): WitnessLogError =>
+  new WitnessLogError(EXIT.unreadable, `UPDATE THE PACKAGE: ${what}. This version can check such a log, and not go on with it: npx -y @headlessoracle/chirindo@latest. ${more}`);
+
+// Before anything is written.
+export function mayGoOn(dir: string): void {
+  if (hasState(dir) && (loadIdentity(dir).erased.size > 0 || existsSync(file(dir, "erasing.json")))) throw tooOld("a later version of it has erased entries of this log", "Nothing was written or sent.");
 }
 
 export function hasState(dir: string): boolean {
@@ -515,7 +520,7 @@ function writeIdentity(dir: string, id: Identity): void {
     note: "Private. Whoever holds this file can put a false state of this log on record, and can test guesses at its entries. Keep it out of git and out of anything you hand over.",
     header: id.header,
     jwk: id.privateKey.export({ format: "jwk" }),
-    ...(id.salts.whole !== undefined ? { reading_key: id.salts.whole.toString("hex") } : { reading_keys: keyLines(id.header, id.salts, id.erased, 1, 2 ** SALT_LEVELS, id.privateKey).map((l) => JSON.parse(l) as object) }),
+    reading_key: id.salts.whole!.toString("hex"),
     ...(id.secretName === undefined ? {} : { secret_name: id.secretName }),
     ...(id.before === undefined ? {} : { before: id.before }),
     witness: w === HEADLESS_ORACLE ? { name: w.name, url: w.url } : w,
@@ -524,21 +529,7 @@ function writeIdentity(dir: string, id: Identity): void {
   replaceFile(dir, "key.json", JSON.stringify(doc, null, 2) + "\n", true);
 }
 
-// Forgets the salts of erased entries for good. The rest of the log goes on.
-export function dropSalts(dir: string, id: Identity, erased: readonly Erased[]): void {
-  for (const e of erased) {
-    id.salts.drop(e.entry);
-    id.erased.set(e.entry, e);
-  }
-  writeIdentity(dir, id);
-}
-
-// The entries of an erasure that was begun, each with the notice that names it, until all of it is done.
-export function writeErasing(dir: string, erased: readonly Erased[]): void {
-  if (erased.length === 0) rmSync(file(dir, "erasing.json"), { force: true });
-  else replaceFile(dir, "erasing.json", JSON.stringify({ entries: erased.map((e) => e.entry), notices: [...new Set(erased.map((e) => e.line))] }) + "\n", true);
-}
-
+// What an erasure by a later version has begun and not finished: a check of this log mentions it.
 export function readErasing(dir: string, logId: string): Map<number, Erased> {
   if (!existsSync(file(dir, "erasing.json"))) return new Map();
   const { entries, notices } = readJson(file(dir, "erasing.json")) as unknown as { entries: number[]; notices: string[] };
@@ -571,56 +562,11 @@ export function replaceFile(dir: string, name: string, text: string | Buffer, fl
   }
 }
 
-// Removes what a process that was stopped in replaceFile left: it can hold a key of an entry
-// that is erased later, or a hash that a guess at it could be tested with. Only for whoever
-// holds the log's lock, since nobody else writes these files.
-const LEFT = /^(?:(?:key|state|stopped|closed|pace|quota|erasing|writing|proof-wanted|batches)\.json|leaves|repacked)\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-export function sweep(dir: string): void {
+// Removes what a process that was stopped in replaceFile left. Only for whoever holds the log's lock,
+// since nobody else writes these files.
+const LEFT = /^(?:(?:key|state|stopped|closed|pace|quota|proof-wanted|batches)\.json|leaves)\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+function sweep(dir: string): void {
   for (const name of readdirSync(dir)) if (LEFT.test(name)) rmSync(file(dir, name), { force: true });
-  rmSync(besideProof(realPath(join(dirname(dirname(dir)), `${basename(dir)}.witness`))), { force: true });
-}
-const besideProof = (real: string): string => join(dirname(real), `.${basename(real)}.erasing`);
-
-// Writes other content to `tmp`, with the owner, the mode and the time of the file at `path`:
-// rotation goes by that one.
-export function writeLike(path: string, tmp: string, bytes: Buffer): void {
-  const st = statSync(path);
-  const mode = st.mode & 0o7777;
-  rmSync(tmp, { force: true }); // of a run that was stopped
-  try {
-    writeFileSync(tmp, bytes, { mode, flag: "wx", flush: true });
-    chmodSync(tmp, mode);
-    if (st.uid !== process.getuid?.() || st.gid !== process.getgid?.()) chownSync(tmp, st.uid, st.gid);
-    utimesSync(tmp, st.atime, st.mtime);
-  } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
-  }
-}
-
-// Puts other content in the place of the proof file: whoever reads it gets all of the old one
-// or all of the new one.
-export function writeOver(path: string, bytes: Buffer): void {
-  const real = realpathSync(path);
-  const tmp = besideProof(real);
-  writeLike(real, tmp, bytes);
-  try {
-    renameSync(tmp, real);
-  } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
-  }
-  flushFolder(real);
-}
-
-export function flushFolder(path: string): void {
-  try {
-    const fd = openSync(dirname(path), "r");
-    fsyncSync(fd);
-    closeSync(fd);
-  } catch {
-    /* not on this system */
-  }
 }
 
 // How much of a file was compared or verified: its first `bytes` bytes, by their hash.
@@ -949,7 +895,7 @@ export function tryLock(dir: string): Lock | null {
     try {
       sweep(dir);
     } catch {
-      /* an erasure tries again, and says so */
+      /* the next one tries again */
     }
     const touch = (): void => {
       try {

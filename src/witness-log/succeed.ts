@@ -194,18 +194,17 @@ async function close(o: Succeed, lock: Lock, nextId: string, recovery: KeyObject
     await inTime(() => log.enter()); // what its program may still write to an older file comes first
     const { header, privateKey } = log.identity;
     const start = log.fileStart;
-    const { closing, hashes } = atOnce(entriesOf(o.old, false));
+    const { closing } = atOnce(entriesOf(o.old, false));
     const done = closing.map((c) => ({ n: start + c.at + 1, to: readSuccessor(c.entry, start + c.at + 1, header) })).find((c) => c.to !== null);
     if (done !== undefined && done.to !== nextId) throw new WitnessLogError(EXIT.usage, `${quoted(o.old)} names another successor already, in its entry ${done.n}: ${done.to}.`);
     const toMove = done !== undefined ? undefined : olderParts(o.old).find((p) => p.late);
     if (toMove !== undefined) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${lateText(quoted(toMove.path), o.old)} Then run this again.`);
     begin();
     const at = done?.n ?? await end(log, (n) => successorLine(header, n, nextId, recovery ?? privateKey));
-    if (at + hashes.notices(start + 1, log.logId).filter((x) => x.by > at).length < log.tree.size) throw new WitnessLogError(EXIT.changed, `CHANGED: ${quoted(o.old)} went on after it was closed at its entry ${at}, and that is on record. It can't be taken back: start a new log, and give its ID to whoever has this one's.`);
+    if (at < log.tree.size) throw new WitnessLogError(EXIT.changed, `CHANGED: ${quoted(o.old)} went on after it was closed at its entry ${at}, and that is on record. It can't be taken back: start a new log, and give its ID to whoever has this one's.`);
     noted(at);
     await cover(log);
-    // The receipt for just that line, or for the announcements of erasures behind it too.
-    const last = log.receipts.find((r) => countOf(r) === at) ?? log.receipts.reduce((a, b) => (countOf(b) >= countOf(a) ? b : a));
+    const last = log.receipts.find((r) => countOf(r) === at)!;
     return { last, at, late: start + atOnce(entriesOf(o.old, false)).hashes.length - log.tree.size };
   } finally {
     log.close();

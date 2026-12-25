@@ -91,9 +91,7 @@ describe("the vectors in the spec", () => {
     expect(JSON.parse(line)).toEqual(v.erasure);
     expect(readNotice(Buffer.from(jcs(v.erasure)), logIdOf(h))).toEqual([e]);
     expect([1, 2, 14, 15, 17].map((n) => filler(n).toString())).toEqual(["0", "{}", `{}${" ".repeat(12)}`, '{"erased":true}', '{"erased":true}  ']);
-    const left = new SaltSource([wholeTree(R)]);
-    left.drop(2);
-    expect(keyLines(h, left, new Map([[2, e]]), 2, 3, seed(1)).map((l) => JSON.parse(l))).toEqual(v.proof_lines_after);
+    expect(keyLines(h, new SaltSource([wholeTree(R)]), new Map([[2, e]]), 2, 3, seed(1)).map((l) => JSON.parse(l))).toEqual(v.proof_lines_after);
     const some = new SaltSource([...checkReadingKeyLine(readingKeyLine(h, R, 1, 1, seed(1)), h), ...checkReadingKeyLine(v.proof_lines_after[1], h)]);
     const hashes = [v.log.entries[0], filler(v.log.entries[1].length), v.log.entries[2]].map((x) => entryHash(Buffer.from(x as string)));
     expect(comparePart(hashes, some, [], v.receipts, () => new Map([[2, e]]))).toEqual({ first: 1, through: 3, entries: 3 });

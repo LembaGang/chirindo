@@ -238,13 +238,10 @@ describe("which of the files are the log's", () => {
 
 it.each([1, 2, 3, 4])("random honest logs, part %i", async (part) => {
   let asked = 0;
-  let erased = 0;
   for (let i = 0; i < 40; i++) {
     const t = await oneLog(part * 1_000 + i, w, root);
     expect(t.wrong, `seed ${t.seed}`).toBeNull();
     asked += t.asked;
-    erased += t.erased;
   }
   expect(asked).toBeGreaterThan(5);
-  expect(erased).toBeGreaterThan(5);
 }, 120_000);

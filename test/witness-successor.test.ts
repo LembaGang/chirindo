@@ -1,8 +1,9 @@
 // docs/spec/witness-log-1.md section 7: a log that ends and goes on under another ID.
 
 import { describe, expect, it } from "vitest";
+import { Entries } from "../src/witness-log/files.js";
 import { EntrySplitter } from "../src/witness-log/log.js";
-import { checkLink, findClosing, followLogs, isLogId, predecessorLine, readPredecessor, readSuccessor, successorLine, type Closing, type Predecessor } from "../src/witness-log/successor.js";
+import { checkLink, isLogId, predecessorLine, readPredecessor, readSuccessor, successorLine, type Closing, type Predecessor } from "../src/witness-log/successor.js";
 import { keyHash, keyHex, signatureOver } from "../src/witness-log/signed.js";
 import { SealedLog, at, mutations, newKey, receipt, resign, type Signer } from "./witness-sealed-helpers.js";
 
@@ -52,11 +53,11 @@ describe("the closing line", () => {
     expect(readSuccessor(buf(successorLine(log.header, 3, next.id, recovery)), 3, log.header)).toBe(next.id);
   });
 
-  it("the first valid one counts, and entries after it are seen", () => {
-    const entries = ["a", line, line, "b"].map(buf);
-    expect(findClosing(entries.slice(0, 2), old.header)).toBeNull(); // written as entry 3, and it stands at 2 here
-    expect(findClosing([buf("a"), buf("b"), ...entries.slice(1)], old.header)).toEqual({ entry: 3, successor: next.id, recovery: false, after: 2 });
-    expect(findClosing([buf("b"), buf(line)], old.header, 2)).toEqual({ entry: 3, successor: next.id, recovery: false, after: 0 });
+  it("the first valid one counts", () => {
+    const closing = (texts: string[], first = 1) => Entries.of(texts.map(buf)).closing(first, old.header);
+    expect(closing(["a", line])).toBeUndefined(); // written as entry 3, and it stands at 2 here
+    expect(closing(["a", "b", line, line, "b"])).toBe(3);
+    expect(closing(["b", line], 2)).toBe(3);
   });
 });
 
@@ -68,7 +69,7 @@ describe("the opening line and what confirms it", () => {
   const r3 = receipt(old, 3, r2, signer, at(2));
   const r9 = receipt(old, 9, r3, signer, at(3));
   const claim = (reason: Predecessor["reason"], last = r3): Predecessor => readPredecessor(buf(predecessorLine(reason, last)))!;
-  const closing = findClosing(old.entries, old.header);
+  const closing: Closing = { entry: 3, successor: next.id, recovery: false, after: 0 };
 
   it("reads back, and anything malformed is an ordinary entry", () => {
     const line = JSON.parse(predecessorLine("closed", r3)) as Record<string, string>;
@@ -115,8 +116,7 @@ describe("the opening line and what confirms it", () => {
     const lost = new SealedLog(keyHash(keyHex(recovery))).add("a", "b");
     const last = receipt(lost, 2, null, signer, at(1));
     lost.add(successorLine(lost.header, 3, next.id, recovery));
-    const end = findClosing(lost.entries, lost.header) as Closing;
-    expect(end.recovery).toBe(true);
+    const end: Closing = { entry: 3, successor: next.id, recovery: true, after: 0 };
     for (const reason of ["key_lost", "overtaken"] as const) {
       const l = checkLink(next.id, claim(reason, last), [last], end);
       expect(l.confirmed).toBe(true);
@@ -127,19 +127,7 @@ describe("the opening line and what confirms it", () => {
   });
 });
 
-describe("following logs", () => {
-  const walk = (m: Record<string, string>, from = "a") => followLogs(from, async (id) => m[id] ?? null);
-  it("ends at the last one, at one already seen, and at 100", async () => {
-    expect(await walk({ a: "b", b: "c" })).toEqual({ logs: ["a", "b", "c"], ended: "end" });
-    expect(await walk({ a: "b", b: "c", c: "b" })).toEqual({ logs: ["a", "b", "c"], ended: "loop" });
-    expect(await walk({ a: "a" })).toEqual({ logs: ["a"], ended: "loop" });
-    let asked = 0;
-    const r = await followLogs("0", (id) => (asked++, String(Number(id) + 1)));
-    expect([r.logs.length, r.ended, asked]).toEqual([100, "limit", 100]);
-    const hundred = await followLogs("0", (id) => (id === "99" ? null : String(Number(id) + 1)));
-    expect([hundred.logs.length, hundred.ended]).toEqual([100, "end"]);
-  });
-
+describe("a log ID", () => {
   it("knows a log ID", () => {
     const { id } = new SealedLog();
     expect(isLogId(id)).toBe(true);

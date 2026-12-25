@@ -40,9 +40,9 @@ describe("the skill", () => {
       const positional: string[] = [];
       for (let i = 0; i < args.length; i++) {
         if (!args[i]!.startsWith("--")) positional.push(args[i]!);
-        else flags.set(args[i]!.slice(2), ["--yes", "--follow"].includes(args[i]!) ? true : args[++i]!);
+        else flags.set(args[i]!.slice(2), args[i] === "--follow" ? true : args[++i]!);
       }
-      if (positional[0] === "erase" || positional[0] === "receipt") for (const f of ["witness", "witness-key", "witness-name"]) flags.delete(f);
+      if (positional[0] === "receipt") for (const f of ["witness", "witness-key", "witness-name"]) flags.delete(f);
       let out = "";
       const code = await runWitnessCli({ positional, flags }, { out: (t) => void (out += t), err: (t) => void (positional[0] === "id" || (out += t)), stdin: () => Buffer.alloc(0), stopped: () => Promise.resolve() });
       if (positional[0] === "id") id = out.trim();
@@ -64,10 +64,7 @@ describe("the skill", () => {
       ["verify r1.json", 0, expect.stringMatching(/^VALID/)],
       ["check agent.log --id <log ID>", 0, expect.stringMatching(/^UNCHANGED/)],
       ["check --id <log ID> --max-age 24h", 0, expect.stringMatching(/^NOT QUIET/)],
-      ["erase agent.log 2", 2, expect.stringMatching(/^NOTHING ERASED YET/)],
-      ["erase agent.log 2 --yes", 0, expect.stringMatching(/^ERASED: entry 2\./)],
     ]);
-    expect((await run(`${start}check agent.log --id <log ID>`)).code).toBe(12);
     expect((await run(`${start}check --id <log ID> --max-age 1m`)).code).toBe(0);
   }, 30_000);
 

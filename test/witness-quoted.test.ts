@@ -49,7 +49,7 @@ describe.skipIf(process.platform === "win32")("a log whose name holds a false an
   const text = async (positional: string[], flags: Record<string, string | true> = {}, more: { gone?: boolean } = {}): Promise<string> => {
     let t = "";
     const own = { witness: more.gone ? "http://127.0.0.1:9" : rw.url, "witness-key": rw.publicKeyHex, "witness-name": "witness.test" };
-    const named = ["erase", "receipt", "evidence"].includes(positional[0]!) ? {} : own;
+    const named = ["receipt", "evidence"].includes(positional[0]!) ? {} : own;
     await runWitnessCli({ positional, flags: new Map<string, string | true>(Object.entries({ ...named, ...flags })), multi: new Map(Object.entries(flags).map(([k, v]) => [k, [String(v)]])) }, { out: (x) => void (t += x), err: (x) => void (t += x), stdin: () => Buffer.alloc(0), stopped: () => Promise.resolve() });
     return t;
   };
@@ -79,8 +79,6 @@ describe.skipIf(process.platform === "win32")("a log whose name holds a false an
       await say(["receipt", log, "99"]);
       await say(["receipt", log, "1"], { out: join(dir, "a", `r\n${FALSE}.json`) });
       await say(["receipt", log, "1"], { out: log });
-      await say(["erase", log, "2"]);
-      await say(["erase", log, "2"], { yes: true });
       await say(["successor", log, join(dir, "a", `next\n${FALSE}.log`)]);
       await say(["record", log, "e"]); // closed
       // Rotated unseen, so that it asks.
@@ -116,13 +114,12 @@ describe.skipIf(process.platform === "win32")("a log whose name holds a false an
     }
   }, 60_000);
 
-  it("an entry that would go is shown on one line, and the folder's witness on one", async () => {
+  it("the folder's witness is shown on one line", async () => {
     dir = mkdtempSync(join(tmpdir(), "wq-"));
     try {
       const log = join(dir, "agent.log");
       writeFileSync(log, `a\u2028${FALSE}\n`);
       await text([log]);
-      expect((await text(["erase", log, "1"])).split("\n")[1]).toBe(`  1 in "${log}": "a\\u2028${FALSE}"`);
       const key = join(stateDirFor(log), "key.json");
       const doc = JSON.parse(readFileSync(key, "utf8"));
       doc.witness.name = `w\n${FALSE}`;
