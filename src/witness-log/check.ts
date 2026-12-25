@@ -1193,8 +1193,13 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
         return true;
       };
       if (unsure()) return [run];
-      const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, q.from !== undefined || q.through !== undefined, ({ all }) => noted(1, all) && starts.every((x) => all.seams.includes(x.first - 1)), l?.order) : undefined;
+      // Every file that the proof file knows of is there, and each begins where it should.
+      const complete = ({ all }: Run): boolean => noted(1, all) && starts.every((x) => all.seams.includes(x.first - 1));
+      const other = broken < 0 && some.length > 1 ? await otherOrder(some, newest, run, against, q.from !== undefined || q.through !== undefined, complete, l?.order) : undefined;
       if (other !== undefined) return [other];
+      const paths = some.map((f) => f.path);
+      // Then no file is missing, and none stands elsewhere.
+      if (run.seen.place?.changed === true && complete(run) && namedOrder(paths, newest)?.join("\0") === paths.join("\0")) return [run];
       while (l !== undefined) {
         const pieces = await apart(some, l, run, against);
         if (pieces !== undefined && !q.work!.over) return pieces;
@@ -1449,7 +1454,7 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
   const home = newest !== undefined && paths.includes(newest) ? newest : undefined;
   const last = home ?? paths.at(-1)!;
   const others = paths.filter((p) => p !== last);
-  const named = newest === undefined ? null : home === undefined ? byName(newest, paths) : (byName(home, others)?.concat(home) ?? null);
+  const named = namedOrder(paths, newest);
   const inThe = (order: readonly string[], how?: How): Promise<Run> => against(order.map((p) => files[paths.indexOf(p)]!), how);
   // What counts of the right order beside the word that it is the right one: that something is missing
   // in it, erased, or was taken out without a word.
@@ -1492,6 +1497,13 @@ async function otherOrder(files: readonly NamedFile[], newest: string | undefine
     : named === null ? ["The same shows when the files were named in another order than oldest first."] : [];
   found[changed] = { ...found[changed]!, more: [...more, ...(found[changed]!.more ?? [])] };
   return undefined;
+}
+
+// Oldest first, as far as their names tell.
+function namedOrder(paths: readonly string[], newest: string | undefined): string[] | null {
+  if (newest === undefined) return null;
+  const home = paths.includes(newest) ? [newest] : [];
+  return byName(newest, paths.filter((p) => p !== home[0]))?.concat(home) ?? null;
 }
 
 // The files in the order that they should be named in. A name that can't stand in a command is told.

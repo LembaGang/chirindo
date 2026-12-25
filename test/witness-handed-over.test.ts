@@ -225,6 +225,22 @@ describe("limits", () => {
     expect(bad.length).toBe(20_000 - 12_500);
   }, 60_000);
 
+  it("on what is there, and not on how often it is read because somebody writes to it", async () => {
+    const r = made([texts(1, 3), texts(4, 6)], [3, 6]);
+    const notices = `{"type":"witness.erasure/1","x":"${"y".repeat(1_000_000)}"}\n`.repeat(35);
+    for (const [more, own] of [[notices, ""], ["", '"witness.\n'.repeat(60_000)]] as const) {
+      writeFileSync(r.proof, r.rows + more);
+      writeFileSync(r.paths[1]!, lines(texts(4, 6)) + "7\n" + own);
+      const [gz, path] = [gzipSync(lines(texts(1, 3))), `${r.paths[0]!}.gz`];
+      writeFileSync(path, gz.subarray(0, 30));
+      const going = check(r, [path, r.paths[1]!]);
+      const writing = setInterval(() => (writeFileSync(path, gz), appendFileSync(r.proof, "\n")), 100);
+      const a = await going;
+      clearInterval(writing);
+      expect(a, a.out.slice(0, 1_000)).toMatchObject({ code: 5 });
+    }
+  }, 60_000);
+
   it("on what is kept of keys that contradict each other", async () => {
     const r = made([texts(1, 5)], [5]);
     alter(r);
@@ -330,6 +346,13 @@ describe("files that were named", () => {
         expect(b, b.out).toMatchObject({ code });
       }
     }
+  });
+
+  it("all of them, by their names and their lengths: an altered one can't pass for one that comes later", async () => {
+    const r = made([["start", "a", "b", "c"], ["start"]], [4]);
+    writeFileSync(r.paths[0]!, lines(["start", "a", "altered", "c"]));
+    writeFileSync(r.paths[1]!, lines(["ok"]));
+    for (const paths of [r.paths, [...r.paths].reverse()]) expect(await check(r, paths)).toMatchObject({ code: 10 });
   });
 
   it("with the proof file among them, as a shell's agent.log* has it: it is used as what it is (owner h5)", async () => {
