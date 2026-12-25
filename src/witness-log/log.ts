@@ -768,17 +768,25 @@ export class LogWriter {
     let left = this.segment.length;
     const open = files.find(stillWritten);
     if (open !== undefined) throw new NotNow(`NOT DONE: the log was rotated a moment ago, and a program may still write to ${quoted(open)}. Nothing was sent. Run this again in a moment. If it stays so, make that program reopen its log, or restart it.`, HELD_MS);
-    for (const f of files) {
+    const after = this.next.length > 0 ? this.place.next : [];
+    const ids = files.map((f) => fileId(statSync(f, { bigint: true })));
+    for (const [i, f] of files.entries()) {
       const { hashes } = yield* entriesOf(f, true);
       const ok = left === 0 ? 0 : this.same(hashes);
       if (ok < left) {
         if (ok === 0) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(f)} isn't the file that holds the log's entries from number ${this.place.start + 1} on. Nothing was sent.`);
         throw new WitnessLogError(EXIT.changed, `CHANGED: ${quoted(f)} should go on from entry ${this.place.start + 1}, and it differs from entry ${this.place.start + ok + 1} on. Nothing was sent.`);
       }
-      if (f !== files[0]) this.endFile();
+      if (i > 0) {
+        this.endFile();
+        this.place.file = ids[i]!;
+        this.place.next = [...ids.slice(i + 1), this.id, ...after];
+        this.save(true, [files[i - 1]!, f]); // as in newFile
+      }
       left = 0;
       yield* this.add(hashes.slice(ok));
     }
+    this.place.next = after;
     yield* this.newFile(now, files.map((f) => `${quoted(basename(f))} read to the end`).join(", "), "");
   }
 
@@ -1247,8 +1255,9 @@ export class LogWriter {
   }
 
   // Remembers how far everything was compared. `unread`: nothing of the current file is
-  // on record yet.
-  private save(unread = false): void {
+  // on record yet. `older`: the last file that is, and the one that
+  // is being read now, when others come after it.
+  private save(unread = false, older?: [string, string]): void {
     if (this.fault !== null || !this.lock.mine()) return;
     const { size } = this.tree;
     const { bytes, hash } = unread ? { bytes: 0, hash: createHash("sha256") } : this.atLine;
@@ -1257,8 +1266,8 @@ export class LogWriter {
     this.kept.flush();
     // Its time says up to when no file can have been missed: not while another one waits.
     const state = join(this.dir, "state.json");
-    const at = this.next.length === 0 ? undefined : statSync(state, { throwIfNoEntry: false })?.mtimeMs;
-    const { mtimeNs } = fstatSync(this.fd, { bigint: true });
+    const at = older !== undefined ? statSync(older[0]).mtimeMs + 1 : this.next.length === 0 ? undefined : statSync(state, { throwIfNoEntry: false })?.mtimeMs;
+    const { mtimeNs } = older === undefined ? fstatSync(this.fd, { bigint: true }) : statSync(older[1], { bigint: true });
     this.place.written = String(mtimeNs);
     this.place.alone = !rotatedFiles(this.path).some((f) => f.mtime === mtimeNs);
     writePlace(this.dir, this.identity, this.place);
