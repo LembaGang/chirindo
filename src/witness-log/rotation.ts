@@ -17,8 +17,8 @@ export interface OnRecord {
   written: bigint | undefined; // when the current file was written last, before it was read
   alone: boolean; // and no older file at that same time
   contents(from: number, to: number): HashList;
-  // A file's entries, of which the first is entry `first`, by the hashes that are on record for them.
-  asKept(e: Entries, first: number): HashList;
+  // A file's entries, of which the first is entry `first`; throws when they hold what this version can't read.
+  canRead(e: Entries, first: number): HashList;
 }
 
 export interface Reading {
@@ -58,9 +58,6 @@ const timeKept = (f: Rotated): boolean => !f.path.endsWith(".gz") || f.id.endsWi
 // Whether the first is the newer one by its name and by its time.
 export const wrongWay = (a: Rotated, b: Rotated): boolean => later(a, b) && a.mtime > latest(b);
 
-// Whether their names say the first is the newer one and their times surely the other.
-export const contrary = (a: Rotated, b: Rotated): boolean => later(a, b) && b.mtime > latest(a);
-
 const each = (l: HashList, to: (h: string) => void): void => {
   for (let i = 0; i < l.length; i++) to(l.at(i).toString("latin1"));
 };
@@ -93,7 +90,7 @@ export class Beside {
 
   // The entries of a file that goes on from the older ones.
   private asNext(e: Entries): HashList {
-    return this.on.asKept(e, this.on.start + 1);
+    return this.on.canRead(e, this.on.start + 1);
   }
 
   // The file that stands for this one.
@@ -122,7 +119,7 @@ export class Beside {
   isPart(f: Pick<Rotated, "path">, i: number): boolean {
     const e = this.entries(f);
     const { from, to } = this.parts[i]!;
-    return e !== null && e.length === to - from && this.on.asKept(e, from + 1).bytes.equals(this.on.contents(from, to).bytes);
+    return e !== null && e.length === to - from && this.on.canRead(e, from + 1).bytes.equals(this.on.contents(from, to).bytes);
   }
 
   // Whether a file can be the one that was read last.
@@ -136,7 +133,7 @@ export class Beside {
   private isLate(f: Pick<Rotated, "path">, i: number): boolean {
     const e = this.entries(f);
     const { from, to } = this.parts[i]!;
-    return e !== null && e.length > to - from && this.on.asKept(e, from + 1).sameUpTo(this.on.contents(from, to)) === to - from && !this.files.some((g) => g.path !== f.path && this.isPart(g, i));
+    return e !== null && e.length > to - from && this.on.canRead(e, from + 1).sameUpTo(this.on.contents(from, to)) === to - from && !this.files.some((g) => g.path !== f.path && this.isPart(g, i));
   }
 
   // Finds these files, oldest first, among the parts on record before number `end`. `odd`: one
@@ -193,10 +190,9 @@ export class Beside {
     return a.length === b.length && a.every((f, i) => f.path === b[i]!.path || this.same(f, b[i]!));
   }
 
-  // Also when an entry was taken out of one of them so far.
   private same(f: Rotated, g: Rotated): boolean {
     const [a, b] = [this.entries(f), this.entries(g)];
-    return a !== null && b !== null && a.length === b.length && (a.bytes.equals(b.bytes) || this.asNext(a).bytes.equals(this.asNext(b).bytes) || this.parts.some((_, i) => this.isPart(f, i) && this.isPart(g, i)));
+    return a !== null && b !== null && a.length === b.length && a.bytes.equals(b.bytes);
   }
 
   // Whether all that a file says is on record. One that says more than an older file did can be a

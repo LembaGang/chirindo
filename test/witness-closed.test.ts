@@ -191,25 +191,17 @@ describe("a line that another program wrote behind the end", () => {
   });
 });
 
-it("an erasure can still be announced behind the end, and nothing else", async () => {
+it("a line behind the end is in neither record, and that is said", async () => {
   expect((await run(["successor", log, next])).code).toBe(0);
-  let text = "";
-  const code = await runWitnessCli({ positional: ["erase", log, "1"], flags: new Map([["yes", true]]) }, { out: (t) => void (text += t), err: (t) => void (text += t), stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
-  expect([code, text]).toEqual([0, expect.stringContaining("Entry 3 of the log announces it")]);
-  expect((await run(["check", log])).code).toBe(12);
-  expect((await run(["record", log, "x"])).text).toMatch(/^CLOSED: this log ended with its entry 2/);
   appendFileSync(log, "late\n");
   expect(await run(["successor", log, next])).toMatchObject({ code: 5, text: expect.stringContaining("NOT IN EITHER RECORD: 1 entry") });
 }, 30_000);
 
-it("ending a log once more leaves it ended, before an erasure in it and after", async () => {
+it("ending a log once more leaves it ended", async () => {
   const ended = expect.stringContaining(`CLOSED: this log ended with its entry 2 and goes on in "agent-b.log"`);
   for (let i = 0; i < 2; i++) {
     expect((await run(["successor", log, next])).code).toBe(0);
     expect(await run([log])).toMatchObject({ code: 2, text: ended });
     expect(await run(["record", log, "x"])).toMatchObject({ code: 2, text: ended });
   }
-  expect((await run(["erase", log, "1"], { yes: true })).code).toBe(0);
-  expect((await run(["successor", log, next])).code).toBe(0);
-  expect(await run([log])).toMatchObject({ code: 2, text: ended });
 }, 30_000);

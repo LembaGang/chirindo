@@ -88,7 +88,6 @@ const COMMANDS = (): Record<string, { base: string[]; flags: string[]; witness?:
   record: { base: ["record", log, "{}"], flags: ["id", "log-name", "recovery-key"] },
   receipt: { base: ["receipt", log, "4"], flags: ["out", "sealed"] },
   check: { base: ["check", `${log}.1`, log], flags: ["id", "receipts", "reading-key", "before", "from", "through", "no-limits", "json", "bitcoin", "offline", "max-age"] },
-  erase: { base: ["erase", log, "4"], flags: ["reason", "rotated", "yes"] },
   evidence: { base: ["evidence", log], flags: ["out"] },
   successor: { base: ["successor", log, join(dir, "new.log")], flags: ["lost-key", "overtaken", "recovery-key"] },
   keepers: { base: ["keepers", `${log}.1`, log], flags: ["id", "receipts", "trustnotch", "trustnotch-account", "no-limits", "json"] },
@@ -205,12 +204,6 @@ describe("values that are wrong, or that can't count here", () => {
       [["verify", join(dir, "r4.json"), "--entry", join(dir, "empty")], 4, /none of the 0 entries/],
     ],
     batches: [[["batches", other, "--witness", "http://127.0.0.1:9", "--witness-key", OPEN], 3, /./]],
-    erase: [
-      [["erase", log, "4", "--reason", "because"], 2, /--reason/],
-      [["erase", log, "4", "--rotated", NOWHERE()], 2, /nosuchfile/],
-      [["erase", log, "4", "--rotated", other], 2, /holds none of entry 4/],
-      [["erase", log, "4", "--witness", "http://127.0.0.1:9", "--witness-key", OPEN], 2, /witness/],
-    ],
     successor: [
       [["successor", log, join(dir, "new.log"), "--lost-key", "--overtaken"], 2, /choose one/],
       [["successor", keyed, join(dir, "new.log"), "--recovery-key", NOWHERE()], 2, /nosuchfile/],
@@ -220,10 +213,10 @@ describe("values that are wrong, or that can't count here", () => {
     ],
     mcp: [[["mcp", "--recovery-key", join(dir, "k4.json")], 2, /--recovery-key/]],
   });
-  for (const name of ["one receipt, or --follow", "record", "receipt", "evidence", "id", "check", "keepers", "verify", "batches", "erase", "successor", "mcp"]) {
+  for (const name of ["one receipt, or --follow", "record", "receipt", "evidence", "id", "check", "keepers", "verify", "batches", "successor", "mcp"]) {
     it(name, async () => {
       for (const [argv, code, why] of CASES()[name]!) {
-        const named = argv.includes("--witness") || ["receipt", "evidence", "id", "erase", "mcp"].includes(argv[0]!) ? [] : own;
+        const named = argv.includes("--witness") || ["receipt", "evidence", "id", "mcp"].includes(argv[0]!) ? [] : own;
         const before = readFileSync(proofFileFor(log), "utf8");
         const r = await run(...argv, ...named);
         expect(r, argv.join(" ")).toMatchObject({ code });

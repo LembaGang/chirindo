@@ -1,6 +1,6 @@
 ---
 name: prove-agent-log
-description: Keep an AI agent's audit log with a neutral party's dated history, so that others can check it later. Use when someone asks to prove what an agent did, keep an audit log or audit trail of agent actions (refunds, payments, record changes), show that log entries weren't edited or deleted, hand a log to a customer, insurer or auditor, check a log or receipt they were given, notice that a log stopped, or take a person's details out of such a log.
+description: Keep an AI agent's audit log with a neutral party's dated history, so that others can check it later. Use when someone asks to prove what an agent did, keep an audit log or audit trail of agent actions (refunds, payments, record changes), show that log entries weren't edited or deleted, hand a log to a customer, insurer or auditor, check a log or receipt they were given, notice that a log stopped, or get a person's details out of such a log.
 ---
 
 # An agent's log with a neutral party's dated history
@@ -99,16 +99,9 @@ npx -y @headlessoracle/chirindo@0.8.0 witness check --id <log ID> --max-age 24h
 
 `QUIET`, exit 9: the newest receipt is older than that. Either nothing was logged, or the program that gets the receipts stopped, or it got none because a free limit was used up or the witness couldn't be reached. Exit 0: receipts still come. Neither says anything about the entries.
 
-## Take out what an entry said
+## When something has to go from a log
 
-When a customer's name or a password has to leave the log. Do it only when the user asks for it and names the entries: there is no way back. Stop whatever gets the log's receipts first (`--follow`, `mcp`, or a service that uses the package); a program that only writes the log can go on. The first command shows what would go, the second does it:
-
-```
-npx -y @headlessoracle/chirindo@0.8.0 witness erase agent.log 2
-npx -y @headlessoracle/chirindo@0.8.0 witness erase agent.log 2 --yes
-```
-
-Every other entry can still be checked, and every check from then on begins with `ERASED`. How long the entry was stays visible. It doesn't reach copies, backups and receipts that somebody has already. If it stops halfway, run the same command again.
+No command takes a single entry out. Keep names, messages and passwords out of the log from the start: a side file, and in the log only a hash made together with a random value (`examples/witness-details` in the package). When something has to go all the same, and only when the user asks for it: end the log with `chirindo witness successor agent.log agent-2.log`, let every program write the new one, and delete the old files, their proof file and their private folder `.witness/agent.log/`. There is no way back, so name the files to the user first. The new log goes on, and every check of it ends with 5, `NOT CONFIRMED`; the old one's entries can't be compared any more, and its receipts still show that so many entries stood there by then. Backups, copies and receipts that somebody has already aren't reached.
 
 ## Say these limits when you report a result
 

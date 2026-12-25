@@ -26,6 +26,7 @@ import { ProofKeeper } from "../src/witness-log/proofs.js";
 import { LogTree, leafHash, nodeHash, rootFromPath, tagged } from "../src/witness-log/tree.js";
 import type { WitnessReceipt } from "../src/witness.js";
 import { startStubWitness } from "./witness-stub.js";
+import { hurry } from "./witness-rotation-ways.js";
 
 const WIT = "witness.test";
 let root: string;
@@ -35,6 +36,11 @@ let opts: { url: string; key: string; name: string };
 let dir: string;
 let log: string;
 
+// A command waits some seconds for the lines of a program that writes on in a renamed file. Here nobody does.
+const quickly = (t: () => Promise<void>) => async (): Promise<void> => {
+  const calm = hurry();
+  await t().finally(calm);
+};
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "wl-"));
   rw = await startReferenceWitness({ port: 0, dir: join(root, "witness"), name: WIT });
@@ -229,7 +235,7 @@ describe("one receipt for the log so far", () => {
 });
 
 describe("a log kept in several files", () => {
-  it("goes on under one ID when it was rotated while nothing watched, its tail included", async () => {
+  it("goes on under one ID when it was rotated while nothing watched, its tail included", quickly(async () => {
     writeFileSync(log, lines(4));
     await run([log]);
     const id = await idOf();
@@ -251,8 +257,8 @@ describe("a log kept in several files", () => {
     }
     writeFileSync(log + ".1", lines(5).replace('"1.00"', '"9.00"'));
     expect((await run(["check", log + ".1", log], { id })).code).toBe(10);
-  });
-  it("asks for the older file when it can't be sure, and takes it by name", async () => {
+  }));
+  it("asks for the older file when it can't be sure, and takes it by name", quickly(async () => {
     writeFileSync(log, lines(4));
     await run([log]);
     const id = await idOf();
@@ -264,7 +270,7 @@ describe("a log kept in several files", () => {
     expect(r.err).toContain("--rotated <the older file");
     expect((await run([log], { rotated: old })).out).toContain("WITNESSED: 7 entries");
     expect((await run(["check", old, log], { id })).code).toBe(0);
-  });
+  }));
   it("never takes an edited log for a rotated one, also with a backup beside it", async () => {
     writeFileSync(log, lines(6));
     await run([log]);
@@ -279,7 +285,7 @@ describe("a log kept in several files", () => {
     rmSync(log + ".1");
     expect(await run([log])).toMatchObject({ code: 10, err: expect.stringContaining("CHANGED: from entry 5 on") });
   });
-  it("takes in every file that came in between, or says which one is missing", async () => {
+  it("takes in every file that came in between, or says which one is missing", quickly(async () => {
     writeFileSync(log, "service started\n");
     await run([log]);
     const id = await idOf();
@@ -317,8 +323,8 @@ describe("a log kept in several files", () => {
     utimesSync(log + ".00.gz", new Date(), statSync(log + ".00").mtime);
     rmSync(log + ".00");
     expect((await run(["check", log + ".2", log + ".1", log + ".0", log + ".00.gz", log], { id })).code).toBe(0);
-  });
-  it("rebuilds lost or damaged hashes from the log's own files, never from a changed log", async () => {
+  }));
+  it("rebuilds lost or damaged hashes from the log's own files, never from a changed log", quickly(async () => {
     writeFileSync(log, lines(4));
     await run([log]);
     const leaves = join(stateDirFor(log), "leaves");
@@ -341,7 +347,7 @@ describe("a log kept in several files", () => {
     rmSync(leaves);
     writeFileSync(log + ".1", lines(5).replace('"1.00"', '"9.00"'));
     expect((await run([log], { rotated: log + ".1" })).code).toBe(4);
-  });
+  }));
   it("a half-written last line of an older file is an entry, not something to hide in", async () => {
     writeFileSync(log, "a\nb");
     renameSync(log, log + ".1");
@@ -469,8 +475,10 @@ describe("recording from code", () => {
     const l = await openWitnessedLog(log, { witness: opts });
     await l.record("a");
     appendFileSync(log, "other\nhalf");
+    setTimeout(() => appendFileSync(log, " a line\n"), 300);
     const r = await l.record("b");
     expect(r.entry).toBe(4);
+    expect(readFileSync(log, "utf8").split("\n").slice(1, 3)).toEqual(["other", "half a line"]);
     expect(checkActionReceipt(r.receipt, choice, Buffer.from(r.line)).entry).toBe(4);
     await l.close();
   });
@@ -645,7 +653,7 @@ describe("recording from code", () => {
     await again.close();
     await old.close();
   });
-  it("writes the entry also when the file was rotated away and nobody made a new one", async () => {
+  it("writes the entry also when the file was rotated away and nobody made a new one", quickly(async () => {
     const l = await openWitnessedLog(log, { witness: opts, onNotice: () => {} });
     await l.record("a");
     renameSync(log, log + ".1");
@@ -656,7 +664,7 @@ describe("recording from code", () => {
     expect((await run(["record", log, "c"])).code).toBe(0);
     expect(statSync(log).mode & 0o077).toBe(0);
     expect((await run(["check", log + ".1", log + ".2", log], { id: l.logId })).code).toBe(0);
-  });
+  }));
   it("shows which agent's record is missing from several", async () => {
     // Each agent has its own log and ID. Whoever holds the IDs sees from the witness
     // alone how far each record went and when, so a withheld one doesn't go unnoticed.
@@ -1186,14 +1194,14 @@ describe("the whole log, when the witness is gone", () => {
     expect(cut.out).toContain("The witness was NOT asked");
     expect(JSON.parse((await run(["check", join(dir, "cut")], { id, receipts: f, offline: true, json: true }, { witness: gone() })).out)).toMatchObject({ offline: true, verdict: "SHORTER" });
   });
-  it("a rotated log's evidence says that the older files belong to it", async () => {
+  it("a rotated log's evidence says that the older files belong to it", quickly(async () => {
     writeFileSync(log, lines(2));
     await run([log]);
     renameSync(log, log + ".1");
     writeFileSync(log, lines(1, 3));
     await run([log]);
     expect((await run(["evidence", log], { out: join(dir, "h") })).err).toMatch(/check \S*agent\.log\.1 \S*agent\.log --id/);
-  });
+  }));
   it("never goes offline by itself, and says how to", async () => {
     writeFileSync(log, lines(2));
     await run([log]);

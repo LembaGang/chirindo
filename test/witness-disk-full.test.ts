@@ -1,9 +1,10 @@
 // A disk that is full for a moment, at each place where a log's own process writes: nothing
 // half written stays, and it goes on by itself once there is room.
 
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const disk = vi.hoisted(() => ({ full: null as null | ((what: string, args: unknown[]) => boolean) }));
@@ -23,10 +24,12 @@ vi.mock("node:fs", async (original) => {
   return fs;
 });
 
+const { hurry } = await import("./witness-rotation-ways.js");
 const { runWitnessCli } = await import("../src/witness-log/command.js");
 const { openWitnessedLog } = await import("../src/witness-log/log.js");
 const { proofFileFor, readEvidence } = await import("../src/witness-log/prooffile.js");
 const { startReferenceWitness } = await import("../src/reference-witness/node.js");
+const { loadIdentity, stateDirFor } = await import("../src/witness-log/state.js");
 
 let dir: string;
 let log: string;
@@ -45,13 +48,13 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function run(positional: string[], flags: Record<string, string | true> = {}, io: { stopped?: Promise<void>; onText?: (t: string) => void } = {}) {
+async function run(positional: string[], flags: Record<string, string | true> = {}, io: { stopped?: Promise<void>; onText?: (t: string) => void } = {}, rotated: string[] = []) {
   let text = "";
   const add = (t: string): void => {
     text += t;
     io.onText?.(t);
   };
-  const code = await runWitnessCli({ positional, flags: new Map<string, string | true>([["witness", w.url], ["witness-key", w.key], ["witness-name", w.name], ...Object.entries(flags)]) }, { out: add, err: add, stdin: () => Buffer.alloc(0), stopped: () => io.stopped ?? new Promise(() => {}) });
+  const code = await runWitnessCli({ positional, flags: new Map<string, string | true>([["witness", w.url], ["witness-key", w.key], ["witness-name", w.name], ...Object.entries(flags)]), multi: new Map(rotated.length > 0 ? [["rotated", rotated]] : []) }, { out: add, err: add, stdin: () => Buffer.alloc(0), stopped: () => io.stopped ?? new Promise(() => {}) });
   return { code, text };
 }
 const inLog = () => readFileSync(log, "utf8").trim().split("\n").map((l) => (JSON.parse(l) as { action: unknown }).action);
@@ -185,3 +188,88 @@ it("part of a line left in the log itself stays an entry of its own, and the pro
   expect(last).toBe(three.line);
   expect((await run(["check", log])).code).toBe(0);
 });
+
+it("as the lock is taken: says so, and leaves none that looks like another process's", async () => {
+  writeFileSync(log, "one\n");
+  expect((await run([log])).code).toBe(0);
+  const lock = join(stateDirFor(log), "lock");
+  disk.full = (what, [to]) => what === "writeFileSync" && to === lock;
+  expect((await run([log])).text).toContain("ENOSPC");
+  expect(existsSync(lock)).toBe(false);
+  disk.full = null;
+  expect((await run([log])).code).toBe(0);
+});
+
+it("as the recovery key is written: there is no key of the log yet, and the next run makes both", async () => {
+  const at = `${dir}.recovery.json`;
+  writeFileSync(log, "one\n");
+  disk.full = (what, [to]) => what === "writeFileSync" && to === at;
+  try {
+    expect((await run([log], { "recovery-key": at })).text).toContain("ENOSPC");
+    expect(existsSync(join(stateDirFor(log), "key.json"))).toBe(false);
+    disk.full = null;
+    expect((await run([log], { "recovery-key": at })).code).toBe(0);
+    expect(existsSync(at)).toBe(true);
+  } finally {
+    rmSync(at, { force: true });
+  }
+});
+
+// As a kill at that write does: what was written before it stands, and nothing after it.
+it("a run that is stopped at any write while it takes in several rotated files leaves nothing that reads CHANGED", async () => {
+  const calm = hurry();
+  try {
+    const text = (a: number, b: number): string => Array.from({ length: b - a + 1 }, (_, i) => `{"n":${a + i}}\n`).join("");
+    writeFileSync(log, text(1, 3));
+    expect((await run([log])).code).toBe(0);
+    const { logId } = loadIdentity(stateDirFor(log));
+    appendFileSync(log, text(4, 5));
+    renameSync(log, `${log}.3`);
+    writeFileSync(`${log}.2`, text(6, 9));
+    writeFileSync(`${log}.1`, text(10, 11));
+    writeFileSync(log, text(12, 13));
+    const kept = `${dir}-kept`;
+    cpSync(dir, kept, { recursive: true, preserveTimestamps: true });
+    const named = { rotated: `${log}.1` };
+    const older = [3, 2, 1].map((n) => `${log}.${n}`);
+    try {
+      let stopped = true;
+      for (let n = 1; stopped; n++) {
+        // The same files, with their numbers as rotation knows them; the private folder as it was.
+        rmSync(join(dir, ".witness"), { recursive: true });
+        cpSync(join(kept, ".witness"), join(dir, ".witness"), { recursive: true, preserveTimestamps: true });
+        writeFileSync(proofFileFor(log), readFileSync(proofFileFor(join(kept, "agent.log"))));
+        let left = n;
+        stopped = false;
+        disk.full = (what) => what !== "appendFileSync" && --left < 0 && (stopped = true);
+        await run([log], named, {}, older);
+        disk.full = null;
+        const r = await run([log], named, {}, older);
+        expect(r, `stopped at write ${n}`).toMatchObject({ code: 0, text: expect.not.stringContaining("CHANGED") });
+        expect(await run(["check", ...older, log], { id: logId })).toMatchObject({ code: 0, text: expect.stringContaining("entries 1 to 13 are what the witness saw") });
+      }
+    } finally {
+      rmSync(kept, { recursive: true, force: true });
+    }
+  } finally {
+    calm();
+  }
+}, 120_000);
+
+it("an entry that is written into a file which was packed and deleted that moment is written again", async () => {
+  writeFileSync(log, "one\n");
+  expect((await run([log])).code).toBe(0);
+  let once = true;
+  disk.full = (what, [, bytes]) => {
+    if (once && what === "writeSync" && Buffer.isBuffer(bytes) && bytes.includes("mine")) {
+      once = false;
+      writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(log)));
+      rmSync(log);
+    }
+    return false;
+  };
+  expect((await run(["record", log, "mine"])).code).toBe(0);
+  expect(once).toBe(false);
+  expect(readFileSync(log, "utf8")).toContain("mine");
+  expect(await run(["check", `${log}.1.gz`, log])).toMatchObject({ code: 0, text: expect.stringContaining("entries 1 to 2 are what the witness saw") });
+}, 30_000);

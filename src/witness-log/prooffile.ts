@@ -7,14 +7,14 @@ import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, openSync, 
 import { createHash, type Hash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import type { WitnessReceipt } from "../witness.js";
-import { NOTICE_TYPE, addTo, firstFrom, inOrder, keyLines, readNotice, type Erased } from "./erased.js";
+import { NOTICE_TYPE, addTo, readNotice, type Erased } from "./erased.js";
 import { Counted, TooMuch, chunksOf, openOrdinary } from "./files.js";
 import { FILE_TYPE, readFileLine, type FileStart } from "./partial.js";
 import { countOf } from "./receipt.js";
 import { inCommand, quoted } from "./say.js";
-import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, type LogHeader, type SaltNode } from "./seal.js";
+import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, readingKeyLine, type LogHeader, type SaltNode } from "./seal.js";
 import { allStrings, isObject, objectHash, readJson, type Strings } from "./signed.js";
-import { EXIT, WitnessLogError, hashOf, makeFile, writeOver, type Identity, type Prefix } from "./state.js";
+import { EXIT, WitnessLogError, hashOf, makeFile, named, tooOld, type Identity, type Prefix } from "./state.js";
 
 const ANCHOR = "witness.anchor/1";
 const ANCHOR_PROOF = "witness.anchor-proof/1";
@@ -226,7 +226,6 @@ export function proofFileLogId(path: string): string | undefined {
   }
 }
 
-const KEY_RANGE = /"from":"(\d+)","through":"(\d+)"/;
 const KEY_LINE = `{"type":"${READING_KEY_TYPE}"`;
 const row = (o: object): string => JSON.stringify(o) + "\n";
 
@@ -242,8 +241,7 @@ export class ProofFile {
   private readonly noted = new Set<number>();
   private readonly statements = new Set<unknown>();
   private keysThrough = 0;
-  private readonly told = new Set<string>(); // the notices
-  private hash: Hash;
+  private readonly hash: Hash;
   private bytes: number;
   private torn = false; // half a write may stand at the end
   private flushed = true;
@@ -271,31 +269,6 @@ export class ProofFile {
       this.read(b.toString("utf8"));
     }
     this.verified = sealed !== undefined && sealed.bytes <= b.length && hashOf(b.subarray(0, sealed.bytes)) === sealed.sha256 ? sealed.count : 0;
-    this.dropErased();
-  }
-
-  // Takes the keys of erased entries out, wherever a line still holds one. This is the only
-  // time that the file is written anew. Every other line stays as it is.
-  dropErased(): void {
-    const { header, salts, erased, privateKey } = this.id;
-    if (erased.size === 0) return;
-    let some = false;
-    const gone = inOrder(erased);
-    const text = readFileSync(this.path, "utf8")
-      .split("\n")
-      .map((l) => {
-        if (!l.startsWith(KEY_LINE)) return l;
-        const [, from, through] = KEY_RANGE.exec(l)!.map(Number) as [number, number, number];
-        if (!(gone[firstFrom(gone, from)]! <= through)) return l;
-        some = true;
-        return keyLines(header, salts, erased, from, through, privateKey, this.told, gone);
-      })
-      .flat()
-      .join("\n");
-    if (!some) return;
-    writeOver(this.path, Buffer.from(text));
-    this.hash = createHash("sha256").update(text);
-    this.bytes = Buffer.byteLength(text);
   }
 
   // The owner has the reading key itself, so of those lines only the reach matters.
@@ -315,13 +288,12 @@ export class ProofFile {
       const type = isObject(v) ? v["type"] : undefined;
       if (type === RECEIPT) this.receipts.push(v as WitnessReceipt);
       else if (type === ANCHOR_PROOF) this.proofs.push(v);
-      else if (type === NOTICE_TYPE) this.told.add(l);
+      else if (type === NOTICE_TYPE && readNotice(Buffer.from(l), this.id.logId) !== null) throw tooOld(`${quoted(basename(this.path))} says that entries of this log were erased`, "Nothing more is sent for this log.");
       else if (type === HANDOVER) this.handovers.push(v);
       else if (type === FILE_TYPE) this.noted.add(Number(v["first"]));
       else if (type === ANCHOR) this.statements.add(v["signature"]);
       else if (type === undefined) throw new WitnessLogError(EXIT.unreadable, `${quoted(this.path)} line ${i + 1} is not JSON of the kind this file holds.`);
     });
-    while (this.told.has(this.id.erased.get(this.keysThrough + 1)?.line ?? "")) this.keysThrough++;
   }
 
   // All of it or nothing: half a line would spoil the file for whoever reads it.
@@ -329,7 +301,7 @@ export class ProofFile {
     if (this.torn) this.cut();
     this.torn = true;
     try {
-      appendFileSync(this.path, text, { mode: 0o600 });
+      named(this.path, () => appendFileSync(this.path, text, { mode: 0o600 }));
     } catch (e) {
       try {
         this.cut();
@@ -365,19 +337,11 @@ export class ProofFile {
   // The keys for exactly the entries that a receipt adds go in one write with it.
   addReceipt(r: WitnessReceipt): void {
     const through = countOf(r);
-    const { header, salts, erased, privateKey } = this.id;
-    const keys = this.keysThrough >= through ? "" : keyLines(header, salts, erased, this.keysThrough + 1, through, privateKey, this.told).map((l) => l + "\n").join("");
+    const { header, salts, privateKey } = this.id;
+    const keys = this.keysThrough >= through ? "" : row(readingKeyLine(header, salts, this.keysThrough + 1, through, privateKey));
     this.write(keys + row({ type: r["type"], ...r })); // `type` first, as lastReceipts looks for it
     this.keysThrough = Math.max(this.keysThrough, through);
     this.receipts.push(r);
-  }
-
-  // A copy of a notice, before the first of its entries is written over: whoever has only older files
-  // of the log needs it.
-  addNotice(line: string): void {
-    if (this.told.has(line)) return;
-    this.write(line + "\n");
-    this.told.add(line);
   }
 
   addProof(p: Row): void {

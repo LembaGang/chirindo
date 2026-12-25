@@ -55,21 +55,6 @@ export interface Closing {
   notices?: number;
 }
 
-// The first valid closing line among a log's entries, the first of which is number `first`.
-export function findClosing(entries: Iterable<Buffer>, h: LogHeader, first = 1): Closing | null {
-  let n = first - 1;
-  let found: Closing | null = null;
-  for (const e of entries) {
-    n++;
-    if (found !== null) found.after++;
-    else {
-      const successor = readSuccessor(e, n, h);
-      if (successor !== null) found = { entry: n, successor, recovery: h.recovery_key_sha256 !== "", after: 0 };
-    }
-  }
-  return found;
-}
-
 export const WHY = ["closed", "key_lost", "overtaken"] as const;
 export interface Predecessor {
   logId: string;
@@ -131,22 +116,4 @@ export function checkLink(newId: string, p: Predecessor, receipts: readonly Witn
   if (closing === undefined) return open(`only the old log's own last entry can confirm it, and that log wasn't given.${more}`);
   if (closing === null) return open(`the old log has no signed closing line.${more}`);
   return open(`the old log's last entry says the same, signed with that log's own key, and ${COPY}. Only a recovery key, made when a log begins and kept elsewhere, can confirm it.${more}`);
-}
-
-export interface Chain {
-  logs: string[]; // the first one included
-  // Why the walk ended: no further log, one that was already seen, or MAX_LOGS reached.
-  ended: "end" | "loop" | "limit";
-}
-
-// Follows a log's successors, or its predecessors: `next` gives the log that one names.
-export async function followLogs(start: string, next: (logId: string) => Promise<string | null> | string | null, max = MAX_LOGS): Promise<Chain> {
-  const seen = new Set([start]);
-  for (let at = start; ; ) {
-    const to = await next(at);
-    if (to === null) return { logs: [...seen], ended: "end" };
-    if (seen.has(to)) return { logs: [...seen], ended: "loop" };
-    if (seen.size >= max) return { logs: [...seen], ended: "limit" };
-    seen.add((at = to));
-  }
 }

@@ -551,7 +551,10 @@ When the newest receipt is dated later than the checker's own clock by more than
 
 An owner can take the content of an entry out of the log so that every other entry can still be checked. Three things change.
 
-**The notice.** First the owner's tool adds an entry to the log that names what is about to be erased, exactly its JCS bytes:
+No command of the package's version 0.8 does this. The rule for checkers stands all the same, so that a log in which it was done is read rightly. A writer that doesn't know how to keep such a log must write nothing to it and send nothing for it: when
+a valid notice is among the log's entries or in its proof file, or the private folder says that an entry was erased.
+
+**The notice.** First an entry is added to the log that names what is about to be erased, exactly its JCS bytes:
 
 ```
 { "type": "witness.erasure/1", "log_id": "<log ID>",
@@ -608,7 +611,7 @@ Lines that other programs add meanwhile must all stay, and a file that the log i
 
 **Stopped halfway.** A tool that is stopped leaves entries that are announced and still there (exit 5), or erased (exit 12). Two moments are different. An entry that crosses the edge of a disk block can be half
 written over: it then reads "changed", and the checker says that a stopped erasure looks the same. And a packed file can't be read while its new content is being written: its first byte is 0 until all of it is there. The
-tool notes both beforehand, and finishes them the next time it opens the log.
+tool must note both beforehand, and finish them the next time it opens the log.
 
 What each of them can still do:
 

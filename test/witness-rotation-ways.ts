@@ -1,4 +1,4 @@
-// One honest log, rotated, packed and erased from in the ways that programs do it, all drawn
+// One honest log, rotated and packed in the ways that programs do it, all drawn
 // from a seed. Whenever the command asks, the true one of its answers is followed as printed.
 // Says what went wrong, or null. Used by witness-rotation-ways.test.ts, and by hand for more:
 //   npx tsx test/witness-rotation-ways.ts <logs> <first seed>
@@ -19,7 +19,6 @@ export interface Told {
   way: string;
   did: string[];
   asked: number;
-  erased: number;
   wrong: string | null;
   // Two readings that nothing tells apart, where the lines never repeated: said, and not asked.
   said: boolean;
@@ -57,7 +56,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const keep = pick(0, 0, 1, 2, 3); // how many older files stay, all with 0
   const watching = empties ? "no" : pick("no", "no", "yes", "at times");
   const equal = rnd(5) === 0; // the times of what is written between two looks are the same
-  const told: Told = { seed, way: `${copies ? "copy, " : ""}${empties ? "copy and empty, " : ""}${names}, ${pack}, time ${cut}${equal ? ", equal times" : ""}, ${create ? "create" : "nocreate"}, repeats ${repeats}, keeps ${keep === 0 ? "all" : keep}, watched ${watching}`, did: [], asked: 0, erased: 0, wrong: null, said: false, silent: false, ended: false };
+  const told: Told = { seed, way: `${copies ? "copy, " : ""}${empties ? "copy and empty, " : ""}${names}, ${pack}, time ${cut}${equal ? ", equal times" : ""}, ${create ? "create" : "nocreate"}, repeats ${repeats}, keeps ${keep === 0 ? "all" : keep}, watched ${watching}`, did: [], asked: 0, wrong: null, said: false, silent: false, ended: false };
   const { did } = told;
 
   // The log's older files in their true order, each by the path of its plain or packed form.
@@ -119,7 +118,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const run = async (positional: string[], flags: Record<string, string | true> = {}, rotated: string[] = []) => {
     let out = "";
     const say = (t: string): void => void (out += t);
-    const f = new Map<string, string | true>(Object.entries({ ...(positional[0] === "erase" ? {} : { witness: w.url, "witness-key": w.opts.key }), ...flags, ...(rotated.length > 0 ? { rotated: rotated.at(-1)! } : {}) }));
+    const f = new Map<string, string | true>(Object.entries({ witness: w.url, "witness-key": w.opts.key, ...flags, ...(rotated.length > 0 ? { rotated: rotated.at(-1)! } : {}) }));
     const code = await runWitnessCli({ positional, flags: f, multi: new Map(rotated.length > 0 ? [["rotated", rotated]] : []) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
     return { code, out };
   };
@@ -212,7 +211,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
           if (/CHANGED|SHORTER/.test((e as Error).message)) return fail((e as Error).message);
         }
       }
-      const from = Date.now();
+      const from = new Date().getTime(); // the time that files get: hurry() sets Date.now ahead
       for (let k = 0, m = 1 + rnd(3); k < m; k++) {
         const op = rnd(3);
         if (op === 0) write(1 + rnd(3)), did.push("write");
@@ -245,18 +244,6 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       bad = await look();
       if (half !== null) rmSync(half, { force: true });
       if (bad !== null) return told.said || told.ended ? told : fail(bad);
-      const size = keptEntries(stateDirFor(log));
-      if (rnd(4) === 0 && size > 0 && size === total() && existsSync(log)) {
-        live?.close();
-        live = null;
-        const e = 1 + rnd(size);
-        const r = await run(["erase", log, String(e)], { yes: true });
-        did.push(`erase ${e}: ${r.code}`);
-        // Asked here as `witness` would ask, and the next look answers it.
-        if (r.code === 2 && /it isn't certain which files/.test(r.out) && answer(r.out) !== null) told.asked++;
-        else if (r.code !== 0 && !/fits? two parts|says? exactly|announces erasures/.test(r.out) && !(gone > 0 && /isn't beside the log/.test(r.out))) return fail(`erase ${e}: ${r.out}`);
-        if (r.code === 0) told.erased++;
-      }
     }
     if (!existsSync(log)) write(1);
     if ((bad = await look()) !== null) return told.said || told.ended ? told : fail(bad);
@@ -266,7 +253,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     if (keptEntries(stateDirFor(log)) === 0) return told;
     const c = await run(["check", ...files()], { id: loadIdentity(stateDirFor(log)).logId });
     // Without the oldest files it says that they are missing.
-    if (gone > 0 ? ![0, 5, 11, 12].includes(c.code) : c.code !== (told.erased > 0 ? 12 : 0)) return fail(`check ${c.code}: ${c.out}`);
+    if (gone > 0 ? ![0, 5, 11].includes(c.code) : c.code !== 0) return fail(`check ${c.code}: ${c.out}`);
     return told;
   } catch (e) {
     return fail(`threw ${(e as Error).stack}`);
@@ -276,14 +263,16 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   }
 }
 
-// `erase` looks for a while whether somebody still writes. Here nobody does.
+// The first run after a rotation looks for a while whether somebody still writes. Here nobody does.
 export function hurry(): () => void {
   const real = globalThis.setTimeout;
   const { now } = Date;
+  const passed = performance.now.bind(performance);
   let ahead = 0;
   Date.now = () => now() + ahead;
+  performance.now = () => passed() + ahead;
   const quick = ((f: () => void, ms = 0, ...a: unknown[]) => {
-    if (![100, 300, 1_500].includes(ms)) return real(f, ms, ...(a as []));
+    if (![25, 100, 300, 1_500].includes(ms)) return real(f, ms, ...(a as []));
     ahead += ms;
     return real(f, 1, ...(a as []));
   }) as typeof setTimeout;
@@ -291,6 +280,7 @@ export function hurry(): () => void {
   return () => {
     globalThis.setTimeout = real;
     Date.now = now;
+    performance.now = passed;
   };
 }
 
@@ -299,13 +289,12 @@ if (process.argv[1]?.endsWith("witness-rotation-ways.ts") === true) {
   hurry();
   const root = mkdtempSync(join(tmpdir(), "ways-"));
   const w = await startFakeWitness();
-  const sum = { logs: 0, asked: 0, erased: 0, said: 0, silent: 0, ended: 0, wrong: 0 };
+  const sum = { logs: 0, asked: 0, said: 0, silent: 0, ended: 0, wrong: 0 };
   const ways = new Map<string, number>();
   for (let i = first; i < first + logs; i++) {
     const t = await oneLog(i, w, root);
     sum.logs++;
     sum.asked += t.asked;
-    sum.erased += t.erased;
     sum.said += Number(t.said);
     sum.silent += Number(t.silent);
     sum.ended += Number(t.ended);

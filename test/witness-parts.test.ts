@@ -7,13 +7,15 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
 import { WITNESS_BOOLEAN_FLAGS, runWitnessCli } from "../src/witness-log/command.js";
 import { explain } from "../src/witness-log/log.js";
 import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { proofFileFor } from "../src/witness-log/prooffile.js";
 import { stateDirFor } from "../src/witness-log/state.js";
+
+vi.setConfig({ testTimeout: 30_000 }); // the first run after a rotation waits for whoever still writes the older file
 
 let root: string;
 let dir: string;

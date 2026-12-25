@@ -61,7 +61,6 @@ describe.runIf(ROOT)("root runs a command on the log of another user", () => {
     ["a run after the proof file was lost", () => [log], () => rmSync(`${log}.witness`)],
     ["a run after a rotation that made no new file", () => [log], () => renameSync(log, `${log}.1`)],
     ["record after one", () => ["record", log, "five"], () => (renameSync(`${log}.1`, `${log}.2`), renameSync(log, `${log}.1`))],
-    ["erase", () => ["erase", log, "2", "--yes"]],
   ];
   it("nothing in the folder is root's afterwards, and the log's own program goes on", async () => {
     put(log, "one\ntwo\n");
@@ -126,7 +125,7 @@ describe.runIf(ROOT)("a user who can't write a log's files", () => {
       if (open) for (const f of readdirSync(dir, { recursive: true }).map(String)) chmodSync(join(dir, f), statSync(join(dir, f)).isDirectory() ? 0o777 : 0o666);
       if (open) chmodSync(dir, 0o777);
       const before = JSON.stringify([all(dir), readFileSync(log, "utf8")]);
-      for (const args of [[log], [log, "--follow"], ["record", log, "x"], ["erase", log, "1", "--yes"], ["successor", log, join(dir, "b.log")], ...(open ? [] : [["id", log], ["receipt", log, "1"], ["evidence", log], ["batches", log]])]) {
+      for (const args of [[log], [log, "--follow"], ["record", log, "x"], ["successor", log, join(dir, "b.log")], ...(open ? [] : [["id", log], ["receipt", log, "1"], ["evidence", log], ["batches", log]])]) {
         const r = await as(OTHER, ...args);
         expect([args[0]!.replace(dir, ""), r.code, said(r)]).toEqual([args[0]!.replace(dir, ""), 2, expect.stringMatching(/^NOT DONE: "[^"]*" belongs to the user (number 65534|"[^"]+" \(65534\)), and this runs as (number 65533|"[^"]+" \(65533\)), who .*\. Nothing was changed or sent\. Run it as the user that the log's files belong to, for example with: sudo -u /)]);
         if (args[0] === "record") expect(said(r)).toContain("\nNOT RECORDED: the entry was not written to the log.");
@@ -148,10 +147,10 @@ describe.runIf(ROOT)("a user who can't write a log's files", () => {
     lchownSync(join(own, "agent.log"), OTHER, OTHER);
     expect((await as(OTHER, join(own, "agent.log"))).code).toBe(0); // a set-up of its own, by a link
     const before = readFileSync(join(own, "agent.log.witness"), "utf8");
-    for (const args of [["record", join(own, "agent.log"), "x"], ["successor", join(own, "agent.log"), join(own, "b.log")], ["erase", join(own, "agent.log"), "1", "--yes"]]) expect(await as(OTHER, ...args)).toMatchObject({ code: 2, text: expect.stringMatching(/agent\.log" belongs to the user .*who may not write it\. Nothing was changed or sent/) });
+    for (const args of [["record", join(own, "agent.log"), "x"], ["successor", join(own, "agent.log"), join(own, "b.log")]]) expect(await as(OTHER, ...args)).toMatchObject({ code: 2, text: expect.stringMatching(/agent\.log" belongs to the user .*who may not write it\. Nothing was changed or sent/) });
     expect([readFileSync(log, "utf8"), readFileSync(join(own, "agent.log.witness"), "utf8"), existsSync(join(own, "b.log"))]).toEqual(["one\n", before, false]);
-    // Root takes an entry out there, and both users keep what is theirs.
-    expect((await as(undefined, "erase", join(own, "agent.log"), "1", "--yes")).code).toBe(0);
+    // Root can, and both users keep what is theirs.
+    expect((await as(undefined, "record", join(own, "agent.log"), "x")).code).toBe(0);
     expect(statSync(log).uid).toBe(AGENT);
     expect([...new Set(Object.values(all(own)).map((o) => o.split(" ")[0]))]).toEqual([`${OTHER}:${OTHER}`]);
     expect((await as(OTHER, join(own, "agent.log"))).code).toBe(0);
@@ -166,7 +165,6 @@ it("a mode that the owner gave a file stays", async () => {
   chmodSync(join(state, "key.json"), 0o400);
   chmodSync(`${log}.witness`, 0o644);
   expect((await as(undefined, "record", log, "two")).code).toBe(0);
-  expect((await as(undefined, "erase", log, "1", "--yes")).code).toBe(0);
   expect(Object.fromEntries(["state.json", "pace.json", "leaves", "tree", "key.json"].map((f) => [f, (statSync(join(state, f)).mode & 0o777).toString(8)]))).toEqual({ "state.json": "640", "pace.json": "640", leaves: "640", tree: "640", "key.json": "400" });
   expect((statSync(`${log}.witness`).mode & 0o777).toString(8)).toBe("644");
 }, 30_000);
