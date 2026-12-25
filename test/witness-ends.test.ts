@@ -248,7 +248,7 @@ describe("work that grew with the square of what was handed over", () => {
   it("a year of rotated files on record, of which a few are there (reader r5)", async () => {
     const r = made([["x"]], [1]);
     const dir = folder(r);
-    const [DAYS, N] = [365, 4_000];
+    const [DAYS, N] = [365, 12_000];
     const l = Entries.of(Array.from({ length: DAYS * N }, (_, i) => Buffer.from(`${i}`)));
     writeFileSync(join(dir, "leaves"), Buffer.concat([l.bytes, Entries.of([Buffer.from("x")]).bytes]));
     for (let k = 1; k <= 7; k++) put(r.dir, `agent.log.${k}`, jsonl(Array.from({ length: N }, (_, i) => (k === 3 && i % 3 === 0 ? "altered" : `${(DAYS - k) * N + i}`))));

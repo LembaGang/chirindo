@@ -380,8 +380,7 @@ const largest = (n: number): number => {
 };
 
 // Whether the first entry given is the one that such a line names. Undefined without a key.
-export function begins(g: Pick<Given, "salts" | "hashes" | "opening">, { first, firstLeaf }: FileStart): boolean | undefined {
-  const salt = g.salts.salt(first);
+export function begins(g: Pick<Given, "salts" | "hashes" | "opening">, { first, firstLeaf }: FileStart, salt = g.salts.salt(first)): boolean | undefined {
   if (salt !== null && sealedLeaf(salt, g.hashes.at(0)).equals(firstLeaf)) return true;
   const known = g.opening(first);
   return known === undefined && salt === null ? undefined : known?.equals(firstLeaf) === true;
@@ -393,6 +392,12 @@ export function begins(g: Pick<Given, "salts" | "hashes" | "opening">, { first, 
 // is no such way. `full`: it ends right where the next one begins, given or not.
 export function lay(files: readonly Given[], starts: readonly FileStart[], signed: Signed, through: number, work: Work, eachAtOne = false): { at: Start; full: boolean }[] | undefined {
   const at = [...new Map([ONE, ...starts].map((s) => [s.first, s])).values()].sort((a, b) => a.first - b.first) as (Start | FileStart)[];
+  // The salt of each one's first entry, which takes ten times what comparing it with a file does.
+  const saltOf = new Map<Start, Buffer | null>();
+  const fits = (g: Given, s: FileStart): boolean => {
+    if (!saltOf.has(s)) saltOf.set(s, work.take(10) ? g.salts.salt(s.first) : null);
+    return begins(g, s, saltOf.get(s)) !== false;
+  };
   const roomAt = (i: number): number => (at[i + 1]?.first ?? Infinity) - at[i]!.first;
   // First those where a receipt fits all of it, or where it leads to what is noted for the next file; last
   // those where it doesn't.
@@ -404,7 +409,7 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
       if (i < from) return;
       const next = at[i + 1];
       const room = roomAt(i);
-      if (g.hashes.length > room || !work.take(10) || ("firstLeaf" in s && s.first > 1 && begins(g, s) === false)) return;
+      if (g.hashes.length > room || !work.take() || ("firstLeaf" in s && s.first > 1 && !fits(g, s))) return;
       const noted: Roots = new Map(next === undefined || g.hashes.length < room ? [] : [[next.first - 1, { root: tagged(new PartialTree(next.first - 1, next.before).root()), at: "" }]]);
       const here = noted.size === 0 ? g : { ...g, open: false };
       const r = readFrom(here, s, signed, work, noted);
@@ -430,24 +435,38 @@ export function lay(files: readonly Given[], starts: readonly FileStart[], signe
   }
   // Each to a start of its own.
   const taken = new Map<number, number>();
-  const seat = (file: number, seen: Set<number>): boolean =>
-    [false, true].some((move) =>
-      can[file]!.some((i) => {
+  const seat = (file: number): boolean => {
+    const seats = new Map([...taken].map(([i, f]) => [f, i]));
+    const wants = new Map<number, number>(); // which file got to this start first
+    const some = [file];
+    for (const f of some) {
+      for (const i of can[f]!) {
         pause();
-        if (seen.has(i) || taken.has(i) !== move) return false;
-        seen.add(i);
-        if (move && !seat(taken.get(i)!, seen)) return false;
-        taken.set(i, file);
+        if (wants.has(i)) continue;
+        wants.set(i, f);
+        const other = taken.get(i);
+        if (other !== undefined) {
+          some.push(other);
+          continue;
+        }
+        // It is free. Whoever wanted it gives up its own start to the one that wanted that.
+        for (let at: number | undefined = i; at !== undefined; ) {
+          const by = wants.get(at)!;
+          taken.set(at, by);
+          at = seats.get(by);
+        }
         return true;
-      }),
-    );
+      }
+    }
+    return false;
+  };
   // Those with a place that is surely theirs choose first.
   for (const f of [...files.keys()].sort((a, b) => Number(sure.has(b)) - Number(sure.has(a)))) {
-    if (seat(f, new Set())) continue;
+    if (seat(f)) continue;
     if (taken.has(0) || open.size === 0) return undefined;
     for (const o of open) can[o]!.push(...placesOf(files[o]!, 0, 1).flat());
     open.clear();
-    if (!seat(f, new Set())) return undefined;
+    if (!seat(f)) return undefined;
   }
   const out: { at: Start; full: boolean }[] = [];
   for (const [i, f] of taken) out[f] = { at: at[i]!, full: files[f]!.hashes.length === roomAt(i) };
