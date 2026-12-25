@@ -13,7 +13,7 @@
 
 import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { EXIT, WitnessLogError, belongTo, replaceFile } from "./state.js";
+import { EXIT, WitnessLogError, belongTo, named, replaceFile } from "./state.js";
 import { NONE, sealedLeaf, type Leaves, type SaltSource } from "./seal.js";
 import { HASH, HashList, HashTree, nodeHash } from "./tree.js";
 
@@ -97,7 +97,7 @@ export class LogStore extends HashTree {
     let some = false;
     for (const [n, { leaf }] of this.erased) {
       if (n > this.kept || read(this.leaves, n - 1, 1, LEAVES).equals(leaf)) continue;
-      write(this.leaves, leaf, n - 1);
+      write(this.leaves, leaf, n - 1, join(this.dir, LEAVES));
       some = true;
     }
     if (some) fsyncSync(this.leaves);
@@ -133,7 +133,7 @@ export class LogStore extends HashTree {
     if (fstatSync(this.leaves).size < this.size * HASH) throw new WitnessLogError(EXIT.unreadable, `${join(this.dir, LEAVES)} got shorter while in use.`);
     for (let i = 0; i < fresh.length; i += STEP) {
       const part = fresh.slice(i, Math.min(fresh.length, i + STEP));
-      write(this.leaves, part.bytes, this.size);
+      write(this.leaves, part.bytes, this.size, join(this.dir, LEAVES));
       this.grow(part);
       yield;
     }
@@ -157,7 +157,7 @@ export class LogStore extends HashTree {
       this.last[k] = h;
       this.size++;
     }
-    write(this.tree, out, at);
+    write(this.tree, out, at, join(this.dir, TREE));
   }
 
   // Puts these entries in place of all that is kept.
@@ -201,9 +201,9 @@ function open(path: string): number {
   return fd;
 }
 
-function write(fd: number, bytes: Buffer, at: number): void {
+function write(fd: number, bytes: Buffer, at: number, path: string): void {
   let done = 0;
-  while (done < bytes.length) done += writeSync(fd, bytes, done, bytes.length - done, at * HASH + done);
+  while (done < bytes.length) done += named(path, () => writeSync(fd, bytes, done, bytes.length - done, at * HASH + done));
 }
 
 // The same files for a process that only looks. Another one may be writing them, or have

@@ -15,7 +15,7 @@ import { countOf } from "./receipt.js";
 import { inCommand, quoted } from "./say.js";
 import { HEADER_TYPE, READING_KEY_TYPE, checkHeader, checkReadingKeyLine, logIdOf, type LogHeader, type SaltNode } from "./seal.js";
 import { isObject, type Strings } from "./signed.js";
-import { EXIT, WitnessLogError, hashOf, makeFile, writeOver, type Identity, type Prefix } from "./state.js";
+import { EXIT, WitnessLogError, hashOf, makeFile, named, writeOver, type Identity, type Prefix } from "./state.js";
 
 const ANCHOR = "witness.anchor/1";
 const ANCHOR_PROOF = "witness.anchor-proof/1";
@@ -314,7 +314,7 @@ export class ProofFile {
     if (this.torn) this.cut();
     this.torn = true;
     try {
-      appendFileSync(this.path, text, { mode: 0o600 });
+      named(this.path, () => appendFileSync(this.path, text, { mode: 0o600 }));
     } catch (e) {
       try {
         this.cut();

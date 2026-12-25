@@ -78,9 +78,14 @@ export class WitnessLogError extends Error {
 export class NotOurs extends Error {
   constructor(path: string, what: string) {
     const { uid } = statOrNull(path) ?? {};
+    const me = process.geteuid?.() ?? 0;
+    // Its owner, or root, is refused for another reason than whose it is.
+    const marked = uid !== undefined && (uid === me || me === 0);
     super(
-      `NOT DONE: ${quoted(path)} ${uid === undefined ? "is in a folder that this user may not look into" : `belongs to the user ${userName(uid)}, and this runs as ${userName(process.geteuid?.() ?? 0)}, who ${what}`}. Nothing was changed or sent. ` +
-        `Run it as the user that the log's files belong to${uid === undefined ? "" : `, for example with: sudo -u ${uid === 0 ? "root" : (nameOf(uid) ?? `'#${uid}'`)} chirindo witness ...`}. When the log and its private folder belong to different users, run it as root.`,
+      marked
+        ? `NOT DONE: ${quoted(path)} can't be used like that (EPERM), though this runs as ${userName(me)}. It or its folder may be marked so that nobody changes it: lsattr shows an i then, and chattr -i takes that away. Nothing was changed or sent.`
+        : `NOT DONE: ${quoted(path)} ${uid === undefined ? "is in a folder that this user may not look into" : `belongs to the user ${userName(uid)}, and this runs as ${userName(me)}, who ${what}`}. Nothing was changed or sent. ` +
+            `Run it as the user that the log's files belong to${uid === undefined ? "" : `, for example with: sudo -u ${uid === 0 ? "root" : (nameOf(uid) ?? `'#${uid}'`)} chirindo witness ...`}. When the log and its private folder belong to different users, run it as root.`,
     );
   }
 }
@@ -205,15 +210,18 @@ export function mustBeALog(path: string): void {
   if (proofs || isPrivate(path)) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(path)} is ${proofs ? "a log's proof file" : "in the private folder of a log"}, and no log.`);
 }
 
+const wayOut = (path: string): string =>
+  basename(path) === "closed.json" ? "It said that this log has ended, or is being ended. Move it away, and run chirindo witness successor again with the logs and options that you gave: it finds what was done." : "Restore it from a backup; a new one would start a new record.";
+
 function readJson(path: string): Record<string, unknown> {
   let v: unknown;
   try {
     v = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
     if (denied(e)) throw new NotOurs(path, "may not read it");
-    throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} can't be read (${e instanceof SyntaxError ? "it is not JSON" : (e as NodeJS.ErrnoException).code ?? (e as Error).message}). Restore it from a backup; a new one would start a new record.`);
+    throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} can't be read (${e instanceof SyntaxError ? "it is not JSON" : (e as NodeJS.ErrnoException).code ?? (e as Error).message}). ${wayOut(path)}`);
   }
-  if (typeof v !== "object" || v === null || Array.isArray(v)) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged. Restore it from a backup.`);
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged. ${wayOut(path)}`);
   return v as Record<string, unknown>;
 }
 
@@ -228,6 +236,17 @@ export function mayLookInto(dir: string): void {
     statSync(file(dir, "key.json"));
   } catch (e) {
     if (denied(e)) throw new NotOurs(statOrNull(dir) === null ? dirname(dir) : dir, "may not look into it");
+  }
+}
+
+// For the system names no file when there is no room for one that is open already.
+export function named<T>(path: string, act: () => T): T {
+  try {
+    return act();
+  } catch (e) {
+    const err = e as NodeJS.ErrnoException;
+    if (typeof err.code === "string") err.path ??= path;
+    throw e;
   }
 }
 
@@ -465,7 +484,7 @@ function make(o: Start, k: NewKeys): { identity: Identity; created: boolean } {
   const logId = logIdOf(header);
   const proof = `${basename(dir)}.witness`;
   if (o.proofFor !== undefined && o.proofFor !== logId && (o.hasReceipts || k.secretName === undefined)) {
-    throw new WitnessLogError(EXIT.unreadable, `NOT DONE: this log has the ID ${o.proofFor} (${quoted(proof)} says so), and its private folder ${quoted(dir)} is gone or holds another key. A new key would start a new record. Bring the folder back.${k.secretName === undefined ? "" : " If the log has a recovery key, name its file too: --recovery-key <file>."} If it is lost for good, go on in a new log that names this one: chirindo witness successor --lost-key ${inCommand(basename(dir))} <new log>`);
+    throw new WitnessLogError(EXIT.unreadable, `NOT DONE: this log has the ID ${o.proofFor} (${quoted(proof)} says so), and its private folder ${quoted(dir)} is gone or holds another key. A new key would start a new record. Bring the folder back.${k.secretName === undefined ? "" : " If the log has a recovery key, name its file too: --recovery-key <file>."} If it is lost for good, go on in a new log that names this one: chirindo witness successor --lost-key ${inCommand(join(dirname(dirname(dir)), basename(dir)))} <new log>`);
   }
   if (k.secretName === undefined && existsSync(file(dir, "leaves"))) {
     throw new WitnessLogError(EXIT.unreadable, `${quoted(dir)} holds a log's hashes but no key.json. Restore key.json; a new key would start a new record.`);
@@ -538,7 +557,7 @@ export function replaceFile(dir: string, name: string, text: string | Buffer, fl
     const mine = was?.isFile() === true ? was : undefined;
     const fd = openSync(tmp, "wx", 0o600);
     try {
-      writeFileSync(fd, text);
+      named(file(dir, name), () => writeFileSync(fd, text));
       if (mine !== undefined) fchmodSync(fd, mine.mode & 0o777);
       belongTo(fd, mine ?? statSync(dir));
       if (flush) fsyncSync(fd);
@@ -648,11 +667,19 @@ export interface Sealed {
 }
 
 export function readPlace(dir: string, id?: Identity): Place {
+  const none = { start: 0, file: null, next: [], starts: [], askedAll: 0, comparedAll: 0, here: false };
   const path = file(dir, "state.json");
-  if (!existsSync(path)) return { start: 0, file: null, next: [], starts: [], askedAll: 0, comparedAll: 0, here: false };
-  const { mac, ...o } = readJson(path);
+  if (!existsSync(path)) return none;
+  let all: Record<string, unknown>;
+  try {
+    all = readJson(path);
+  } catch (e) {
+    if (e instanceof WitnessLogError) return none; // damaged: what it said is found out from the log's files, as when it is lost
+    throw e;
+  }
+  const { mac, ...o } = all;
   const n = o["segment_start"];
-  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new WitnessLogError(EXIT.unreadable, `${quoted(path)} is damaged.`);
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return none;
   const place = { start: n, file: typeof o["file"] === "string" ? o["file"] : null };
   if (id === undefined || mac !== macOf(id, o)) return { ...place, next: [], starts: [], askedAll: 0, comparedAll: 0, here: false };
   return { ...place, next: o["next"] as string[], starts: o["starts"] as number[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number, here: o["folder"] === folderId(dir), written: o["written"] as string | undefined, alone: o["alone"] as boolean | undefined };
@@ -680,6 +707,9 @@ export interface Closed {
   entry: number; // the closing line's own number; 0 when there is none
   // While that is under way: the option that `successor` was given, or "".
   unfinished?: string;
+  // Until its first line is written: what stands in the lock of the process that looks whether the log
+  // can be ended. When that one is gone, nothing was ended.
+  looking?: string;
 }
 
 // Nothing may be written to a log that has ended, or put on record for it.
@@ -702,7 +732,9 @@ export function writeClosed(dir: string, c: Closed | null): void {
 }
 
 export function readClosed(dir: string): Closed | null {
-  return existsSync(file(dir, "closed.json")) ? (readJson(file(dir, "closed.json")) as unknown as Closed) : null;
+  if (!existsSync(file(dir, "closed.json"))) return null;
+  const c = readJson(file(dir, "closed.json")) as unknown as Closed;
+  return c.looking === undefined || holds(dir, c.looking) ? c : null;
 }
 
 // Which receipt's Bitcoin proof is wanted next, and when to ask. Losing it costs
@@ -791,6 +823,8 @@ export function writeQuota(dir: string, key: string, quota: number): void {
 // volume) is taken for gone when it hasn't touched the lock for STALE_MS.
 const TOUCH_MS = 2_000;
 const STALE_MS = 10_000;
+// Its process was stopped between making the lock and writing its name there, which takes no time.
+const EMPTY_MS = 500;
 // Shared by every copy of this module in the process.
 const HELD = Symbol.for("chirindo.witness-log.held");
 const mineNow: Set<string> = ((globalThis as Record<symbol, unknown>)[HELD] ??= new Set<string>()) as Set<string>;
@@ -815,6 +849,7 @@ function startOf(pid: number): string {
 }
 
 function abandoned(held: string, touchedAt: number): boolean {
+  if (held === "") return longAgo(touchedAt, EMPTY_MS);
   const [pidText, token, host, start] = held.split(" ");
   const pid = Number(pidText);
   if (host !== here() || !Number.isInteger(pid) || pid < 1) return longAgo(touchedAt, STALE_MS);
@@ -831,7 +866,18 @@ function abandoned(held: string, touchedAt: number): boolean {
   return pid === process.pid && longAgo(touchedAt, STALE_MS);
 }
 
+// Whether the process that wrote this into the lock is still there and has it.
+function holds(dir: string, text: string): boolean {
+  try {
+    return readFileSync(file(dir, "lock"), "utf8") === text && !abandoned(text, statSync(file(dir, "lock")).mtimeMs);
+  } catch {
+    return false;
+  }
+}
+
 export interface Lock {
+  // What stands in it.
+  text: string;
   touch(): void;
   // False once another process has taken over, after this one stood still too long.
   mine(): boolean;
@@ -870,7 +916,7 @@ export function tryLock(dir: string): Lock | null {
       made = true;
       try {
         keepsOwners(dir, fd);
-        writeFileSync(fd, mine);
+        named(path, () => writeFileSync(fd, mine));
       } finally {
         closeSync(fd);
       }
@@ -916,6 +962,7 @@ export function tryLock(dir: string): Lock | null {
     const timer = setInterval(touch, TOUCH_MS);
     timer.unref();
     return {
+      text: mine,
       touch,
       mine: () => {
         try {

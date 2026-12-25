@@ -11,13 +11,13 @@
 // Any number of processes may write the log. One of them asks for the receipts.
 
 import { createHash, randomBytes, type Hash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, rmSync, statSync, utimesSync, writeSync, type Stats } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, statSync, truncateSync, utimesSync, writeSync, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { buildCheckpointFromHead } from "../checkpoint.js";
 import { publicKeyFromPrivate } from "../vendor/recorder/index.js";
 import { NoList, WITNESS_POST_TIMEOUT_MS, fetchWitnessQuota, isWitnessAccountKey, receiptPages, witnessCheckpoint, type WitnessReceipt } from "../witness.js";
 import { clock, longAgo, sleep } from "./clock.js";
-import { Entries, EntrySplitter, byName, chunksOf, findEntry, entriesOf, fateOf, fileId, later, rotatedFiles, readable, surelyOurs, unknownKind, type Rotated } from "./files.js";
+import { Entries, EntrySplitter, byName, chunksOf, findEntry, entriesOf, fateOf, fileId, later, rotatedFiles, readable, startsWith, surelyOurs, unknownKind, type Rotated } from "./files.js";
 import { NOTICE_ENTRIES, noticeLine, type Erased } from "./erased.js";
 import { extendsIn, oneHistory, type History } from "./history.js";
 import { KnownWitness, noKey } from "./known.js";
@@ -217,11 +217,22 @@ export function makeLog(path: string, last?: Stats): void {
   }
 }
 
+// Of lines that came to an older file when the entries after it were on record already.
+export const lateText = (file: string, path: string): string =>
+  `Lines were still written to ${file} after the log had moved on. They have no receipts, and a check of all files reads CHANGED from there. Move them from there to the end of ${quoted(basename(path))}: then they get theirs. Make the program reopen its log at rotation.`;
+
 // The same after a rotation that made no new file, when that is certain: the file that was read
 // last is there under a name that rotation gives.
 export function makeAgain(path: string, last: Place, notice: (text: string) => void): void {
+  // It was packed since: then it is known by what it says. An empty one by the file before it.
+  const saysTheLast = (f: Rotated): boolean => {
+    const dir = stateDirFor(path);
+    const from = keptEntries(dir) > last.start ? last.start : (last.starts.at(-1) ?? 0);
+    const want = keptContents(dir, from, from === last.start ? undefined : last.start);
+    return want.length > 0 && atOnce(startsWith(f.path, want, (e) => e.kept(from + 1, loadIdentity(dir).erased))) !== null;
+  };
   if (existsSync(path)) return;
-  if (!rotatedFiles(path).some((f) => f.id === last.file && surelyOurs(f))) throw new WitnessLogError(EXIT.usage, awayText(path));
+  if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) throw new WitnessLogError(EXIT.usage, awayText(path));
   makeLog(path);
   notice(`${quoted(path)} wasn't there: the log was rotated, and no new file had been made. An empty one was made, for the same user as the older one.`);
 }
@@ -398,7 +409,7 @@ export class LogWriter {
       const hasReceipts = lastReceipts(dir, Infinity).length > 0;
       const { identity, created } = loadOrCreateIdentity({ dir, choice, secret: o.secret ?? process.env[SECRET_ENV], name: o.name, expect: o.expect, before: o.before, recovery: o.recovery, proofFor, hasReceipts });
       // Made anew from the secret under another name, before anything was sent.
-      if (created && proofFor !== undefined && proofFor !== identity.logId) rmSync(proofs);
+      if (created && proofFor !== undefined && proofFor !== identity.logId) truncateSync(proofs);
       for (const until = clock() + HELD_MS; ; ) {
         const last = clock() >= until;
         w = new LogWriter(o.path, dir, identity, created, notice, lock, choice !== undefined, o.ending === true);
@@ -473,6 +484,7 @@ export class LogWriter {
   // `last`: a file that may still be written to isn't waited for any longer.
   private *load(older: readonly string[], make: boolean, daily: boolean, last: boolean): Work<void> {
     this.place = readPlace(this.dir, this.identity);
+    const since = this.since;
     let sealed = this.place.sealed;
     const short = this.tree.kept <= SHORT_ENTRIES && (sealed?.receipts.count ?? 0) <= SHORT_RECEIPTS;
     if (short || (daily && longAgo(this.place.comparedAll, DAY_MS))) sealed = undefined;
@@ -502,7 +514,10 @@ export class LogWriter {
     for (const r of this.receipts) this.fits(r, false);
     this.standOn();
     if (sealed !== undefined) {
-      if (yield* this.goOnAfter(sealed, older.length > 0)) return this.save();
+      if (yield* this.goOnAfter(sealed, older.length > 0)) {
+        this.tellLate(since);
+        return this.save();
+      }
       // Something is different: `leaves`, which now has to say what, is checked first.
       this.tree.resume(0, "");
       yield* this.tree.remake();
@@ -512,7 +527,10 @@ export class LogWriter {
     const now = yield* this.whole();
     if (this.place.file === null) {
       // The first time, or `state.json` is lost.
-      if (this.receipts.length > 0 && older.length > 0) return yield* this.repair(older);
+      if (this.receipts.length > 0 && (older.length > 0 || this.same(now) < this.segment.length)) {
+        this.rewind();
+        return yield* this.repair(older);
+      }
       if (this.receipts.length === 0) {
         const beside = rotatedFiles(this.path);
         const named = beside.filter((f) => older.some((o) => realPath(o).replace(/\.gz$/, "") === realPath(f.path).replace(/\.gz$/, "")));
@@ -535,7 +553,8 @@ export class LogWriter {
       }
       yield* this.goOnIn(now);
     } else {
-      yield* this.afterGap(now, older);
+      yield* this.afterGap(now, older, since);
+      this.tellLate(since);
     }
     // Any of them will do: a run finishes what was begun.
     const begun = this.again ? [] : [...this.begun.keys()];
@@ -652,12 +671,11 @@ export class LogWriter {
 
   // Goes on after a time in which nothing watched the log. `now` are the entries of the
   // file that is at its path.
-  private *afterGap(now: Entries, older: readonly string[]): Work<void> {
+  private *afterGap(now: Entries, older: readonly string[], since: bigint): Work<void> {
     const same = this.same(now);
     const seg = this.segment;
     const sameFile = this.place.file === this.id;
     const goesOn = sameFile && same === seg.length;
-    const since = statSync(join(this.dir, "state.json"), { bigint: true, throwIfNoEntry: false })?.mtimeNs ?? 0n;
     const files = rotatedFiles(this.path).filter((f) => f.ino !== this.ino);
     const beside = this.beside(files);
     // Beside the same file, only a program that copies the log and empties it can have put a new part.
@@ -682,6 +700,17 @@ export class LogWriter {
     if (!r.byId && (seg.length === 0 || this.looksEdited(now))) this.unsure(beside, readings, now);
     if (r.fresh.slice(1).some((f) => !this.place.next.includes(f.id))) this.unsure(beside, readings, now);
     yield* this.goOnWith(r.fresh.map((f) => f.path), now);
+  }
+
+  // When the record was written last.
+  private get since(): bigint {
+    return statSync(join(this.dir, "state.json"), { bigint: true, throwIfNoEntry: false })?.mtimeNs ?? 0n;
+  }
+
+  // Older files that are on record, and got more lines since.
+  private tellLate(since: bigint): void {
+    const beside = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== this.ino && f.mtime >= since));
+    for (const f of beside.files) if (beside.onRecordAs(f.path)?.late === true) this.onNotice(lateText(quoted(basename(f.path)), this.path));
   }
 
   private beside(files: readonly Rotated[]): Beside {
@@ -1386,7 +1415,7 @@ export class LogWriter {
     this.old = this.old.filter((o) => {
       if (!o.told && fstatSync(o.fd).size > o.offset) {
         o.told = true;
-        this.onNotice("Lines were still written to the older file after the log had moved on. They have no receipts, and a check of both files will read CHANGED from there. Make the program reopen its log at rotation.");
+        this.onNotice(lateText("the older file", this.path));
       }
       if (o.foreign || (clock() < o.until && !o.told)) return true;
       closeSync(o.fd);

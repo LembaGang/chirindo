@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
+import { stateDirFor } from "../src/witness-log/state.js";
+import { CLI_ENTRY, TSX_LOADER_URL } from "./helpers.js";
 import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
 import { hurry } from "./witness-rotation-ways.js";
 
@@ -208,3 +210,59 @@ it("a clock that is set back holds nothing up", async () => {
     await asks.close();
   }
 }, 15_000);
+
+describe("lines that came to an older file when the log had moved on", () => {
+  const late = async (): Promise<{ log: string; id: string }> => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const id = (await run(["id", log])).text.trim();
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, "two\n");
+    await quickly(() => run([log]));
+    await rest(20);
+    appendFileSync(`${log}.1`, "late\n");
+    return { log, id };
+  };
+  const SAYS = /Lines were still written to "[^"]*agent\.log\.1" after the log had moved on\. .* Move them from there to the end of "agent\.log": then they get theirs\./;
+
+  it("are told by the next run and by evidence, which still names the file, and by successor before it ends the log", async () => {
+    const { log } = await late();
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(SAYS) });
+    const e = await run(["evidence", log]);
+    expect(e).toMatchObject({ code: 0, text: expect.stringMatching(SAYS) });
+    expect(e.text).toMatch(/Hand over together: \S*agent\.log\.1, \S*agent\.log, /);
+    expect(e.text).not.toContain("weren't found here");
+    expect(await quickly(() => run(["successor", log, `${log}-b`]))).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: Lines were still written/) });
+    expect((await run(["record", log, "more"])).code).toBe(0);
+  });
+
+  it("get their receipt when they are moved as it says, and the log checks", async () => {
+    const { log, id } = await late();
+    writeFileSync(`${log}.1`, "one\n");
+    appendFileSync(log, "late\n");
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.not.stringMatching(SAYS) });
+    expect(await run(["check", `${log}.1`, log], { id })).toMatchObject({ code: 0, text: expect.stringContaining("entries 1 to 3") });
+  });
+});
+
+describe.skipIf(process.platform === "win32")("successor is stopped before it has written anything", () => {
+  for (const signal of ["SIGINT", "SIGKILL"] as const) {
+    it(`${signal}: the log goes on as if nothing had been`, async () => {
+      const log = fresh();
+      writeFileSync(log, "one\n");
+      await run([log]);
+      const c = spawn(process.execPath, ["--import", TSX_LOADER_URL, CLI_ENTRY, "witness", "successor", log, `${log}-b`, "--witness", w.url, "--witness-key", w.opts.key], { stdio: "ignore" });
+      running.push(c);
+      const note = join(stateDirFor(log), "closed.json");
+      while (!existsSync(note)) await rest(20);
+      // While it looks, nobody else writes to the log.
+      expect(await run(["record", log, "two"])).toMatchObject({ code: 2, text: expect.stringMatching(/^CLOSED: /) });
+      c.kill(signal);
+      await new Promise((r) => c.once("exit", r));
+      expect(await run(["record", log, "two"])).toMatchObject({ code: 0, text: expect.stringContaining('"entry":2') });
+      expect(readFileSync(log, "utf8")).not.toContain("witness.successor");
+      expect((await quickly(() => run(["successor", log, `${log}-b`]))).code).toBe(0);
+    }, 30_000);
+  }
+});

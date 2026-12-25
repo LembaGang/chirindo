@@ -288,7 +288,7 @@ describe("a long log", () => {
     writeFileSync(log, `\n${readFileSync(log, "utf8")}`); // a blank line is no change, whatever the hashes say
     await good();
     writeFileSync(state("state.json"), "{}\n");
-    expect((await run([log])).code).toBe(4);
+    await good();
     rmSync(state("state.json"));
     await good();
     expect((await run(["check", log])).code).toBe(0);

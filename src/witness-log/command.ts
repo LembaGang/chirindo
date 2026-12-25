@@ -14,16 +14,16 @@ import { REASONS, keyLines, readNotice } from "./erased.js";
 import { EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
-import { LogWriter, NOT_RECORDED, NotNow, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
+import { LogWriter, NOT_RECORDED, NotNow, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, lateText, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { runWitnessMcp } from "./mcp.js";
-import { olderFiles } from "./older.js";
+import { olderFiles, olderParts } from "./older.js";
 import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLimit, proofFileLogId, readEvidence } from "./prooffile.js";
 import { ProofKeeper, usableProofs } from "./proofs.js";
 import { checkActionReceipt, checkStatement, countOf, fetchAnchor, receiptFault, type ActionReceipt } from "./receipt.js";
 import { conclude, errorText, inCommand, quoted, refusal, refused, type Finding } from "./say.js";
 import { logIdOf, sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
-import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mayLookInto, mayWrite, mustAgree, mustBeALog, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
+import { EXIT, SECRET_ENV, WitnessLogError, aboutRecovery, chooseWitness, hasState, isPrivate, loadIdentity, loadOrCreateIdentity, mayLookInto, mayWrite, mustAgree, mustBeALog, named, readPlace, realPath, recoveryElsewhere, readStopped, stateDirFor, takeLock, tryLock, type Lock, type WitnessOptions } from "./state.js";
 import { atOnce, keptEntries } from "./store.js";
 import { succeed } from "./succeed.js";
 import { tagged } from "./tree.js";
@@ -269,8 +269,17 @@ export async function runWitnessCli(args: WitnessCliArgs, given: WitnessCliIo = 
     return await run(args, io);
   } catch (e) {
     if (e instanceof WitnessLogError) return failed(e.exit, e.message);
-    return failed(EXIT.usage, errorText(e));
+    return failed(EXIT.usage, wentWrong(e));
   }
+}
+
+// Also for a disk that takes nothing.
+function wentWrong(e: unknown): string {
+  const { code, path } = e as NodeJS.ErrnoException;
+  const where = path === undefined ? "a file" : quoted(path);
+  if (code === "ENOSPC" || code === "EDQUOT") return `NOT DONE: there is no room on the disk for ${where} (${code}). Nothing of the log is lost. Make room, and run the same again.`;
+  if (code === "EROFS") return `NOT DONE: ${where} is on a disk that can only be read here (EROFS). Nothing was changed or sent.`;
+  return errorText(e);
 }
 
 interface Naming {
@@ -628,7 +637,7 @@ async function record(path: string, text: string, witness: WitnessOptions, namin
   const line = lineFor(text);
   const isNew = !hasState(stateDirFor(path));
   const before = (e: unknown): never => {
-    throw new WitnessLogError(e instanceof WitnessLogError ? e.exit : EXIT.usage, `${errorText(e)}\n${NOT_RECORDED}`);
+    throw new WitnessLogError(e instanceof WitnessLogError ? e.exit : EXIT.usage, `${wentWrong(e)}\n${NOT_RECORDED}`);
   };
   const log = await openWitnessedLog(path, { witness, ...(naming.name === undefined ? {} : { name: naming.name }), ...(naming.expect === undefined ? {} : { id: naming.expect }), ...(naming.recovery === undefined ? {} : { recoveryKey: naming.recovery }), onNotice: (t) => io.err(t + "\n") }).catch(before);
   try {
@@ -664,7 +673,7 @@ function writeOut(out: string, text: string, logId: string, log: string): void {
     }
     if (!same) refuse("exists already and holds something else");
   }
-  writeFileSync(out, text);
+  named(out, () => writeFileSync(out, text));
 }
 const isReceipt = (v: { type?: unknown; log_id?: unknown } | null, logId: string): boolean => v?.type === "witness.action/1" && v.log_id === logId;
 
@@ -737,7 +746,8 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   const text = raw.slice(0, raw.lastIndexOf("\n") + 1) + (fresh !== null && !has ? JSON.stringify({ type: PROOF, ...fresh }) + "\n" : "");
   if (ev.keysThrough < countOf(last)) throw new WitnessLogError(EXIT.unreadable, `${quoted(proofFileFor(path))} lacks reading keys for some of the entries it has receipts for. Move it away and run chirindo witness ${inCommand(path)}: it is then made again.`);
   if (!itself) writeOut(out, text, logId, path);
-  const files = [...olderFiles(path), path];
+  const parts = olderParts(path);
+  const files = [...parts.map((p) => p.path), path];
   const { start, starts } = readPlace(dir, loadIdentity(dir));
   const known = (starts[0] ?? start) === 0; // where every older file begins
   const gone = starts.length + 1 - files.length;
@@ -745,7 +755,8 @@ async function evidence(path: string, copy: string | undefined, io: WitnessCliIo
   const count = { entries: 0, unpacked: 0 };
   for (const f of files) large.push(await readLog(f, false, true, count).then(() => null, (e: unknown) => (e instanceof TooMuch ? e : null)));
   io.err(
-    (a.kind === "none" && !has ? `No Bitcoin proof for the newest receipt now: ${a.why}.\n` : "") +
+    parts.filter((p) => p.late).map((p) => `${lateText(quoted(p.path), path)}\n`).join("") +
+      (a.kind === "none" && !has ? `No Bitcoin proof for the newest receipt now: ${a.why}.\n` : "") +
       `${receipts.length} receipt(s) for entries 1 to ${countOf(last)}. Bitcoin proofs cover ${through === 0 ? `none of them yet${itself ? ": run this again tomorrow" : ": make this file again tomorrow"}` : through < countOf(last) ? `entries 1 to ${through} so far` : "all of them"}.\n` +
       `Hand over together: ${[...files, itself ? `${path}.witness` : out].map(inCommand).join(", ")}, and the log ID.${!known ? " Older files of the log are missing in this list: name them first." : gone > 0 ? ` ${gone} older file(s) of the log weren't found here: name them too, oldest first.` : ""}\n` +
       `Whoever has them checks with: chirindo witness check ${files.map(inCommand).join(" ")} ${idFlag(logId)}${itself ? "" : ` --receipts ${inCommand(out)}`} --bitcoin${flagsFor(witness)}\nWithout the witness: add --offline (exit 7: no fault found; exit 8: none either, but no Bitcoin proof yet after 48 hours).\n` +

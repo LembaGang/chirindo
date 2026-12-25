@@ -6,11 +6,12 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { noticeLine } from "../src/witness-log/erased.js";
 import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
-import { loadIdentity, readErasing, stateDirFor, writeErasing } from "../src/witness-log/state.js";
+import { NotOurs, loadIdentity, readErasing, stateDirFor, writeErasing } from "../src/witness-log/state.js";
 import { contentHash } from "../src/witness-log/tree.js";
 import { sealedLeaf } from "../src/witness-log/seal.js";
 import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
@@ -422,6 +423,85 @@ describe("rotated, and no new file made", () => {
       expect(existsSync(log)).toBe(false);
     }
     expect(await run([fresh()])).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: there is no file "[^"]*agent\.log"\. Nothing was sent\.\n$/) });
+  });
+});
+
+describe("what the words lead to", () => {
+  it("rotated and packed, and no new file made: one is made, as after a rename", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    const id = await idOf(log);
+    writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(log)));
+    rmSync(log);
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("An empty one was made") });
+    appendFileSync(log, "three\n");
+    expect((await run([log])).code).toBe(0);
+    expect((await run(["check", `${log}.1.gz`, log], { id })).code).toBe(0);
+  });
+  it("a lock without a name in it, of a process that was stopped while it took it, holds nobody up", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    appendFileSync(log, "two\n");
+    writeFileSync(join(stateDirFor(log), "lock"), "");
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 2 entries") });
+  });
+  for (const damaged of ["", "{"]) {
+    it(`state.json holds ${JSON.stringify(damaged)}: goes on, also when the log was rotated`, async () => {
+      const log = fresh();
+      writeFileSync(log, "one\n");
+      await run([log]);
+      const id = await idOf(log);
+      renameSync(log, `${log}.1`);
+      writeFileSync(log, "two\n");
+      await run([log]);
+      writeFileSync(join(stateDirFor(log), "state.json"), damaged);
+      appendFileSync(log, "three\n");
+      expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 3 entries") });
+      expect((await run(["check", `${log}.1`, log], { id })).code).toBe(0);
+      rmSync(join(stateDirFor(log), "state.json"));
+      appendFileSync(log, "four\n");
+      expect(await run([log], {}, [`${log}.1`])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 4 entries") });
+      // It isn't a way to have a changed log signed.
+      rmSync(join(stateDirFor(log), "state.json"));
+      writeFileSync(log, "TWO\nthree\nfour\n");
+      expect([4, 10]).toContain((await run([log])).code);
+    });
+  }
+  it("closed.json is damaged: what is said about it works", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    expect((await run(["successor", log, `${log}-b`])).code).toBe(0);
+    const note = join(stateDirFor(log), "closed.json");
+    writeFileSync(note, "");
+    expect(await run(["record", log, "two"])).toMatchObject({ code: 4, text: expect.stringContaining("Move it away, and run chirindo witness successor again") });
+    renameSync(note, `${note}.away`);
+    expect((await run(["successor", log, `${log}-b`])).code).toBe(0);
+    expect(await run(["record", log, "two"])).toMatchObject({ code: 2, text: expect.stringMatching(/^CLOSED: this log ended with its entry 2/) });
+  });
+  it("when no receipt fits any more, a new log is what is left, and --overtaken says so", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\nthree\n");
+    await run([log]);
+    writeFileSync(log, "one\n");
+    expect(await run([log])).toMatchObject({ code: 11, text: expect.stringContaining(`successor --overtaken ${log} <new log>`) });
+    expect(await run(["successor", log, `${log}-b`], { overtaken: true })).toMatchObject({ code: 11, text: expect.stringMatching(/^NOT DONE: no receipt fits [^\n]*begin a new log under another name/) });
+  });
+  it("the command for a lost private folder names the log so that it is found from anywhere", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    rmSync(stateDirFor(log), { recursive: true });
+    expect(await run([log])).toMatchObject({ code: 4, text: expect.stringContaining(`successor --lost-key ${log} <new log>`) });
+  });
+  it("a file that its own user may not write is said to be marked, and nobody is sent to that user", () => {
+    const f = fresh();
+    writeFileSync(f, "");
+    const { message } = new NotOurs(f, "may not write it");
+    expect(message).toContain("lsattr shows an i then");
+    expect(message).not.toContain("Run it as the user");
   });
 });
 
