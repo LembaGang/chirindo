@@ -446,6 +446,10 @@ describe("entries that contradict a receipt that the witness lists", () => {
           // With a note of a file that never was, one with a change in it can pass for one that comes later, and
           // the change is said with it, too (spec section 9).
           expect(r.first, why).toMatch(/If these are all of the log's files, something in .* was changed/);
+        } else if (j.covered > 0 && through !== undefined && t.rs.some((x) => Number(x["count"]) > through && !j.fits(x))) {
+          // Behind the part that was asked for something doesn't fit: a file that is missing there can hold the announcement.
+          expect([2, 3, 4, 6, 10, 11, 12], why).toContain(r.code);
+          expect(r.out, why).toMatch(/erased(?: \([^)]*\))?: nothing in the files given announces it\. Ask for the log's newer files/);
         } else if (j.covered > 0) expect(r.code, why).toBe(10);
       } else if (j.erased.length > 0 && j.covered > 0) {
         seen.erased++;
