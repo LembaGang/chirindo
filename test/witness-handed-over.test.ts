@@ -380,7 +380,7 @@ describe("files that were named", () => {
     for (const first of ["start", undefined]) {
       const some = parts.map((p, i) => [first ?? `start ${i}`, ...p.slice(1)]);
       const s = made(some, [3, 9]);
-      const old = s.rows.split("\n").filter((l) => !l.includes('"first":"7"') && !l.includes('"count":"9"'));
+      const old = s.rows.split("\n").filter((l) => !/"first":"7"|"count":"9"/.test(l));
       writeFileSync(s.proof, old.join("\n"));
       if (first === undefined) w.rows.pop();
       expect((await check(s, s.paths.slice(1))).code, first).not.toBe(10);

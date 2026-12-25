@@ -654,8 +654,7 @@ together read CHANGED though nobody changed them. So a log should be rotated by 
 **Use.** The entries given can begin at entry 1, with nothing before it, or at each such line whose `first_leaf` equals the leaf of the first entry given at number
 `first`. These are the candidates. Without a key for that leaf the line stays one, when it leaves room for as many files as were given. For the owner, the own folder's record of the newest file is one more; and when an older file beside
 the log holds what is on record of the newest one, and the log itself begins with something else, the place right behind that file. When several files are given, in the order of their names, and they begin exactly at the numbers in these lines,
-at all of them and nowhere else, none with another entry than its line says, none holds only what another one begins with, and they hold as many
-entries as the newest receipt is for, they are all of the log's files. Entry 1 is then the only candidate, unless a receipt fits what is here at another one, by
+at all of them and nowhere else, none with another entry than its line says, and none holds only what another one begins with, they are all of the log's files. Entry 1 is then the only candidate, unless a receipt fits what is here at another one, by
 more than erased entries. For each, start the tree from `before`, add the leaves
 of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order, up to the first that doesn't fit. Each candidate is then one of three:
 

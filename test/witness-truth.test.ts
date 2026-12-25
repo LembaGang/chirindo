@@ -343,7 +343,9 @@ function datesHold(t: Truth, lines: readonly string[], told: ReadonlyMap<number,
   for (const [, time] of r.out.matchAll(/^Entr.*: announced in entry \d+, which was on record by (\d{4}-\S+Z)/gm)) expect(dated.has(time)).toBe(true);
 }
 
-const seeds = Array.from({ length: SEEDS }, (_, i) => FROM + i);
+// And those that once went wrong.
+const ONCE = process.env["FROM"] === undefined ? [9627983, 9643879, 9667130] : [];
+const seeds = [...Array.from({ length: SEEDS }, (_, i) => FROM + i), ...ONCE];
 const each = async (f: (d: Dice, dir: string) => Promise<void>): Promise<void> => {
   const wrong: string[] = [];
   for (const seed of seeds) {

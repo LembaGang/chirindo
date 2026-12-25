@@ -211,7 +211,9 @@ function literally(g: Log, { files, lines }: Handed, r: { json: Record<string, a
   expect([Number(m?.[1]), Number(m?.[2] ?? m?.[1])], why).toEqual([first, through]);
 }
 
-const seeds = Array.from({ length: SEEDS }, (_, i) => FROM + i);
+// And those that once went wrong.
+const ONCE = process.env["FROM"] === undefined ? [9780783, 9780985, 9781008, 9782472, 9782481, 9794790, 9796884] : [];
+const seeds = [...Array.from({ length: SEEDS }, (_, i) => FROM + i), ...ONCE];
 async function each(f: (d: Dice, dir: string) => Promise<void>): Promise<void> {
   const wrong: string[] = [];
   for (const seed of seeds) {
