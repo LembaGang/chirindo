@@ -360,7 +360,8 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
         count(`successor, ${trouble}: ${r.killed ? "killed" : r.code}`);
         if (!r.killed && [10, 11].includes(r.code)) throw new Error(`successor: ${r.code} ${r.text.slice(0, 900)}`);
       }
-      const r = await cli(end);
+      let r = await cli(end);
+      if (r.text.includes("asked for many receipts in a short time")) fs.rmSync(join(stateDirFor(l.path), "pace.json")), (r = await cli(end));
       if (r.code !== 0) throw new Error(`the last successor: ${r.code} ${r.text.slice(0, 900)}`);
       if (!(await cli(["record", l.path, "x"])).text.includes("NOT RECORDED")) throw new Error("a line was recorded in the log that ended");
       if ((await cli(["record", next, "x"])).code !== 0) throw new Error("the new log doesn't go on");
