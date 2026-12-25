@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startReferenceWitness, type RunningWitness } from "../src/reference-witness/node.js";
-import { type KeepersRequest, checkKeepers, readTrustNotch, trustNotchFault, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
+import { type KeepersRequest, checkKeepers, readProofs, readTrustNotch, trustNotchFault, trustNotchLeaf, trustNotchPayloadHash } from "../src/witness-log/keepers.js";
 import { LogWriter, openWitnessedLog } from "../src/witness-log/log.js";
 import { LogTree } from "../src/witness-log/tree.js";
 
@@ -87,6 +87,16 @@ describe("TrustNotch's format", () => {
     expect(bad((p) => (p.inclusion.leaf_index = 1))).toMatch(/not in the batch/);
     expect(bad((p) => p.inclusion.audit_path.pop())).toMatch(/not in the batch/);
     expect(() => readTrustNotch({ ...proof, version: { proof_format: 2, leaf_format: 1 } })).toThrow(/format/);
+  });
+  it("a large file of proofs is read line by line", () => {
+    const { proof } = trustNotch(sha("x"), 1);
+    const path = `${log}.proofs`;
+    const row = JSON.stringify({ ...proof, note: "y".repeat(1_000_000) });
+    for (const [text, limits, n] of [[row, true, 1], [JSON.stringify([proof, proof]), true, 2], [`${row}\n`.repeat(40), true, 40], [`[${row}${`,${row}`.repeat(39)}]`, false, 40]] as const) {
+      writeFileSync(path, text);
+      expect(readProofs(path, limits)).toHaveLength(n);
+    }
+    expect(() => readProofs(path)).toThrow(/number 1 in .* is not a TrustNotch proof/);
   });
   it("hashes a payload as Python's json.dumps(sort_keys, no spaces, ensure_ascii=False) does", () => {
     // Computed with Python 3 for these payloads.

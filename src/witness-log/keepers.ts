@@ -122,25 +122,30 @@ function byCodePoint(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }
 
+// As one document it takes many times its size in memory.
+const MAX_DOCUMENT = 1 << 25;
+
 // Proofs from a file: one JSON document, a list, or one to a line.
 export function readProofs(path: string, limits = true): TrustNotchProof[] {
   const text = readOrdinary(path, limits).toString("utf8");
+  const proof = (d: unknown, i: number): TrustNotchProof => {
+    const p = readTrustNotch(d);
+    if (p === undefined) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: number ${i + 1} in ${quoted(path)} is not a TrustNotch proof.`);
+    return p;
+  };
   let docs: unknown[];
   try {
+    if (limits && text.length > MAX_DOCUMENT) throw new Error("read line by line");
     const one: unknown = JSON.parse(text);
     docs = Array.isArray(one) ? one : [one];
   } catch {
     try {
-      docs = text.split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as unknown);
-    } catch {
-      throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} holds no JSON proofs.`);
+      return text.split("\n").filter((l) => l.trim() !== "").map((l, i) => proof(limits && l.length > MAX_COMPARED ? undefined : JSON.parse(l), i));
+    } catch (e) {
+      throw e instanceof WitnessLogError ? e : new WitnessLogError(EXIT.unreadable, `NOT CHECKED: ${quoted(path)} holds no JSON proofs.`);
     }
   }
-  return docs.map((d, i) => {
-    const p = readTrustNotch(d);
-    if (p === undefined) throw new WitnessLogError(EXIT.unreadable, `NOT CHECKED: number ${i + 1} in ${quoted(path)} is not a TrustNotch proof.`);
-    return p;
-  });
+  return docs.map(proof);
 }
 
 // True when a number in this JSON has a fraction or an exponent.
