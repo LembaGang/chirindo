@@ -155,6 +155,8 @@ export function readEvidence(path: string, given: boolean, limits = true, bad: O
       case ANCHOR_PROOF:
         if (!isObject(v["receipt"])) throw unreadable(line, "holds a Bitcoin proof without its receipt");
         take(text1(v["receipt"], "a receipt"));
+        // Such a proof holds up nobody who writes to the log: it is as good as none.
+        if (bad === stop && !allStrings(v["batch"])) break;
         text1(v["batch"], "a batch");
         out.proofs.push(v as AnchorProof);
         break;
