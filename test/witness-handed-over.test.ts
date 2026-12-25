@@ -16,7 +16,7 @@ import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { olderFiles } from "../src/witness-log/older.js";
 import { Work, fileLine, lay, place, type Given } from "../src/witness-log/partial.js";
 import { readEvidence } from "../src/witness-log/prooffile.js";
-import { SaltSource, readingKeyLine } from "../src/witness-log/seal.js";
+import { SaltSource, readingKeyLine, sealedLeaf } from "../src/witness-log/seal.js";
 import { inCommand, wordInCommand } from "../src/witness-log/say.js";
 import { keyHash, keyHex, readJson } from "../src/witness-log/signed.js";
 import { predecessorLine, successorLine } from "../src/witness-log/successor.js";
@@ -410,9 +410,14 @@ describe("files that were named", () => {
     expect(a, a.out).toMatchObject({ code: 11, first: expect.stringMatching(/^SHORTER: entries 6 to 10 of the log aren't in the files you gave/) });
     expect(a.out).toContain("Entry 3 erased");
     // One that stands before what it names is none.
-    writeFileSync(paths[0]!, lines([String(l.entries[15]), "refund 2", filler(8).toString(), "refund 4", "refund 5"]));
-    writeFileSync(paths[1]!, lines(texts(11, 15)));
-    expect(await run(paths)).toMatchObject({ code: 10 });
+    const early = new SealedLog().add("refund 1");
+    announce(early, [3], undefined, () => sealedLeaf(early.salts.salt(3)!, contentHash(Buffer.from("refund 3"))));
+    early.add(...texts(3, 15));
+    const all = receipts(early, [5, 10, 15], signer);
+    w.rows = [...all];
+    const other = put(fresh(), "agent.log", lines(texts(11, 15)), [...proofRows(early, all), fileLine(early.tree, 6, "agent.log"), fileLine(early.tree, 11, "agent.log")]);
+    writeFileSync(`${other}.2`, lines(["refund 1", String(early.entries[1]), filler(8).toString(), "refund 4", "refund 5"]));
+    expect(await cli(["check", `${other}.2`, other], { id: early.id }, w, signer)).toMatchObject({ code: 10 });
   });
 });
 
