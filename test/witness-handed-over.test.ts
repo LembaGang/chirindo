@@ -372,9 +372,16 @@ describe("files that were named", () => {
       expect((await check(s, s.paths.slice(1))).code, counts.join()).not.toBe(10);
       const t = made(parts, counts);
       writeFileSync(t.paths[2]!, lines(parts[1]!));
-      expect((await check(t)).code, counts.join()).not.toBe(10);
+      const [a, b, c] = t.paths as [string, string, string];
+      for (const paths of [[a, b, c], [c, b, a], [b, a, c]]) expect((await check(t, paths)).code, counts.join()).not.toBe(10);
     }
-  });
+
+    // In another order they are what the log says from entry 2 on: what came before is missing then, though
+    // the entries before 2 of the order given don't count.
+    const u = made([["1"], ["{}", "0", "0"], ["1", "0", "0", "x"]], [2, 3, 7]);
+    writeFileSync(u.paths[2]!, lines(["0", "0"]));
+    expect(await check(u, u.paths, { from: "2" })).toMatchObject({ code: 11, first: expect.stringContaining("Entry 1 is not in the files you gave") });
+  }, 60_000);
 
   it("with the proof file among them, as a shell's agent.log* has it: it is used as what it is (owner h5)", async () => {
     const r = made([texts(1, 5)], [5]);

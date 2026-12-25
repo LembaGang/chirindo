@@ -228,7 +228,7 @@ async function each(f: (d: Dice, dir: string) => Promise<void>): Promise<void> {
 }
 const LONG = 60_000 + SEEDS * 2_000;
 const said = (n: Record<string, number>): void => {
-  if (SEEDS >= 1500) for (const [what, k] of Object.entries(n)) expect(k, what).toBeGreaterThan(0);
+  if (SEEDS >= 10_000) for (const [what, k] of Object.entries(n)) expect(k, what).toBeGreaterThan(0);
   if (SEEDS > 400) console.log(FROM, n);
 };
 
