@@ -12,9 +12,9 @@ gets the receipts itself.
    [`chirindo-witness.service`](chirindo-witness.service) is right.
 2. Put in the log's path, twice, and the user that writes the log. If your agents run as that user, they can read the log's key. To keep
    it from them, take a user of its own that may read the log: make it a folder of mode 700, put a link there
-   (`ln -s /var/log/agent/agent.log agent.log`), and put in the link's path and that folder. In this set-up only root can erase an entry:
-   `sudo chirindo witness erase <the link> <number>`. Every file stays with the user it belongs to. `record` and `successor` work as root only, too, since the user of the link may not write the log.
-   Older files have to be named: `--rotated /var/log/agent/agent.log.1` for `erase`, and by hand in the command for whoever checks.
+   (`ln -s /var/log/agent/agent.log agent.log`), and put in the link's path and that folder. In this set-up `record` and `successor`
+   work as root only, since the user of the link may not write the log. Every file stays with the user it belongs to.
+   Older files have to be named by hand in the command for whoever checks.
 3. With an Evidence plan, put `CHIRINDO_WITNESS_ACCOUNT_KEY=<your key>` into a file that only this user can read, and add `EnvironmentFile=<that file>` to the unit.
 4. `sudo cp chirindo-witness.service /etc/systemd/system/ && sudo systemctl enable --now chirindo-witness`
 5. `journalctl -u chirindo-witness`, or `chirindo witness id <log>`, shows the log ID. Give it to whoever may need to check the log, today.
@@ -32,6 +32,8 @@ when it isn't certain which rotated files belong to it: then a person has to loo
 
 - The volume must last. It holds the log, its proof file `agent.log.witness` and, in `.witness/`, the log's key. If the
   volume is lost, the record can't go on under the same ID.
+- Mount the folder and not the files one by one: a file that is mounted by itself can't be rotated, and its proof file and private folder stay in the container.
+- One container doesn't see the other's processes. After a rotation let the agent reopen its log within five seconds: a line that it still writes to the old file later gets no receipt by itself.
 - Both containers run under the same user number, and that user must own the volume's folder.
 - Compose starts the container again whatever it says. Watch for `exited with code 10` or `11`: CHANGED and SHORTER.
 

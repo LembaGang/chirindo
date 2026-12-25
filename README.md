@@ -117,7 +117,7 @@ file and a restart to go on. The message also names the way on [in a new log](#w
 
 | | |
 |---|---|
-| `agent.log.witness` | **The proof file.** Hand it over with the log. Every receipt, the Bitcoin proofs, changes of the witness's key, and the keys with which the entries that have a receipt can be compared. It only grows, but for an [erasure](#taking-an-entrys-content-out). `check` finds it by itself |
+| `agent.log.witness` | **The proof file.** Hand it over with the log. Every receipt, the Bitcoin proofs, changes of the witness's key, and the keys with which the entries that have a receipt can be compared. It only grows. `check` finds it by itself |
 | `.witness/agent.log/` | **Private.** The log's signing key and reading key, and the hashes of its entries. Back it up. It ignores itself in git |
 
 See that a rotation or clean-up rule such as `agent.log*` leaves `agent.log.witness` alone.
@@ -187,39 +187,19 @@ one that is dead, from a stopped `--follow`, or from one that got no receipt bec
 '{"heartbeat":true}'` once a day. Without the log it asks the witness for the newest receipt alone, and says only how many
 entries that one covers and when it came. We send no alerts.
 
-### Taking an entry's content out
+### When something has to go
 
-Sometimes what an entry said has to go: a customer's name, a password that was logged by mistake. Stop `--follow`, or whatever else gets this log's receipts. The program
-that writes the log can go on. Then:
+Keep personal details out of the log from the start: [`examples/witness-details`](examples/witness-details/) puts them in a side file and only a salted hash of them
+in the log. When something has to go all the same: end the log with `successor`, and delete the old files, their proof file and private folder. The new log goes on; the old one's entries can't be compared any more, and its receipts still show that so many entries stood there by then.
 
 ```
-chirindo witness erase agent.log 12          shows what would go, and ends with exit 2
-chirindo witness erase agent.log 12 --yes    does it. There is no way back
+chirindo witness successor agent.log agent-2.log     every program that writes the log goes on in agent-2.log
+rm agent.log agent.log.1 agent.log.2.gz              every file of the old log
+rm -r agent.log.witness .witness/agent.log
 ```
 
-First a new entry of the log announces it, signed with the log's key (one for every 5,000 erased at once). Then what the entry said is written over where it stands, with
-`{"erased":true}` and spaces up to the same length. It is gone
-from the log's files, also from older ones that were rotated or gzipped, and everything beside them that a guess could be tested with is gone too. Every other entry can
-still be checked. This lets you remove the content; whether that is enough where you are is for you to find out.
-
-- **A check never passes over it.** It begins with `ERASED: the log's owner removed what entry 12 said`, counts and names every erased entry, says between
-  which two receipts its announcement came on record, and exits 12. An erasure that no later entry announces reads CHANGED.
-- **What stays visible:** how long the entry was.
-- **What it can't reach:** backups and copies of the log, of `agent.log.witness` and of the private folder; receipts for that entry that you gave out, which still
-  verify and show what it said; and what the disk keeps of what it held before. Whoever has an older `agent.log.witness` can still test guesses at the entry. If you sent
-  it to TrustNotch too, its proof holds a plain hash of it. Files beside the log that hold some of it and aren't part of the log, `agent.log.bak` for example, are named.
-- **Other programs at that moment:** no line that they add is lost, and the log can be rotated meanwhile. `erase` waits for a program that is packing or copying one of the log's files, if it can see it.
-  An editor that has the file open, or another user's packer, can still write the old text back afterwards. Run the same command again then: it looks through all files anew.
-- **Stopped halfway:** run the same command again and it goes on where it stopped. Until then a check says ERASED or NOT ERASED AS ANNOUNCED. If it was stopped in the middle of a long
-  entry it can say CHANGED, and while it wrote a gzipped file NOT CHECKED, each time with a line that says why. The next `erase`, `chirindo witness agent.log`, `record` or `--follow` puts both right.
-- **When the log is written by another user:** `erase` needs a user who may also write the log's files. Without that it says whose they are and changes nothing.
-  Name older files that aren't beside the log yourself, with `--rotated <file>`.
-- **Two things it refuses:** an entry that has no receipt yet, and the lines that end a log, name the one before it or announce erasures.
-- **With `CHIRINDO_LOG_SECRET`** whoever has the secret can make the erased keys again. Keep the private folder, stop using that secret and destroy it.
-- **Without the log's private folder** nobody can erase an entry so that the rest still checks.
-
-**If you plan ahead** you need none of this: keep personal details in a side file and only a salted hash of them in the log.
-[`examples/witness-details`](examples/witness-details/) does it. Forgetting them leaves the log UNCHANGED, exit 0.
+From then on every check of the new log says `UNCHANGED, but where it comes from is NOT CONFIRMED` and ends with 5, also with a recovery key: what could confirm it
+was in the old log. This doesn't reach backups and copies, or receipts that you gave out: those still show what their entry said.
 
 ### One entry's receipt
 
@@ -311,8 +291,7 @@ receipt: `--follow` and `check` say which entries have none. A log its owner sta
 handed over on day one. That the witness lists every receipt it signed, unless a later one names it.
 
 - **Which of several agents wrote a line.** All programs that write one log share its key. If it matters, give each agent a log of its own.
-- **What an erased entry said**, or whether there was a good reason to erase it. See [above](#taking-an-entrys-content-out), also for keeping personal details out of
-  the log from the start.
+- **What an erased entry said**, or whether there was a good reason to erase it.
 
 ### Running it
 
@@ -342,16 +321,20 @@ in code. If only a log's folder names another witness, the key is held back and 
 written meanwhile gets its receipt then. In the log itself part of a line can be left when the disk fills up in the middle of it. The program doesn't cut it off, since other programs may
 have written behind it: `record` says that the entry was not recorded, and the part stays as an entry of its own.
 
+**Lines that aren't finished.** `record` never writes into the middle of another program's line: it waits up to five seconds for the end of it, and then says NOT RECORDED. So let programs write whole lines (`jq --unbuffered`, `grep --line-buffered`,
+`stdbuf -oL`). When the program that began a line is gone, end the line yourself: `echo >> agent.log`.
+
 **Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. While the log is
-watched, the renamed file is read on until it has been quiet for five seconds, wherever it was moved, and no other
-file is. A rotation that nothing watched is followed when it is certain which file was read last (`agent.log.1`,
+watched, the renamed file is read on until it has been quiet for five seconds and no process is seen that has it open for writing, wherever it was moved, and no other
+file is. Until then nothing in the new file gets a receipt: one receipt can't cover its lines and leave out later ones of the old file. A command waits up to 12 seconds for that, says which process it is, and ends with 5. A program
+of another user or in another container isn't seen: there the five seconds have to do. A rotation that nothing watched is followed when it is certain which file was read last (`agent.log.1`,
 `agent-20261222.log`, gzipped too, also in a folder beside the log). A file and its packed copy (`gzip -k`, or a packer that is still at work) count as one. When other files may have come in between, or
 two look the same, it stops, sends nothing, and prints the command for each way it can have been, with what has to be true for it: run the one
 that is true. `--rotated <file>` names an older file, once for each, oldest first; one that is on record already changes nothing. Files kept elsewhere or under
 other names are given the same way. Of packed files only gzip's (`.gz`) are read.
 A check of the whole log needs all its files, oldest first.
 
-A file that is there, can hold entries that aren't on record and wasn't named is refused with its name. If a rotation made no new file and the program hasn't written since, `chirindo witness agent.log`, `erase` and `successor` make an empty
+A file that is there, can hold entries that aren't on record and wasn't named is refused with its name. If a rotation made no new file and the program hasn't written since, `chirindo witness agent.log`, `record` and `successor` make an empty
 one, for the same user and with the same mode as the last.
 
 **Don't rotate by copying and emptying** (`copytruncate`). Lines written between the copy and the emptying are lost, and no program can tell. When nothing watched the

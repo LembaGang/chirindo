@@ -1,8 +1,7 @@
 # Personal details beside the log, not in it
 
-An entry can be erased from a witnessed log, and every check says so from then on (exit 12). Whoever plans ahead needs no
-erasure: keep names, addresses and messages in a side file, and put only a hash of them into the log, made together with a
-random value that is kept with the details.
+What stands in a witnessed log can't be taken out of it: any change reads CHANGED. So keep names, addresses and messages in a
+side file, and put only a hash of them into the log, made together with a random value that is kept with the details.
 
 `details.mjs` does this in Node without other packages.
 
