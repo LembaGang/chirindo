@@ -84,7 +84,7 @@ describe("copied and emptied while nothing watched", () => {
     expect(r.text).toContain("If nothing was rotated");
     expect((await run([log], {}, [`${log}.1`])).text).toContain("WITNESSED: 8 entries");
   });
-  it("a copy that says more than the record is asked about too", async () => {
+  it("a copy that says more than the record holds the lines that came before it was emptied", async () => {
     const log = fresh();
     writeFileSync(log, "service started\n");
     await run([log]);
@@ -92,7 +92,7 @@ describe("copied and emptied while nothing watched", () => {
     copyFileSync(log, `${log}.1`);
     truncateSync(log);
     appendFileSync(log, "service started\ntuesday\n");
-    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining("agent.log.1") });
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(/may be missing from the record; rotating by rename loses none\.[^]*WITNESSED: 4 entries/) });
   });
   it("where the file goes on from the record it is taken for the same one, and that is said", async () => {
     const log = await copied("service started\nrefund 1\n", "service started\nrefund 1\nrefund 2\n");
@@ -336,13 +336,17 @@ describe("what the words lead to", () => {
     expect((await run(["successor", log, `${log}-b`])).code).toBe(0);
     expect(await run(["record", log, "two"])).toMatchObject({ code: 2, text: expect.stringMatching(/^CLOSED: this log ended with its entry 2/) });
   });
-  it("when no receipt fits any more, a new log is what is left, and --overtaken says so", async () => {
-    const log = fresh();
-    writeFileSync(log, "one\ntwo\nthree\n");
-    await run([log]);
-    writeFileSync(log, "one\n");
-    expect(await run([log])).toMatchObject({ code: 11, text: expect.stringContaining(`successor --overtaken ${log} <new log>`) });
-    expect(await run(["successor", log, `${log}-b`], { overtaken: true })).toMatchObject({ code: 11, text: expect.stringMatching(/^NOT DONE: no receipt fits [^\n]*begin a new log under another name/) });
+  it("when no receipt fits any more, successor goes on from the last one all the same, as asked for or with --overtaken", async () => {
+    for (const flags of [{}, { overtaken: true as const }]) {
+      const log = fresh();
+      writeFileSync(log, "one\ntwo\nthree\n");
+      await run([log]);
+      writeFileSync(log, "one\n");
+      expect(await run([log])).toMatchObject({ code: 11, text: expect.stringContaining(`successor ${log} <new log>`) });
+      expect(await run(["successor", log, `${log}-b`], flags)).toMatchObject({ code: 5, text: expect.stringMatching(/NOT CLOSED: [^]*Its record ends with its last receipt, for 3 entries\./) });
+      expect((await run(["record", `${log}-b`, "goes on"])).code).toBe(0);
+      expect(readFileSync(log, "utf8")).toBe("one\n");
+    }
   });
   it("the command for a lost private folder names the log so that it is found from anywhere", async () => {
     const log = fresh();

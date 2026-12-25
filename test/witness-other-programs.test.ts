@@ -404,17 +404,18 @@ describe("lines that came to an older file when the log had moved on", () => {
     appendFileSync(`${log}.1`, "late\n");
     return { log, id };
   };
-  const SAYS = /Lines were still written to "[^"]*agent\.log\.1" after the log had moved on\. .* Move them from there to the end of "agent\.log": then they get theirs\./;
+  const SAYS = /Lines were still written to "[^"]*agent\.log\.1" after the log had moved on\. .* Move them(?:, all but the first [^,]*,)? from there to the end of "agent\.log": then they get theirs\./;
 
   it("are told by the next run and by evidence, which still names the file, and by successor before it ends the log", async () => {
     const { log } = await late();
-    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(SAYS) });
+    // Now and at every later run, until they are moved: 0 says that all is on record.
+    for (let i = 0; i < 2; i++) expect(await run([log])).toMatchObject({ code: 5, text: expect.stringMatching(SAYS) });
     const e = await run(["evidence", log]);
     expect(e).toMatchObject({ code: 0, text: expect.stringMatching(SAYS) });
     expect(e.text).toMatch(/Hand over together: \S*agent\.log\.1, \S*agent\.log, /);
     expect(e.text).not.toContain("weren't found here");
     expect(await quickly(() => run(["successor", log, `${log}-b`]))).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: Lines were still written/) });
-    expect((await run(["record", log, "more"])).code).toBe(0);
+    expect((await run(["record", log, "more"])).code).toBe(5);
   });
 
   it("get their receipt when they are moved as it says, and the log checks", async () => {
@@ -557,7 +558,7 @@ describe("logrotate packs the older file at once (compress without delaycompress
       writeFileSync(`${log}.1.xz`, "\xfd7zXZ\0", "latin1");
       rmSync(log);
       writeFileSync(log, "two\n");
-      expect(() => l.readNew()).toThrow(/^NOT DONE: "agent\.log\.1\.xz" can't be read here.* Unpack it, or pack it with gzip, and run this again\.$/);
+      expect(() => l.readNew()).toThrow(/^NOT DONE: "agent\.log\.1\.xz" can't be read here.* Unpack it, or pack it with gzip, and run this again\. /);
     } finally {
       l.close();
     }
