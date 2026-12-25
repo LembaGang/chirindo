@@ -205,6 +205,8 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
         return live.tree.size === total() ? null : `${live.tree.size} of ${total()} entries on record while watched`;
       } catch (e) {
         did.push(`watching ended: ${(e as Error).message.slice(0, 60)}`);
+        // It may have read some of the files to their end before.
+        for (let i = 0, sum = gone; !copies && !empties && sum < live.fileStart && i < old.length; i++) (sum += countOf(old[i]!)), (looked = Math.max(looked, i + 1));
         live.close();
         live = null;
         if (/CHANGED|SHORTER/.test((e as Error).message)) return (e as Error).message;

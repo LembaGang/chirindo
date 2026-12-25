@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runWitnessCli } from "../src/witness-log/command.js";
+import { LogWriter } from "../src/witness-log/log.js";
 import { stateDirFor } from "../src/witness-log/state.js";
 import { startFakeWitness, type FakeWitness } from "./witness-fake.js";
 import { hurry, oneLog } from "./witness-rotation-ways.js";
@@ -86,6 +87,29 @@ it("where the highest number is the newest, a file written at the very time of t
   const r = await run([log]);
   expect(r).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.1 --rotated ${log}.2`) });
   expect((await run([log], {}, [`${log}.1`, `${log}.2`])).text).toContain("WITNESSED: 4 entries");
+});
+
+it("while watched, where the highest number is the newest, one that was packed within a tick of its last line isn't passed over", async () => {
+  const log = join(mkdtempSync(join(root, "t-")), "agent.log");
+  writeFileSync(log, "one\n");
+  await run([log]);
+  const l = await LogWriter.open({ path: log, witness: w.opts, onNotice: () => {} });
+  try {
+    renameSync(log, `${log}.1`);
+    execFileSync("gzip", [`${log}.1`]);
+    // Its time is then the one at which it was made.
+    for (let own = false; !own; ) {
+      rmSync(`${log}.2.gz`, { force: true });
+      writeFileSync(`${log}.2.gz`, gzipSync("two\n"));
+      const { mtimeNs, birthtimeNs } = statSync(`${log}.2.gz`, { bigint: true });
+      own = mtimeNs === birthtimeNs;
+    }
+    writeFileSync(log, "three\n");
+    expect(() => l.readNew(0)).toThrow(/^NOT DONE: the log was rotated more than once between two looks at it/);
+  } finally {
+    l.close();
+  }
+  expect((await run([log], {}, [`${log}.1.gz`, `${log}.2.gz`])).text).toContain("WITNESSED: 3 entries");
 });
 
 it("a file that goes on like an older one isn't taken for it, when that one is there as it was", async () => {
