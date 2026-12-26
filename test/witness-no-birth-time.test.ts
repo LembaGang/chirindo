@@ -48,16 +48,16 @@ async function run(positional: string[], more: Record<string, string> = {}, rota
   return { code, text };
 }
 
-it.each([["an empty log seen last", ""], ["a log with lines seen last", "zero\n"]])("two rotations that pack at once, and the new log has the number of the file read last: %s (s3)", async (_what, first) => {
+it.each([["an empty log seen last", ""], ["a log with lines seen last", "line 0\n"]])("two rotations that pack at once, and the new log has the number of the file read last: %s (s3)", async (_what, first) => {
   const log = join(mkdtempSync(join(root, "t-")), "agent.log");
   writeFileSync(log, first);
   await run([log]);
   const id = (await run(["id", log])).text.trim();
-  appendFileSync(log, "one\ntwo\n");
+  appendFileSync(log, "line 1\nline 2\n");
   await new Promise((r) => setTimeout(r, 20));
   const number = statSync(log, { bigint: true }).ino;
   const st = statSync(log);
-  writeFileSync(`${log}.2.gz`, gzipSync(`${first}one\ntwo\n`));
+  writeFileSync(`${log}.2.gz`, gzipSync(`${first}line 1\nline 2\n`));
   utimesSync(`${log}.2.gz`, st.atime, st.mtime);
   rmSync(log);
   writeFileSync(`${log}.new`, "");

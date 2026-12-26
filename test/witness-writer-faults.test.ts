@@ -285,13 +285,13 @@ describe("rotated, and no new file made", () => {
 describe("what the words lead to", () => {
   it("rotated and packed, and no new file made: one is made, as after a rename", async () => {
     const log = fresh();
-    writeFileSync(log, "one\ntwo\n");
+    writeFileSync(log, "line 1\nline 2\n");
     await run([log]);
     const id = await idOf(log);
     writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(log)));
     rmSync(log);
     expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("An empty one was made") });
-    appendFileSync(log, "three\n");
+    appendFileSync(log, "line 3\n");
     expect((await run([log])).code).toBe(0);
     expect((await run(["check", `${log}.1.gz`, log], { id })).code).toBe(0);
   });
