@@ -116,10 +116,10 @@ export const MAX_ENTRY = 1 << 20;
 
 export { EntrySplitter } from "./files.js";
 
-// Whether `now` looks like the known entries edited: at least half of what it says, and at
-// least two things, were said before. Each counts once, since some lines repeat all day.
 const BEGINS_THE_SAME = "The log's file isn't the one that was read last, and begins with the same lines, all of which it says more than once. It was taken for a copy of that one, such as after a move. If it is a new one, and the file before it was deleted, its first lines are missing from the record. Entries that differ, by a time or a number, avoid that.";
 
+// Whether `now` looks like the known entries edited: at least half of what it says, and at
+// least two things, were said before. Each counts once, since some lines repeat all day.
 function looksEdited(known: HashList, now: HashList): boolean {
   const all = (l: HashList): Set<string> => new Set(Array.from({ length: l.length }, (_, i) => l.at(i).toString("latin1")));
   const had = all(known);
@@ -763,8 +763,7 @@ export class LogWriter {
     // The file that was read last, wherever it is by now: what came after it has its turn when nobody writes to this one.
     if (this.behind) return this.same(now) < seg.length ? this.differs(now) : yield* this.add(now.slice(seg.length));
     const beside = this.beside(this.around(), now);
-    // A log that was edited isn't one that was rotated, because another one may stand beside it.
-    const readings = beside.readings().filter((r) => r.unknown !== true || !this.looksEdited(now));
+    const readings = beside.readings();
     // Said only where the file read last can't be told by its ID: elsewhere none of these can come after it.
     const others = [this.id, ...beside.files.map((f) => f.id)].includes(this.place.file ?? "") ? [] : beside.others;
     if (others.length > 0) this.onNotice(`${others.map((f) => quoted(basename(f.path))).join(", ")} ${others.length === 1 ? "has a record of its own, so it was" : "have records of their own, so they were"} taken for another log. Nothing that ${others.length === 1 ? "it holds" : "they hold"} goes on this record.`);
@@ -778,12 +777,14 @@ export class LogWriter {
     if (more.length > 0) this.unsure(beside, readings, now);
     const { copies } = beside;
     if (r.fresh.length === 0 && seg.length > 0 && copies.length > 0) this.onNotice(`${copies.map((f) => quoted(basename(f.path))).join(", ")} came since the last run and says what the log's newest file begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
-    if (r.fresh.length === 0 && beside.guessed(r)) this.onNotice(BEGINS_THE_SAME);
+    const guessed = beside.guessed(r);
+    if (r.fresh.length === 0 && guessed === "ask") this.onNotice(BEGINS_THE_SAME);
     if (r.fresh.length === 0) return yield* this.add(now.slice(seg.length));
-    if (r.gone === true || beside.guessed(r) || (!r.byId && (seg.length === 0 || this.looksEdited(now)))) this.unsure(beside, readings, now);
+    if (r.gone === true || guessed === "ask" || (!r.byId && (seg.length === 0 || this.looksEdited(now)))) this.unsure(beside, readings, now);
     // Those that came between were seen, or packed since: as many as aren't there any more.
     const strange = r.fresh.slice(1).filter((f) => !this.place.next.includes(f.id));
     if (strange.length > this.packed(beside.files).length || strange.some((f) => !f.path.endsWith(".gz"))) this.unsure(beside, readings, now);
+    if (guessed === "say") this.onNotice(`${quoted(basename(r.fresh[0]!.path))} was taken for the file that was read last, because it begins with the same ${seg.length === 1 ? "line" : `${seg.length} lines`}. If that file was deleted instead, and this is a newer one that only begins with the same, ${seg.length === 1 ? "its first line is" : "those lines are"} missing from the record.`);
     yield* this.goOnWith(r.files.map((f) => f.path), now, last);
   }
 
@@ -886,7 +887,7 @@ export class LogWriter {
     const foreign = `If one of them isn't part of the log, move it to another folder, with its packed copy if it has one, and run this again.`;
     const only = readings.length === 1 ? command(readings[0]!) : undefined;
     if (only !== undefined) {
-      const edited = !readings[0]!.byId && this.segment.length > 0 && this.looksEdited(now) ? ` If ${quoted(basename(this.path))} was changed instead, and ${names} is a copy from before, put that copy back in its place.` : beside.guessed(readings[0]!) ? `\nDon't run that if ${quoted(shown(fresh[0]!.path))} is a newer file, which only begins with the same lines, and the one that was read last was deleted. Its first ${this.segment.length === 1 ? "line" : `${this.segment.length} lines`} would be missing from the record. Then it can only go on in a new log.` : "";
+      const edited = !readings[0]!.byId && this.segment.length > 0 && this.looksEdited(now) ? ` If ${quoted(basename(this.path))} was changed instead, and ${names} is a copy from before, put that copy back in its place.` : beside.guessed(readings[0]!) === "ask" ? `\nDon't run that if ${quoted(shown(fresh[0]!.path))} is a newer file, which only begins with the same lines, and the one that was read last was deleted. Its first ${this.segment.length === 1 ? "line" : `${this.segment.length} lines`} would be missing from the record. Then it can only go on in a new log.` : "";
       throw new Stuck(EXIT.usage, own === "" ? `${head} Name those that do, oldest first, once: ${only}${edited}\n${foreign}` : `${head}\n${own}${forGood} If ${names} ${fresh.length === 1 ? "belongs" : "belong"} to this log: ${only}${edited}\n${foreign}`, this.path);
     }
     const lines = readings.map((r) => {

@@ -578,16 +578,30 @@ describe("the file read last is deleted, and the first rotations went by unseen"
     await all(log, now === "" ? 2 : 3);
     await checks(id, kept, log);
   });
-  it("a log that was edited still reads CHANGED when another agent's log, without a record, stands beside it", async () => {
+  it("a log that was edited beside another agent's, which has no record: asked, and CHANGED once that one has its own", async () => {
     const log = fresh();
+    const other = log.replace(/agent\.log$/, "agent-1.log");
     writeFileSync(log, "one\ntwo\nthree\nfour\n");
     await run([log]);
-    writeFileSync(log.replace(/agent\.log$/, "agent-1.log"), "of another agent\n");
+    const id = await idOf(log);
+    writeFileSync(other, "of another agent\n");
     rmSync(log);
     writeFileSync(log, "one\nTWO\nthree\nfour\n");
+    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringMatching(/"agent-1\.log" is another log[^]*give it its own record first[^]*If "agent\.log" was changed instead/) });
+    expect(await run(["check", log], [], { id })).toMatchObject({ code: 10 });
+    expect((await run([other])).code).toBe(0);
     const r = await run([log]);
-    expect(r).toMatchObject({ code: 10, text: expect.stringMatching(/^CHANGED: from entry 2 on/) });
+    expect(r).toMatchObject({ code: 10, text: expect.stringMatching(/^CHANGED: from entry 2 on/m) });
     expect(r.text).not.toContain("nobody changed anything");
+  });
+  it("two files that share two lines aren't taken for an edited one", async () => {
+    const log = fresh();
+    writeFileSync(log, "a\nb\nc\n");
+    await run([log]);
+    rmSync(log);
+    writeFileSync(log.replace(/agent\.log$/, "agent.1.log"), "d\n");
+    writeFileSync(log, "b\nc\n");
+    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringMatching(/entr|belong/) });
   });
   it("one that was replaced is called CHANGED once the other log has its own record, as it was told to", async () => {
     const log = fresh();
@@ -708,13 +722,23 @@ describe("a log that says the same line again and again, rotated while nothing w
     writeFileSync(log, OK.repeat(2));
     expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(/begins with the same lines[^]*missing from the record/) });
   });
-  it("one entry on record that nothing else says: nothing is asked", async () => {
+  it("the files begin the same, and nothing shows for how many lines: asked", async () => {
     const log = fresh();
-    writeFileSync(log, `${OK}one\n${OK}`);
+    writeFileSync(log, `${OK}one\n`);
     await run([log]);
-    appendFileSync(log, OK);
+    rotate(log, `${OK}one\n`);
     rotate(log, OK);
+    rmSync(`${log}.2`);
+    await asks(log);
+  });
+  it("another file shows where they begin to differ: it goes on, and says what it went by", async () => {
+    const log = fresh();
+    writeFileSync(log, `${OK}one\n`);
+    await run([log]);
+    appendFileSync(log, "two\n");
+    rotate(log, `${OK}three\n`);
     gzip(`${log}.1`);
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(/"agent\.log\.1\.gz" was taken for the file that was read last, because it begins with the same 2 lines\./) });
     await all(log, 5);
   });
 });
