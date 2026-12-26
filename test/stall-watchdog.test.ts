@@ -91,6 +91,20 @@ describe("stall watchdog: what counts as stalled", () => {
     expect(stops).toEqual([1]);
   });
 
+  it("a test's result that is reported after the end of its file doesn't put the file back in flight", () => {
+    const { w, stops, advance } = harness();
+    w.onTestModuleQueued(mod("test/d.test.ts"));
+    w.onTestModuleEnd(mod("test/d.test.ts"));
+    w.onTestCaseResult(testCase("test/d.test.ts", "the last one"));
+    advance(10_000_000);
+    expect(w.check()).toEqual([]);
+    expect(stops).toEqual([]);
+    // The same file in a run again.
+    w.onTestModuleQueued(mod("test/d.test.ts"));
+    advance(180_000);
+    expect(w.check()).toHaveLength(1);
+  });
+
   it("stalledFiles lists the longest idle first; the run's end stops the timer", () => {
     const m = new Map([
       ["x", { lastProgress: 100, lastEvent: "e", budgetMs: 10 }],

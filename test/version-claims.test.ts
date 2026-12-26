@@ -3,6 +3,7 @@
 // README telling users to install a version that does not exist yet, fails
 // here instead of on npm.
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -48,5 +49,23 @@ describe("version claims agree with package.json", () => {
   it('README.md has no "not yet in a published npm release" once both exports ship', () => {
     expect(Object.keys(pkg.exports)).toEqual(expect.arrayContaining(["./purchase-check", "./trial-recorder"]));
     expect(readme).not.toContain("not yet in a published npm release");
+  });
+});
+
+// npm versions can't be edited: what the MCP Registry compares has to agree before.
+describe("the MCP Registry's entry", () => {
+  it("server.json names the package, version and mcpName of package.json", () => {
+    const server = JSON.parse(read("server.json")) as { name: string; version: string; description: string; packages: { identifier: string; version: string }[] };
+    const { name, mcpName } = JSON.parse(read("package.json")) as { name: string; mcpName: string };
+    expect(server.name).toBe(mcpName);
+    expect(mcpName).toBe("io.github.LembaGang/agent-audit-log-witness"); // the registry searches the name alone
+    expect(server.version).toBe(pkg.version);
+    expect(server.packages.map((p) => [p.identifier, p.version])).toEqual([[name, pkg.version]]);
+    expect(server.description.length).toBeLessThanOrEqual(100);
+  });
+  it("LICENSE is the Apache License 2.0, word for word", () => {
+    // The SHA-256 of https://www.apache.org/licenses/LICENSE-2.0.txt, read 23 December 2026.
+    expect(createHash("sha256").update(read("LICENSE")).digest("hex")).toBe(["cfc7749b96f63bd31c3c42b5c471bf75", "6814053e847c10f3eb003417bc523d30"].join(""));
+    expect(read("NOTICE")).toContain("Copyright 2026 Michael Msebenzi");
   });
 });

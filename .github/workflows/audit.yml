@@ -22,6 +22,8 @@ name: audit
 # inline step can still fail a build. Canary direction 4 covers that class.
 on:
   push:
+    # This branch has an open pull request, whose own run tests the same commit joined with main. One run is enough.
+    branches-ignore: ["claude/witness-every-action-obvrc8"]
   pull_request:
   workflow_dispatch:
   schedule:

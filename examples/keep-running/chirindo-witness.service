@@ -1,0 +1,27 @@
+# Receipts for /var/log/agent/agent.log, from boot on. See README.md.
+[Unit]
+Description=Outside receipts for the agent's log
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+# The user that writes the log: the log's key is kept beside it, for that user only.
+User=agent
+ExecStart=/usr/local/bin/chirindo witness /var/log/agent/agent.log --follow
+Restart=always
+RestartSec=10
+# 5: stopped while some entries wait for a receipt. The next start covers them.
+SuccessExitStatus=5
+# 10 CHANGED, 11 SHORTER, 4 a damaged file, 2 a question about rotated files: a person has
+# to look, and a restart would only say it again.
+RestartPreventExitStatus=2 4 10 11
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/log/agent
+
+[Install]
+WantedBy=multi-user.target

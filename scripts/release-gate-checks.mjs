@@ -8,6 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // The named exports the README documents for each entry point. A consumer's
 // import of either specifier resolves through the package's exports map, so a
@@ -72,6 +73,19 @@ export function forbiddenPaths(root) {
   return bad;
 }
 
+// RED WHEN: a packed file isn't byte for byte the one at the same path in the source
+// tree, freshly built. It ties a package that was packed elsewhere to the tree whose
+// tests ran. Returns one line per finding.
+export function sourceFindings(root, repo) {
+  const bad = [];
+  for (const p of packedFiles(root)) {
+    if (!existsSync(join(repo, p))) bad.push(`${p} (not in the source tree)`);
+    else if (!readFileSync(join(root, p)).equals(readFileSync(join(repo, p)))) bad.push(`${p} (differs)`);
+  }
+  for (const p of packedFiles(join(repo, "dist"))) if (!existsSync(join(root, "dist", p))) bad.push(`dist/${p} (not in the package)`);
+  return bad;
+}
+
 // RED WHEN: one of CR_FILES holds a carriage return, or is missing (fail
 // closed: an absent file cannot be shown to be free of them).
 export function crFindings(root) {
@@ -121,4 +135,14 @@ export function exportFindings(probe) {
     else for (const n of names) if (got.names[n] !== "function") bad.push(`${spec} ${n} (${got.names[n] ?? "absent"})`);
   }
   return bad;
+}
+
+// RED WHEN: the package would pin no key for Headless Oracle's witness, or pledge no
+// next one (docs/spec/witness-log-1.md section 6). A copy installed like that can check
+// no receipt, or never learns of a new key. Returns one line per finding.
+export async function pinFindings(root) {
+  const pins = join(root, "dist", "witness-log", "pins.js");
+  if (!existsSync(pins)) return ["dist/witness-log/pins.js (missing)"];
+  const { HEADLESS_ORACLE, pinFaults } = await import(pathToFileURL(pins).href);
+  return pinFaults(HEADLESS_ORACLE);
 }

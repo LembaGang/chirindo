@@ -19,6 +19,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { TooLong, ask } from "./ask.js";
 import {
   base64UrlDecode,
   base64UrlNoPad,
@@ -37,6 +38,10 @@ export const DEFAULT_WITNESS_NAME = "headlessoracle.com";
 export const DEFAULT_WITNESS_KEY_ID = "key_2026_v1";
 export const WITNESS_POST_TIMEOUT_MS = 10_000;
 const WITNESS_GET_TIMEOUT_MS = 10_000;
+// The longest answer that is read: one receipt, a list of keys or an account; and one page of
+// receipts, or all of them from a witness that has no pages.
+const MAX_ANSWER = 1 << 20;
+const MAX_LIST = 1 << 24;
 // A witness that keeps returning next_after forever must not hang a verifier.
 const MAX_GET_PAGES = 10_000;
 
@@ -70,6 +75,9 @@ export interface WitnessTarget {
   // <key>` on the checkpoint POST and nowhere else. It must never reach the
   // sidecar, stdout/stderr, an error string or a thrown error.
   accountKey?: string;
+  // Decides about a receipt's key and signature in place of `pinned`: for a witness whose
+  // key can change (docs/spec/witness-log-1.md section 6).
+  verify?: (receipt: WitnessReceipt) => boolean;
 }
 
 // The only key shape the witness accepts (spec section 2, check 1.5). Checked
@@ -171,7 +179,8 @@ export function parseWitnessKeyArg(arg: string): { raw: Buffer; jwkKid?: string 
 }
 
 // http is allowed only for loopback hosts (spec section 5 step 3); everything
-// else must be https. Returns the base with trailing slashes removed.
+// else must be https. Returns the address as it was understood (parsing drops line breaks, for
+// example), with trailing slashes removed.
 export function checkWitnessBaseUrl(base: string): string {
   let u: URL;
   try {
@@ -186,7 +195,7 @@ export function checkWitnessBaseUrl(base: string): string {
   if (u.protocol !== "https:" && !(u.protocol === "http:" && loopback)) {
     throw new Error(`witness URL must be https:// (http only for loopback): ${base}`);
   }
-  return base.replace(/\/+$/, "");
+  return u.href.replace(/\/+$/, "");
 }
 
 function errMessage(e: unknown): string {
@@ -195,10 +204,8 @@ function errMessage(e: unknown): string {
   return err?.cause?.message ?? err?.message ?? String(e);
 }
 
-// One witness request, which leaves nothing open once it settles: it asks for
-// connection: close, reads the whole body, and clears its own timer (in place
-// of AbortSignal.timeout's, which outlives the request). `stop`, when given,
-// ends it early (the proxy's shutdown deadline). A process that has made one
+// One witness request, which leaves nothing open once it settles (src/ask.ts). `stop`, when
+// given, ends it early (the proxy's shutdown deadline). A process that has made one
 // therefore ends on its own, which src/cli.ts relies on: it never calls
 // process.exit() once a witness request has been made.
 async function witnessRequest(
@@ -206,27 +213,26 @@ async function witnessRequest(
   init: { method?: string; headers?: Record<string, string>; body?: string },
   timeoutMs: number,
   stop?: AbortSignal,
-): Promise<{ status: number; text: string }> {
-  const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
-    timeoutMs,
-  );
-  const onStop = () => controller.abort(stop?.reason);
-  if (stop?.aborted) onStop();
-  else stop?.addEventListener("abort", onStop, { once: true });
-  try {
-    const res = await fetch(url, {
-      ...init,
-      headers: { ...(init.headers ?? {}), connection: "close" },
-      redirect: "error",
-      signal: controller.signal,
-    });
-    return { status: res.status, text: await res.text() };
-  } finally {
-    clearTimeout(timer);
-    stop?.removeEventListener("abort", onStop);
+  maxBytes = MAX_ANSWER,
+): Promise<{ status: number; text: string; retryAfter: string | null }> {
+  const { status, text, headers } = await ask(url, { ...init, timeoutMs, maxBytes, stop });
+  return { status, text, retryAfter: headers.get("retry-after") };
+}
+
+// How long a 429 or 503 asks to wait: Retry-After in seconds or as a date, or the body's
+// retry_after_seconds. Undefined when it is another answer or doesn't say.
+function askedWait(res: { status: number; text: string; retryAfter: string | null }): number | undefined {
+  if (res.status !== 429 && res.status !== 503) return undefined;
+  let s = NaN;
+  if (res.retryAfter !== null) s = /^\s*\d+\s*$/.test(res.retryAfter) ? Number(res.retryAfter) : (Date.parse(res.retryAfter) - Date.now()) / 1000;
+  if (!Number.isFinite(s)) {
+    try {
+      s = Number((JSON.parse(res.text) as { retry_after_seconds?: unknown } | null)?.retry_after_seconds ?? NaN);
+    } catch {
+      /* not JSON */
+    }
   }
+  return Number.isFinite(s) ? Math.max(1, s) * 1000 : undefined;
 }
 
 // Ed25519 over the JCS bytes of the receipt without `signature`; the signature
@@ -282,7 +288,18 @@ export type WitnessOutcome =
   | { receipt: WitnessReceipt; error: null }
   // `upgrade` is set only when the witness refused for a used-up pool and its
   // reply named a usable upgrade URL. It is never written to the sidecar.
-  | { receipt: null; error: string; upgrade?: string };
+  // `latest` is set only when the witness refused a witness log's checkpoint (409, 422):
+  // the last receipt it holds for that log, unchecked, or null when it holds none.
+  // `waitMs` is set when a 429 or 503 said how long to wait, `limit` when it said which
+  // allowance is used up.
+  | { receipt: null; error: string; upgrade?: string; latest?: unknown; waitMs?: number; limit?: string };
+
+// docs/spec/witness-log-1.md section 2.1: shows that a log's checkpoint extends the
+// one for its first `from_count` entries. Sent beside the checkpoint, not signed.
+export interface ConsistencyProof {
+  from_count: number;
+  path: string[];
+}
 
 function allStrings(o: Record<string, unknown>): o is Record<string, string> {
   return Object.values(o).every((v) => typeof v === "string");
@@ -301,11 +318,13 @@ export async function witnessCheckpoint(
   target: WitnessTarget,
   timeoutMs = WITNESS_POST_TIMEOUT_MS,
   stop?: AbortSignal,
+  consistency?: ConsistencyProof,
 ): Promise<WitnessOutcome> {
   const url = `${target.baseUrl}/v1/witness/checkpoints`;
   const body = JSON.stringify({
     checkpoint: cp,
     public_key_jwk: { kty: "OKP", crv: "Ed25519", x: publicKeyBase64Url(gatePub) },
+    ...(consistency === undefined ? {} : { consistency }),
   });
   const headers: Record<string, string> = { "content-type": "application/json" };
   // redirect: "error" below also means the key is never re-sent to a host the
@@ -313,12 +332,14 @@ export async function witnessCheckpoint(
   if (target.accountKey !== undefined) headers["authorization"] = `Bearer ${target.accountKey}`;
   let status: number;
   let text: string;
+  let waitMs: number | undefined;
   try {
     const res = await witnessRequest(url, { method: "POST", headers, body }, timeoutMs, stop);
     status = res.status;
     text = res.text;
+    waitMs = askedWait(res);
   } catch (e) {
-    return { receipt: null, error: errMessage(e) === "timeout" ? "witness_timeout" : "witness_unreachable" };
+    return { receipt: null, error: e instanceof TooLong ? "bad_witness_response" : errMessage(e) === "timeout" ? "witness_timeout" : "witness_unreachable" };
   }
   let parsed: unknown;
   try {
@@ -346,19 +367,21 @@ export async function witnessCheckpoint(
       error === "quota_exceeded" || error === "witness_unavailable"
         ? upgradeUrlFrom(obj, target.accountKey)
         : undefined;
-    return upgrade !== undefined ? { receipt: null, error, upgrade } : { receipt: null, error };
+    const limit = obj?.["limit"];
+    if ((status === 409 || status === 422) && obj !== null && Object.hasOwn(obj, "latest")) return { receipt: null, error, latest: obj["latest"] };
+    return { receipt: null, error, ...(upgrade === undefined ? {} : { upgrade }), ...(waitMs === undefined ? {} : { waitMs }), ...(typeof limit === "string" && /^[a-z_]{1,40}$/.test(limit) ? { limit } : {}) };
   }
   if (obj === null || !allStrings(obj)) return { receipt: null, error: "bad_witness_response" };
 
-  let pubObj: KeyObject;
-  if (target.pinned !== undefined) {
-    pubObj = target.pinned.pubObj;
-  } else {
+  let signed: boolean;
+  if (target.verify !== undefined) signed = target.verify(obj);
+  else if (target.pinned !== undefined) signed = verifyWitnessSignature(obj, target.pinned.pubObj);
+  else {
     const fetched = await fetchWitnessKey(target.baseUrl, obj["public_key_id"] ?? "", stop);
     if (!fetched.ok) return { receipt: null, error: "witness_key_unavailable" };
-    pubObj = witnessPubFromRaw(fetched.raw);
+    signed = verifyWitnessSignature(obj, witnessPubFromRaw(fetched.raw));
   }
-  if (!verifyWitnessSignature(obj, pubObj)) return { receipt: null, error: "bad_witness_signature" };
+  if (!signed) return { receipt: null, error: "bad_witness_signature" };
   if (
     obj["type"] !== WITNESS_RECEIPT_TYPE ||
     obj["witness"] !== target.name ||
@@ -372,6 +395,20 @@ export async function witnessCheckpoint(
   return { receipt: obj, error: null };
 }
 
+// How many new checkpoints a day the plan of this account key allows, as the witness
+// states it at /v5/account. Null when it doesn't.
+export async function fetchWitnessQuota(baseUrl: string, accountKey: string, stop?: AbortSignal): Promise<number | null> {
+  try {
+    const res = await witnessRequest(baseUrl + "/v5/account", { headers: { "x-oracle-key": accountKey } }, WITNESS_GET_TIMEOUT_MS, stop);
+    if (res.status !== 200) return null;
+    const { witness } = JSON.parse(res.text) as { witness?: { receipts_per_day?: unknown } };
+    const n = witness?.receipts_per_day;
+    return typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Collecting receipts (spec section 5 step 3). GET is public (spec section 3):
 // no account key is ever sent.
@@ -379,39 +416,96 @@ export async function witnessCheckpoint(
 
 export type Collected = { ok: true; receipts: unknown[] } | { ok: false; reason: string };
 
-export async function collectReceiptsFromWitness(
-  baseUrl: string,
-  kid: string,
-  sessionId: string,
-): Promise<Collected> {
-  const receipts: unknown[] = [];
-  let after: string | undefined;
+// Why the witness's list can't be had. `waitMs`: it asked to wait this long, and longer or more
+// often than is waited for.
+export class NoList extends Error {
+  constructor(why: string, readonly waitMs?: number) {
+    super(why);
+  }
+}
+
+export interface ListOptions {
+  stop?: AbortSignal | undefined;
+  // Only receipts after this place in the list: "<count>:<last_entry_hash>".
+  after?: string | undefined;
+  // Only the newest receipt. A witness that doesn't know this gives its whole list instead,
+  // whose last receipt is the newest.
+  latest?: boolean | undefined;
+  // Told before each wait, with the number of receipts listed so far. When it is given, a
+  // 429 or 503 is waited out as the witness asks, and the same page is asked for again.
+  onWait?: ((ms: number, got: number) => void) | undefined;
+}
+
+// A longer wait than this is given up at once, and so is a page after three of them.
+export const MAX_WAIT_MS = 120_000;
+export const MAX_WAITS = 3;
+
+// The witness's receipts for one log or chain, a page at a time. Throws NoList.
+export async function* receiptPages(baseUrl: string, kid: string, sessionId: string, o: ListOptions = {}): AsyncGenerator<unknown[], void> {
+  let { after } = o;
+  let got = 0;
   for (let page = 0; page < MAX_GET_PAGES; page++) {
     const q = new URLSearchParams({ kid, session_id: sessionId });
     if (after !== undefined) q.set("after", after);
+    else if (o.latest === true) q.set("latest", "1");
     const url = `${baseUrl}/v1/witness/checkpoints?${q.toString()}`;
     let body: unknown;
-    try {
-      const res = await witnessRequest(url, {}, WITNESS_GET_TIMEOUT_MS);
-      if (res.status !== 200) return { ok: false, reason: `GET ${url} returned ${res.status}` };
-      body = JSON.parse(res.text);
-    } catch (e) {
-      return { ok: false, reason: `GET ${url} failed: ${errMessage(e)}` };
+    for (let waits = 0; ; waits++) {
+      let res;
+      try {
+        res = await witnessRequest(url, {}, WITNESS_GET_TIMEOUT_MS, o.stop, MAX_LIST);
+        if (res.status === 200) {
+          body = JSON.parse(res.text);
+          break;
+        }
+      } catch (e) {
+        throw new NoList(`GET ${url} failed: ${errMessage(e)}`);
+      }
+      const busy = res.status === 429 || res.status === 503;
+      const ms = askedWait(res) ?? 1_000 * 2 ** waits;
+      if (!busy || o.onWait === undefined || waits === MAX_WAITS || ms > MAX_WAIT_MS) throw new NoList(`GET ${url} returned ${res.status}`, busy ? ms : undefined);
+      o.onWait(ms, got);
+      const from = Date.now();
+      await rest(ms, o.stop);
+      if (o.stop?.aborted) throw new NoList(`GET ${url} returned ${res.status}`, Math.max(1_000, ms - (Date.now() - from)));
     }
-    if (typeof body !== "object" || body === null) {
-      return { ok: false, reason: `GET ${url} did not return a JSON object` };
-    }
+    if (typeof body !== "object" || body === null) throw new NoList(`GET ${url} did not return a JSON object`);
     const b = body as Record<string, unknown>;
-    if (!Array.isArray(b["receipts"])) return { ok: false, reason: `GET ${url} has no receipts[] array` };
-    receipts.push(...(b["receipts"] as unknown[]));
+    if (!Array.isArray(b["receipts"])) throw new NoList(`GET ${url} has no receipts[] array`);
+    got += b["receipts"].length;
+    yield b["receipts"] as unknown[];
     const next = b["next_after"];
-    if (next === undefined) return { ok: true, receipts };
-    if (typeof next !== "string" || !/^\d+:sha256:[0-9a-f]{64}$/.test(next) || next === after) {
-      return { ok: false, reason: `GET ${url} returned a malformed next_after` };
-    }
+    if (next === undefined) return;
+    if (typeof next !== "string" || !/^\d+:sha256:[0-9a-f]{64}$/.test(next) || next === after) throw new NoList(`GET ${url} returned a malformed next_after`);
     after = next;
   }
-  return { ok: false, reason: `more than ${MAX_GET_PAGES} pages of receipts` };
+  throw new NoList(`more than ${MAX_GET_PAGES} pages of receipts`);
+}
+
+// Ends early when `stop` does; the next request then fails at once.
+function rest(ms: number, stop?: AbortSignal): Promise<void> {
+  return new Promise((go) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      stop?.removeEventListener("abort", done);
+      go();
+    };
+    const timer = setTimeout(done, ms);
+    if (stop?.aborted) done();
+    else stop?.addEventListener("abort", done);
+  });
+}
+
+export async function collectReceiptsFromWitness(baseUrl: string, kid: string, sessionId: string, o: ListOptions = {}): Promise<Collected> {
+  const receipts: unknown[] = [];
+  try {
+    // Not spread: a very long list would overflow the stack.
+    for await (const page of receiptPages(baseUrl, kid, sessionId, o)) for (const r of page) receipts.push(r);
+    return { ok: true, receipts };
+  } catch (e) {
+    if (e instanceof NoList) return { ok: false, reason: e.message };
+    throw e;
+  }
 }
 
 // Parse a sidecar. Throws on a malformed line: callers fail closed on it.

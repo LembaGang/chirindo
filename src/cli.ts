@@ -25,6 +25,11 @@
 //       same exit codes. Lets a stranger close the loop with ONLY chirindo
 //       installed.
 //
+//   chirindo witness <log> [--follow] | id | record | receipt | check | verify | evidence |
+//                    successor | keepers | batches | mcp
+//       An outside signed receipt for every entry of any log file or database
+//       table (src/witness-log, docs/spec/witness-log-1.md).
+//
 //   chirindo witness-serve [--port <n>] [--host <addr>] [--data <dir>]
 //                          [--name <witness-name>] [--key-id <id>]
 //       Run the reference witness (src/reference-witness): a checkpoint
@@ -104,6 +109,8 @@ import { buildIssuerPack, checkIssuerPack, type Selection, type WitnessMode } fr
 import { formatIssuerProofResult, verifyIssuerProof, type ProofWitnessKey } from "./issuer-records/proof.js";
 import { DEFAULT_REFERENCE_NAME, startReferenceWitness } from "./reference-witness/node.js";
 import { formatKeyProofResult, verifyKeyProof } from "./issuer-records/key-proof.js";
+import { GATE_VERSION } from "./version.js";
+import { WITNESS_BOOLEAN_FLAGS, WITNESS_USAGE, runWitnessCli } from "./witness-log/command.js";
 
 // The Evidence plan key for the witness (v0.5) may come from this variable;
 // --witness-account-key-file takes precedence over it.
@@ -116,7 +123,17 @@ const TRIAL_DEFAULT_PORT = 7419;
 const PURCHASE_DEFAULT_PORT = 7420;
 
 function helpText(): string {
-  return `chirindo — fail-closed cryptographic gate at the MCP tools/call boundary
+  return `chirindo: an outside witness for any log, and a fail-closed gate for MCP tool calls
+
+A witness for any log (one entry per line):
+  chirindo witness <log> --follow            watch the log; each new entry gets a signed receipt from a third party
+  chirindo witness <log>                     one receipt that covers every entry so far
+  chirindo witness check <log> --id <ID>     compare a log with what the witness saw
+  chirindo witness mcp <log>                 the same as tools an agent can call
+  All its commands: chirindo witness --help. One of them: chirindo witness check --help
+  It can't see an action, or a whole run, that was never logged. Compare the numbers with a second source, such as your payment provider's list.
+
+Everything else, one command: chirindo <command> --help. The version: chirindo --version
 
 Usage:
   chirindo init        [--dir <path>]
@@ -460,7 +477,7 @@ interface ParsedArgs {
 // <chain>` would swallow the chain path as the flag's value and the command
 // would fail with a confusing usage error — the flag must work in any
 // position, because a scripted caller will not be careful about ordering.
-const BOOLEAN_FLAGS = new Set(["offline", "allow-unproven-delivery", "allow-nonstandard-tool-names", "json", "consent-missing-ok", "allow-failed", "witness-file-only", "same-party", "no-retain", "no-witness", "require-grant-key-history"]);
+const BOOLEAN_FLAGS = new Set(["offline", "allow-unproven-delivery", "allow-nonstandard-tool-names", "json", "consent-missing-ok", "allow-failed", "witness-file-only", "same-party", "no-retain", "no-witness", "require-grant-key-history", ...WITNESS_BOOLEAN_FLAGS]);
 
 function parseArgs(argv: string[]): ParsedArgs {
   const command = argv[0];
@@ -493,7 +510,8 @@ function parseArgs(argv: string[]): ParsedArgs {
         flags.set(a.slice(2), true);
       } else {
         const next = argv[i + 1];
-        if (next === undefined || next.startsWith("--") || next === "--") {
+        // One log ID in 4,096 begins with two dashes.
+        if (next === undefined || (next.startsWith("--") && !/^[\w-]{43}\/wl1-[\w-]{43}$/.test(next))) {
           flags.set(a.slice(2), true);
         } else {
           setFlag(a.slice(2), next);
@@ -1943,8 +1961,19 @@ async function cmdKeyHistoryCheck(args: ParsedArgs): Promise<number> {
   return r.verdict === "OK" ? 0 : 1;
 }
 
+// The usage lines of one command, out of the general help.
+function helpFor(command: string): string | null {
+  const usage = /\nUsage:\n([\s\S]*?)\n\n/.exec(helpText())![1]!;
+  const own = usage.split(/\n(?=  chirindo )/).filter((u) => u.startsWith(`  chirindo ${command} `));
+  return own.length === 0 ? null : `Usage:\n${own.join("\n")}\n\nMore about it, and the exit codes: chirindo --help\n`;
+}
+
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
+  if (args.command === "--version" || args.command === "-v" || args.command === "version") {
+    process.stdout.write(`${GATE_VERSION}\n`);
+    return 0;
+  }
   if (
     args.command === undefined ||
     args.command === "-h" ||
@@ -1953,6 +1982,13 @@ async function main(argv: string[]): Promise<number> {
   ) {
     process.stdout.write(helpText());
     return args.command === undefined ? 2 : 0;
+  }
+  if (args.flags.has("help") && args.command !== "witness") {
+    const own = helpFor(args.command);
+    if (own !== null) {
+      process.stdout.write(own);
+      return 0;
+    }
   }
   switch (args.command) {
     case "init":
@@ -1981,6 +2017,12 @@ async function main(argv: string[]): Promise<number> {
       return await cmdIssuerPackCheck(args);
     case "issuer-proof-check":
       return await cmdIssuerProofCheck(args);
+    case "witness":
+      if (args.positional.length === 0 && args.flags.size === 0) {
+        process.stdout.write(WITNESS_USAGE);
+        return 2;
+      }
+      return await runWitnessCli(args);
     case "witness-serve":
       return await cmdWitnessServe(args);
     case "key-history-check":
@@ -1992,7 +2034,15 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-main(process.argv.slice(2)).then(
+// A command that waits for something that never comes ends with nothing said, and for Node that
+// is success. For a check it would be a pass.
+const silent = (): void => {
+  process.stderr.write("NOT DONE: this stopped before it had an answer. That is a fault of this program, and says nothing about the log. Please report it.\n");
+  process.exitCode = 4;
+};
+if (process.argv[2] === "witness") process.once("beforeExit", silent);
+
+main(process.argv.slice(2)).finally(() => process.off("beforeExit", silent)).then(
   (code) => {
     process.exitCode = code;
   },

@@ -331,3 +331,35 @@ regexes = [
   '''^eyJ0eXAiOiJvYXV0aC13YWcrand0IiwiYWxnIjoibm9uZSJ9\.eyJpc3MiOiJodHRwczovL3dpcC5leGFtcGxlIiwic3ViIjoiYWdlbnQvN2YzZDlhczMiLCJuaWNrbmFtZSI6IkRhdGFiYXNlIE1pZ3JhdGlvbiBoZWxwZXIiLCJyb2xlcyI6WyJkYXRhYmFzZXMtdGVhbSJdLCJhdWQiOiJodHRwczovL2FzLnNhYXMuZXhhbXBsZSIsImV4cCI6MTc4NTI3MTk4MCwiaWF0IjoxNzg1MjcxNjgwLCJqdGkiOiI3ZDBmNWEyYi05M2M4LTRmMGUtOWMzMy0xYjZhMGU2ZDVmMTAiLCJzY29wZSI6InRpY2tldHM6cmVhZCBjb21tZW50czp3cml0ZSJ9\.$''',
   '''^eyJ0eXAiOiJvYXV0aC13YWcrand0OyBleHRyYSIsImFsZyI6IkVTMjU2Iiwia2lkIjoia2V5LTIwMjYtMTAifQ\.eyJpc3MiOiJodHRwczovL3dpcC5leGFtcGxlIiwic3ViIjoiYWdlbnQvN2YzZDlhczMiLCJuaWNrbmFtZSI6IkRhdGFiYXNlIE1pZ3JhdGlvbiBoZWxwZXIiLCJyb2xlcyI6WyJkYXRhYmFzZXMtdGVhbSJdLCJhdWQiOiJodHRwczovL2FzLnNhYXMuZXhhbXBsZSIsImV4cCI6MTc4NTI3MTk4MCwiaWF0IjoxNzg1MjcxNjgwLCJqdGkiOiI3ZDBmNWEyYi05M2M4LTRmMGUtOWMzMy0xYjZhMGU2ZDVmMTAiLCJzY29wZSI6InRpY2tldHM6cmVhZCBjb21tZW50czp3cml0ZSJ9\.QJyun4015MtjhjgYOnxvDM8JekLOadPVs0nNldId2dbW04lglOuLCKg858urFkUjVVAKWdhHxqAaT5qwbCKPgg$'''
 ]
+
+# docs/spec/witness-log-1.md section 13: the published test vectors, which an implementer in
+# another language has to reproduce. Every value follows from seeds and a reading key that the
+# section states in words (equal bytes, and 0x00 to 0x1f), so none protects anything.
+# test/witness-spec.test.ts recomputes them on each run.
+[[allowlists]]
+description = "witness-log/1 test vector: the salt tree key that opens entry 2 of the test log"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)docs/spec/witness-log-1\.md$''']
+regexes = ['''^9b0d31e4843a56cea5ccc8fc07e17c15ed39a5f90fff3f205744aea975aeb93b$''']
+
+[[allowlists]]
+description = "witness-log/1 test vector: the salt tree key that opens entry 3 of the test log"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)docs/spec/witness-log-1\.md$''']
+regexes = ['''^6e34705fb76aed296cd89992be8a47278fab5bbf3cef8533045a0569276f778b$''']
+
+[[allowlists]]
+description = "witness-log/1 test vector: the test witness's first PUBLIC key (seed 0x02, 32 times)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)docs/spec/witness-log-1\.md$''']
+regexes = ['''^8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394$''']
+
+[[allowlists]]
+description = "witness-log/1 test vector: the test witness's second PUBLIC key (seed 0x03, 32 times)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)docs/spec/witness-log-1\.md$''']
+regexes = ['''^ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1$''']

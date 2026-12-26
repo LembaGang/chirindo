@@ -1,0 +1,126 @@
+name: MCP Registry (on demand)
+
+# Says in the official MCP Registry (https://registry.modelcontextprotocol.io) what server.json
+# says. Many directories copy that registry.
+#
+#   list     publishes server.json as it is on main. A published version can't be edited.
+#   hide     takes this version out of the registry's lists and search. The record stays readable
+#            for whoever asks for deleted entries.
+#   restore  puts a hidden version back.
+#
+# It runs ONLY when started by hand on main with the same word in the confirm box, after the
+# version is live on npm (approved on npmjs.com). Nothing here runs on push, merge, tag, pull
+# request or schedule.
+#
+# No secret: GitHub proves the repository's owner to the registry (OIDC), which allows names under
+# io.github.LembaGang/ only. The confirm word and the main check are in this file, so somebody who
+# can push a branch could leave them out: who may push here may change the entry.
+#
+# Two jobs on purpose. `check` has no identity. `registry` has it, and runs one program: the registry's
+# own publisher, which is the file whose SHA-256 stands below and whose signature `check` verified.
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'What to do with the version in server.json'
+        required: true
+        type: choice
+        options: [list, hide, restore]
+      confirm:
+        description: 'Type the same word again'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-registry
+  cancel-in-progress: false
+
+env:
+  # Raise the two together.
+  PUBLISHER_VERSION: v1.8.28
+  PUBLISHER_SHA256: 8ba42ca239ce11eea875c006dd258e7992ee0bbac2ebc8adcb3a5aeeb9493943
+  ARCHIVE: mcp-publisher_linux_amd64.tar.gz
+  RELEASES: https://github.com/modelcontextprotocol/registry/releases/download
+
+jobs:
+  check:
+    name: Refuse unless all is ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Refuse unless confirmed, on main
+        env:
+          ACTION: ${{ inputs.action }}
+          CONFIRM: ${{ inputs.confirm }}
+          REF: ${{ github.ref }}
+        run: |
+          [ "$CONFIRM" = "$ACTION" ] || { echo "::error::Nothing done: the confirm input must be the word $ACTION."; exit 1; }
+          [ "$REF" = "refs/heads/main" ] || { echo "::error::Nothing done: run this from main, not $REF."; exit 1; }
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Refuse unless server.json, package.json and npm agree
+        if: inputs.action == 'list'
+        run: |
+          set -euo pipefail
+          v=$(jq -r .version package.json); n=$(jq -r .mcpName package.json)
+          jq -e --arg v "$v" --arg n "$n" '.name == $n and .version == $v and .packages[0].version == $v' server.json
+          curl -fsS "https://registry.npmjs.org/@headlessoracle%2fchirindo/$v" | jq -e --arg n "$n" '.mcpName == $n'
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Refuse unless the publisher is the file named here, signed by the registry's own release
+        run: |
+          set -euo pipefail
+          curl -fsSLO "$RELEASES/$PUBLISHER_VERSION/$ARCHIVE" -fsSLO "$RELEASES/$PUBLISHER_VERSION/$ARCHIVE.sigstore.json"
+          echo "$PUBLISHER_SHA256  $ARCHIVE" | sha256sum --check
+          cosign verify-blob --bundle "$ARCHIVE.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$PUBLISHER_VERSION" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$ARCHIVE"
+
+  registry:
+    name: Change the registry
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write # the registry's sign-in; no other permission but reading the code
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Get the publisher
+        run: |
+          set -euo pipefail
+          curl -fsSLO "$RELEASES/$PUBLISHER_VERSION/$ARCHIVE"
+          echo "$PUBLISHER_SHA256  $ARCHIVE" | sha256sum --check
+          tar xzf "$ARCHIVE" mcp-publisher
+
+      - run: ./mcp-publisher login github-oidc
+
+      - name: Do it
+        env:
+          ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          name=$(jq -r .name server.json); v=$(jq -r .version server.json)
+          case "$ACTION" in
+            list) ./mcp-publisher validate; ./mcp-publisher publish ;;
+            hide) ./mcp-publisher status --status deleted --message "Withdrawn by its publisher" "$name" "$v" ;;
+            restore) ./mcp-publisher status --status active "$name" "$v" ;;
+          esac
+
+      - name: Show what the registry says now
+        if: always()
+        run: |
+          set -euo pipefail
+          name=$(jq -r '.name | @uri' server.json)
+          curl -fsS "https://registry.modelcontextprotocol.io/v0.1/servers/$name/versions?include_deleted=true" | jq '.servers[] | {name: .server.name, version: .server.version, state: ._meta["io.modelcontextprotocol.registry/official"]}' | tee -a "$GITHUB_STEP_SUMMARY"

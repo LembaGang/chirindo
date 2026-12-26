@@ -1,0 +1,80 @@
+name: witness on Windows and Mac
+
+# The `chirindo witness` command on the systems that ci.yml doesn't cover. On a Mac: all of its tests that don't need
+# Linux. On Windows, where it keeps no record: a log that was kept on Linux is checked, and the tests that only check.
+# It needs no secret, reads nothing live and publishes nothing. Standard runners, free for a public repository.
+#
+# It runs when it is asked for: on a pull request that is given the label "platforms", or by hand. GitHub's Mac machines
+# are few, and a run that gets none fails for that alone.
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  keep-on-linux:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'platforms'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/witness-smoke.mjs make handed-over
+      - uses: actions/upload-artifact@v4
+        with:
+          name: handed-over
+          path: handed-over
+          retention-days: 1
+
+  windows:
+    needs: keep-on-linux
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: handed-over
+          path: handed-over
+      - name: A log from Linux is checked, and no record is kept
+        run: node scripts/witness-smoke.mjs check handed-over
+      - name: The tests that only check
+        run: npx vitest run test/witness-truth.test.ts test/witness-truth-places.test.ts test/witness-partial.test.ts test/witness-found-stays.test.ts test/witness-seal.test.ts test/witness-log-store.test.ts test/witness-handover.test.ts test/witness-windows.test.ts
+
+  mac:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'platforms'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - run: npm run build
+      - name: The command by itself, against a witness on this machine
+        if: matrix.shard == 1
+        run: node scripts/witness-smoke.mjs
+      - name: Its tests, part ${{ matrix.shard }} of 2
+        run: npx vitest run test/witness- --shard=${{ matrix.shard }}/2

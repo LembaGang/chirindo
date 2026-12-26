@@ -11,11 +11,13 @@
 //   WITNESS_NAME         the receipts' `witness` member, e.g. your domain
 //   WITNESS_PRIVATE_JWK  secret: the private JWK `chirindo witness-serve`
 //                        writes to <data>/witness-key.private.jwk
+//   WITNESS_HANDOVERS    optional: a JSON list of the changes of that key so far
 //
 // Nothing here has been deployed by this repository; it is a template.
 
 import {
   createReferenceWitness,
+  identityOf,
   importWitnessKey,
   isAfter,
   type CheckpointIdentity,
@@ -42,6 +44,7 @@ export interface Env {
   DB: D1Database;
   WITNESS_NAME: string;
   WITNESS_PRIVATE_JWK: string;
+  WITNESS_HANDOVERS?: string;
 }
 
 // The statements, exported so a test can check each one is bound as intended.
@@ -51,6 +54,11 @@ export const SQL = {
     "SELECT 1 AS x FROM receipts WHERE kid = ?1 AND session_id = ?2 AND count = ?3 AND last_entry_hash <> ?4 LIMIT 1",
   insert:
     "INSERT OR IGNORE INTO receipts (kid, session_id, count, last_entry_hash, receipt) VALUES (?1, ?2, ?3, ?4, ?5)",
+  latest:
+    "SELECT receipt FROM receipts WHERE kid = ?1 AND session_id = ?2 ORDER BY count DESC, last_entry_hash DESC LIMIT 1",
+  // One statement, so that two versions of a witness log can't both be stored.
+  insertAfter:
+    "INSERT OR IGNORE INTO receipts (kid, session_id, count, last_entry_hash, receipt) SELECT ?1, ?2, ?3, ?4, ?5 WHERE COALESCE((SELECT MAX(count) FROM receipts WHERE kid = ?1 AND session_id = ?2), 0) = ?6",
   list:
     "SELECT receipt FROM receipts WHERE kid = ?1 AND session_id = ?2 AND (count > ?3 OR (count = ?3 AND last_entry_hash > ?4)) ORDER BY count, last_entry_hash LIMIT ?5",
 } as const;
@@ -69,7 +77,7 @@ export class D1WitnessStore implements WitnessStore {
   }
 
   async insert(receipt: Receipt): Promise<{ receipt: Receipt; created: boolean }> {
-    const id = { kid: receipt["kid"]!, session_id: receipt["session_id"]!, count: Number(receipt["count"]), last_entry_hash: receipt["last_entry_hash"]! };
+    const id = identityOf(receipt);
     const res = await this.db
       .prepare(SQL.insert)
       .bind(id.kid, id.session_id, id.count, id.last_entry_hash, JSON.stringify(receipt))
@@ -78,6 +86,22 @@ export class D1WitnessStore implements WitnessStore {
     const stored = await this.get(id);
     if (stored === null) throw new Error("insert ignored but no row found");
     return { receipt: stored, created: false };
+  }
+
+  async latest(kid: string, sessionId: string): Promise<Receipt | null> {
+    const row = await this.db.prepare(SQL.latest).bind(kid, sessionId).first<{ receipt: string }>();
+    return row === null ? null : (JSON.parse(row.receipt) as Receipt);
+  }
+
+  async insertAfter(receipt: Receipt, after: number): Promise<{ receipt: Receipt; created: boolean } | null> {
+    const id = identityOf(receipt);
+    const res = await this.db
+      .prepare(SQL.insertAfter)
+      .bind(id.kid, id.session_id, id.count, id.last_entry_hash, JSON.stringify(receipt), after)
+      .run();
+    if (res.meta.changes === 1) return { receipt, created: true };
+    const stored = await this.get(id);
+    return stored === null ? null : { receipt: stored, created: false };
   }
 
   async list(kid: string, sessionId: string, after: { count: number; hash: string } | null, limit: number): Promise<Receipt[]> {
@@ -92,13 +116,14 @@ export class D1WitnessStore implements WitnessStore {
 }
 
 // The key is imported once per isolate, not on every request.
-let cached: { secret: string; name: string; handler: WitnessHandler } | null = null;
+let cached: { secret: string; name: string; handovers: string; handler: WitnessHandler } | null = null;
 
 async function handlerFor(env: Env): Promise<WitnessHandler> {
-  if (cached !== null && cached.secret === env.WITNESS_PRIVATE_JWK && cached.name === env.WITNESS_NAME) return cached.handler;
+  const handovers = env.WITNESS_HANDOVERS ?? "[]";
+  if (cached !== null && cached.secret === env.WITNESS_PRIVATE_JWK && cached.name === env.WITNESS_NAME && cached.handovers === handovers) return cached.handler;
   const key = await importWitnessKey(JSON.parse(env.WITNESS_PRIVATE_JWK));
-  const handler = createReferenceWitness({ name: env.WITNESS_NAME, key, store: new D1WitnessStore(env.DB) });
-  cached = { secret: env.WITNESS_PRIVATE_JWK, name: env.WITNESS_NAME, handler };
+  const handler = createReferenceWitness({ name: env.WITNESS_NAME, key, store: new D1WitnessStore(env.DB), handovers: JSON.parse(handovers) as Receipt[] });
+  cached = { secret: env.WITNESS_PRIVATE_JWK, name: env.WITNESS_NAME, handovers, handler };
   return handler;
 }
 

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.LembaGang/agent-audit-log-witness",
+  "title": "Witness: outside receipts for AI agent logs",
+  "description": "Tamper-evident audit log for AI agents: a neutral party keeps its dated history in signed receipts.",
+  "repository": {
+    "url": "https://github.com/LembaGang/chirindo",
+    "source": "github"
+  },
+  "websiteUrl": "https://headlessoracle.com/witness",
+  "version": "0.8.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@headlessoracle/chirindo",
+      "version": "0.8.0",
+      "runtimeHint": "npx",
+      "runtimeArguments": [
+        { "type": "named", "name": "-y" }
+      ],
+      "packageArguments": [
+        { "type": "positional", "value": "witness" },
+        { "type": "positional", "value": "mcp" },
+        {
+          "type": "positional",
+          "valueHint": "log_file",
+          "description": "The log to keep, one entry per line. It is made if it isn't there, but its folder must exist. Use a full path on a disk that lasts.",
+          "format": "filepath",
+          "isRequired": true,
+          "placeholder": "/full/path/to/agent.log"
+        }
+      ],
+      "transport": { "type": "stdio" },
+      "environmentVariables": [
+        {
+          "name": "CHIRINDO_LOG_SECRET",
+          "description": "Optional. The same secret and log name (the file's name) give the same log ID on any machine, for containers that can lose the .witness folder.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "CHIRINDO_WITNESS_ACCOUNT_KEY",
+          "description": "Optional. A paid plan's key, which has a quota of its own. Not needed for free use.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

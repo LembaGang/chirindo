@@ -18,6 +18,7 @@
 //                           nodes that disagree
 
 import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from "node:crypto";
+import { ask } from "./ask.js";
 import { jcsBytes } from "./vendor/recorder/index.js";
 
 export const PAYMENT_ATTESTATION_TYPE = "witness-payment-attestation/0.1";
@@ -33,6 +34,7 @@ const BASE_NETWORKS = new Set(["base", "eip155:8453"]);
 const BASE_CHAIN_ID = 8453;
 const ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const RPC_TIMEOUT_MS = 10_000;
+const MAX_ANSWER = 1 << 24;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 export const PAYMENT_LIMITS = [
@@ -94,15 +96,9 @@ function checkUrl(raw: string, what: string): string | null {
 }
 
 async function postJson(f: typeof fetch, url: string, body: unknown, timeoutMs: number): Promise<unknown> {
-  const res = await f(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-    redirect: "error",
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const res = await ask(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), timeoutMs, maxBytes: MAX_ANSWER, fetch: f });
   if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-  return JSON.parse(await res.text());
+  return JSON.parse(res.text);
 }
 
 async function rpc(f: typeof fetch, url: string, method: string, params: unknown[], timeoutMs: number): Promise<unknown> {
@@ -238,9 +234,9 @@ export async function verifyPaymentAttestation(attestationJson: unknown, opts: P
       const bad = checkUrl(url, "--keys");
       if (bad) return stop("key", "unknown", bad);
       try {
-        const res = await f(url, { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+        const res = await ask(url, { timeoutMs, maxBytes: MAX_ANSWER, fetch: f });
         if (res.status !== 200) return stop("key", "unknown", `GET ${url} returned ${res.status}`);
-        const body = JSON.parse(await res.text()) as { keys?: unknown };
+        const body = JSON.parse(res.text) as { keys?: unknown };
         if (!Array.isArray(body.keys)) return stop("key", "unknown", `${url} has no keys[] array`);
         keys = body.keys as PaymentKey[];
       } catch (e) {

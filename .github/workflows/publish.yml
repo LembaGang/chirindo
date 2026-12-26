@@ -1,0 +1,182 @@
+name: publish (staged, on demand)
+
+# Puts a version on npm as a STAGED package, so a release no longer needs the
+# founder's laptop. Staged means that nobody can install it until the package's
+# owner approves it on npmjs.com (Staged Packages tab) with their second factor.
+# This workflow can't do that step: npm refuses it to a workflow's identity.
+#
+# It runs ONLY when started by hand, with the confirm box set to the word
+# "publish". Nothing here runs on push, merge, tag, pull request or schedule.
+#
+# There is no npm token anywhere. npm trusts this repository and this file name
+# (npm "trusted publishing", https://docs.npmjs.com/trusted-publishers). The
+# owner sets that up once, on npmjs.com: the package > Settings > Trusted
+# publishing > GitHub Actions, organization LembaGang, repository chirindo,
+# workflow publish.yml, environment npm, and no action beyond the default "npm
+# stage publish". The confirm word and the main check below are in this file, so
+# somebody who can push a branch could leave them out. What stops that person is
+# the owner's approval on npmjs.com, and the environment "npm" in this
+# repository's settings once it allows only main and asks for a reviewer.
+#
+# Three jobs on purpose, each on a machine of its own.
+#   pack   builds and packs, and takes the package's SHA-256, before any test tool has
+#          run anywhere. Of what it installs it runs only the TypeScript compiler.
+#   test   gets that package, checks it file by file against a build of the same commit,
+#          installs it as a user would, and runs the test suite. A test tool that
+#          changed the package here would change a copy: the SHA-256 is the first job's.
+#   stage  has the identity to publish and runs none of the repository's code: it takes
+#          the first job's package, checks its SHA-256, name and version and hands it
+#          to npm from an empty folder, unopened.
+# Tools are named by commit or exact version, packages by package-lock.json's hashes,
+# and no package's install script runs.
+#
+# To stage again, start a new run: "Re-run" uses the old commit.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type the word publish to stage this version on npm'
+        required: true
+        type: string
+      version:
+        description: 'The version to stage, as in package.json on main (for example 0.8.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    name: Build and pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      file: ${{ steps.pack.outputs.file }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Refuse unless confirmed, on main
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          VERSION: ${{ inputs.version }}
+          REF: ${{ github.ref }}
+        run: |
+          [ "$CONFIRM" = "publish" ] || { echo "::error::Nothing staged: the confirm input must be the word publish."; exit 1; }
+          [ "$REF" = "refs/heads/main" ] || { echo "::error::Nothing staged: run this from main, not $REF."; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Nothing staged: the version must look like 0.8.0."; exit 1; }
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20.20.2"
+
+      - name: Refuse unless the version is package.json's and is new on npm
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          have=$(node -p "require('./package.json').version")
+          [ "$have" = "$VERSION" ] || { echo "::error::Nothing staged: package.json on main says $have, not $VERSION."; exit 1; }
+          published=$(npm view @headlessoracle/chirindo versions --json) || { echo "::error::Nothing staged: npm's list of versions could not be read."; exit 1; }
+          if node -e 'process.exit([].concat(JSON.parse(process.argv[1])).includes(process.argv[2]) ? 0 : 1)' "$published" "$VERSION"; then
+            echo "::error::Nothing staged: $VERSION is already on npm."; exit 1
+          fi
+
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+
+      - name: Pack
+        id: pack
+        run: |
+          mkdir out
+          file=$(npm pack --silent --ignore-scripts --pack-destination out)
+          sum=$(sha256sum "out/$file" | cut -d' ' -f1)
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sum" >> "$GITHUB_OUTPUT"
+          echo "$file  sha256 $sum  from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      # After the SHA-256 is taken, since it loads the package's one dependency.
+      - name: Refuse without the witness's own key and the pledge for the next one
+        run: node scripts/check-witness-pins.mjs
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package
+          path: out/
+          if-no-files-found: error
+
+  test:
+    name: Test that package
+    needs: pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20.20.2"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+          path: in
+
+      - run: npm ci --ignore-scripts
+
+      - name: Release gate (this very package, against this commit and as a user would install it)
+        env:
+          VERSION: ${{ inputs.version }}
+          FILE: ${{ needs.pack.outputs.file }}
+          SHA256: ${{ needs.pack.outputs.sha256 }}
+        run: |
+          echo "$SHA256  in/$FILE" | sha256sum --check
+          node scripts/release-gate.mjs --from-tarball "in/$FILE" --expect-version "$VERSION"
+
+      - run: npm test
+
+  stage:
+    name: Stage on npm
+    needs: [pack, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write # npm's trusted publishing; no other permission
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24.24.0"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+          path: in
+
+      - name: Check the package and stage it
+        env:
+          VERSION: ${{ inputs.version }}
+          FILE: ${{ needs.pack.outputs.file }}
+          SHA256: ${{ needs.pack.outputs.sha256 }}
+        run: |
+          [ "$FILE" = "headlessoracle-chirindo-$VERSION.tgz" ]
+          echo "$SHA256  in/$FILE" | sha256sum --check
+          tar -xzOf "in/$FILE" package/package.json | jq -e --arg v "$VERSION" '.name == "@headlessoracle/chirindo" and .version == $v'
+          # From an empty folder, so that nothing in the package is on npm's path,
+          # and with the registry named, so that nothing in it can choose another.
+          cd "$(mktemp -d)"
+          npx --yes npm@12.2.3 stage publish "$GITHUB_WORKSPACE/in/$FILE" --access public --ignore-scripts --registry=https://registry.npmjs.org/ --@headlessoracle:registry=https://registry.npmjs.org/
+          {
+            echo "Staged. Nobody can install it yet."
+            echo "The package's owner approves it on npmjs.com, in the Staged Packages tab."
+          } >> "$GITHUB_STEP_SUMMARY"

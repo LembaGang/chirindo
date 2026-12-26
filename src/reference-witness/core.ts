@@ -9,7 +9,11 @@
 //                                  countersign it, store it, return the receipt
 //   GET  /v1/witness/checkpoints   the public listing, paged by next_after
 //   GET  /v5/keys                  this witness's public key, by key id
+//   GET  /v1/witness/keys          the same, with every change of the key so far
 //   GET  /v1/witness/spec          what this witness is and how it differs
+//
+// For a witness log (a session_id that starts with "wl1-", docs/spec/witness-log-1.md
+// section 2.1) it signs only a checkpoint that provably extends the last one it signed.
 //
 // This file is runtime-neutral on purpose: it uses only WebCrypto
 // (globalThis.crypto.subtle) and the Fetch API's Request and Response, so the
@@ -56,6 +60,14 @@ export interface WitnessStore {
   // (created true) or the one stored earlier (created false). Rows are never
   // updated or deleted.
   insert(receipt: Receipt): Promise<{ receipt: Receipt; created: boolean }>;
+  // The receipt with the largest count of (kid, session_id), the largest
+  // last_entry_hash first where two have it, or null.
+  latest(kid: string, sessionId: string): Promise<Receipt | null>;
+  // The same as insert for a witness log, but only while the largest count stored for
+  // it is still `after` (0: nothing stored). Null when it isn't and this identity isn't
+  // stored either: another checkpoint came first. Looking and storing must be one
+  // step, or two versions of one log could both be stored.
+  insertAfter(receipt: Receipt, after: number): Promise<{ receipt: Receipt; created: boolean } | null>;
   // Receipts of (kid, session_id) ordered by count, then last_entry_hash,
   // strictly after `after` when given, at most `limit` of them.
   list(
@@ -102,6 +114,7 @@ export class MemoryWitnessStore implements WitnessStore {
   protected readonly bySession = new Map<string, Receipt[]>();
   // (kid, session_id, count) -> the hashes stored at that count
   protected readonly byCount = new Map<string, Set<string>>();
+  protected readonly newest = new Map<string, Receipt>();
 
   async get(id: CheckpointIdentity): Promise<Receipt | null> {
     return this.byId.get(identityKey(id)) ?? null;
@@ -117,6 +130,20 @@ export class MemoryWitnessStore implements WitnessStore {
   async insert(receipt: Receipt): Promise<{ receipt: Receipt; created: boolean }> {
     const existing = this.byId.get(identityKey(identityOf(receipt)));
     if (existing !== undefined) return { receipt: existing, created: false };
+    this.persist(receipt);
+    this.remember(receipt);
+    return { receipt, created: true };
+  }
+
+  async latest(kid: string, sessionId: string): Promise<Receipt | null> {
+    return this.newest.get(`${kid}\n${sessionId}`) ?? null;
+  }
+
+  // One step: nothing is awaited between looking and storing.
+  async insertAfter(receipt: Receipt, after: number): Promise<{ receipt: Receipt; created: boolean } | null> {
+    const existing = this.byId.get(identityKey(identityOf(receipt)));
+    if (existing !== undefined) return { receipt: existing, created: false };
+    if (Number(this.newest.get(`${receipt["kid"]}\n${receipt["session_id"]}`)?.["count"] ?? 0) !== after) return null;
     this.persist(receipt);
     this.remember(receipt);
     return { receipt, created: true };
@@ -138,6 +165,8 @@ export class MemoryWitnessStore implements WitnessStore {
     const list = this.bySession.get(sk);
     if (list === undefined) this.bySession.set(sk, [r]);
     else list.push(r);
+    const top = this.newest.get(sk);
+    if (top === undefined || compareReceipts(top, r) < 0) this.newest.set(sk, r);
     const ck = `${sk}\n${id.count}`;
     const set = this.byCount.get(ck);
     if (set === undefined) this.byCount.set(ck, new Set([id.last_entry_hash]));
@@ -341,7 +370,107 @@ export interface Checkpoint {
   sig: string;
 }
 
-// Check 1: content type, size, JSON object with exactly the two members.
+// ---------------------------------------------------------------------------
+// Witness logs: one history (docs/spec/witness-log-1.md section 2.1)
+// ---------------------------------------------------------------------------
+
+// 43 characters hold two bits more than 32 bytes: without the last class a log would have
+// four names.
+const LOG_SESSION = /^wl1-[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const ANY_LOG_VERSION = /^wl[0-9]+-/;
+export const MAX_LOG_COUNT = 2 ** 39;
+// Enough for any log of up to 2^39 entries.
+export const MAX_CONSISTENCY_PATH = 40;
+
+export interface Consistency {
+  from_count: number;
+  path: string[];
+}
+
+export function isLogSession(sessionId: unknown): boolean {
+  return typeof sessionId === "string" && LOG_SESSION.test(sessionId);
+}
+
+// A log under a rule that this witness doesn't know: it must not be signed as another.
+export function isUnknownLogVersion(sessionId: unknown): boolean {
+  return typeof sessionId === "string" && ANY_LOG_VERSION.test(sessionId) && !LOG_SESSION.test(sessionId);
+}
+
+// The proof as it stands in the body, before anything is hashed or looked up.
+export function readConsistency(v: unknown): Consistency | null {
+  if (!isObj(v) || members(v) !== "from_count,path") return null;
+  const { from_count, path } = v;
+  if (typeof from_count !== "number" || !Number.isSafeInteger(from_count) || from_count < 1) return null;
+  if (!Array.isArray(path) || path.length < 1 || path.length > MAX_CONSISTENCY_PATH) return null;
+  return path.every((p) => typeof p === "string" && /^sha256:[0-9a-f]{64}$/.test(p)) ? { from_count, path: path as string[] } : null;
+}
+
+async function nodeHash(left: Uint8Array, right: Uint8Array): Promise<Uint8Array> {
+  const b = new Uint8Array(65);
+  b[0] = 1;
+  b.set(left, 1);
+  b.set(right, 33);
+  return sha256(b);
+}
+
+// RFC 9162 section 2.1.4.2: whether `path` shows that the tree of `from` entries with
+// root `fromRoot` is the beginning of the tree of `size` entries with root `root`.
+export async function extendsRoot(from: number, fromRoot: string, size: number, root: string, path: readonly string[]): Promise<boolean> {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(size) || from < 1 || from >= size) return false;
+  const nodes = path.map((p) => fromHex(p.slice(7)));
+  let fn = from - 1;
+  let sn = size - 1;
+  while (fn % 2 === 1) {
+    fn = (fn - 1) / 2;
+    sn = Math.floor(sn / 2);
+  }
+  // Only a power of two ends here at 0: its root is itself a node of the larger tree.
+  if (fn === 0) nodes.unshift(fromHex(fromRoot.slice(7)));
+  const first = nodes.shift();
+  if (first === undefined) return false;
+  let fr = first;
+  let sr = first;
+  for (const c of nodes) {
+    if (sn === 0) return false;
+    if (fn % 2 === 1 || fn === sn) {
+      fr = await nodeHash(c, fr);
+      sr = await nodeHash(c, sr);
+      while (fn % 2 === 0 && fn !== 0) {
+        fn /= 2;
+        sn = Math.floor(sn / 2);
+      }
+    } else {
+      sr = await nodeHash(sr, c);
+    }
+    fn = Math.floor(fn / 2);
+    sn = Math.floor(sn / 2);
+  }
+  return sn === 0 && `sha256:${toHex(fr)}` === fromRoot && `sha256:${toHex(sr)}` === root;
+}
+
+export type LogRefusal = "count_behind_latest" | "other_log_at_count" | "consistency_proof_required" | "consistency_from_count_mismatch" | "consistency_proof_invalid";
+
+const REFUSALS: Record<LogRefusal, string> = {
+  count_behind_latest: "This witness already signed for more entries of this log.",
+  other_log_at_count: "This witness already signed another version of this log with the same number of entries.",
+  consistency_proof_required: "A checkpoint of a witness log needs a proof that it extends the latest one this witness signed (consistency). A chirindo that is too old to send one needs an update.",
+  consistency_from_count_mismatch: "The proof doesn't start from the latest checkpoint this witness signed for this log.",
+  consistency_proof_invalid: "The proof doesn't show that this log extends the latest one this witness signed.",
+};
+
+// Why a witness log's new checkpoint gets no receipt, or null when it extends `latest`.
+export async function logRefusal(id: CheckpointIdentity, latest: Receipt | null, proof: Consistency | undefined): Promise<LogRefusal | null> {
+  if (latest === null) return proof === undefined ? null : "consistency_from_count_mismatch";
+  const from = Number(latest["count"]);
+  if (id.count < from) return "count_behind_latest";
+  if (id.count === from) return "other_log_at_count";
+  if (proof === undefined) return "consistency_proof_required";
+  if (proof.from_count !== from) return "consistency_from_count_mismatch";
+  return (await extendsRoot(from, latest["last_entry_hash"]!, id.count, id.last_entry_hash, proof.path)) ? null : "consistency_proof_invalid";
+}
+
+// Check 1: content type, size, JSON object with exactly the two members, and for a
+// witness log also `consistency`.
 export function checkEnvelope(contentType: string | null, body: Uint8Array): { error: string } | { body: Record<string, unknown> } {
   if (!(contentType ?? "").toLowerCase().startsWith("application/json") || body.length > MAX_BODY_BYTES) {
     return { error: "bad_request" };
@@ -352,12 +481,16 @@ export function checkEnvelope(contentType: string | null, body: Uint8Array): { e
   } catch {
     return { error: "bad_request" };
   }
-  if (!isObj(parsed) || members(parsed) !== "checkpoint,public_key_jwk") return { error: "bad_request" };
+  if (!isObj(parsed)) return { error: "bad_request" };
+  const cp = parsed["checkpoint"];
+  if (isObj(cp) && isUnknownLogVersion(cp["session_id"])) return { error: "unknown_log_version" };
+  const allowed = isObj(cp) && isLogSession(cp["session_id"]) && Object.hasOwn(parsed, "consistency") ? "checkpoint,consistency,public_key_jwk" : "checkpoint,public_key_jwk";
+  if (members(parsed) !== allowed) return { error: "bad_request" };
   return { body: parsed };
 }
 
-// Checks 2 to 6, in order. Returns the error code or the checkpoint.
-export async function checkSubmission(body: Record<string, unknown>): Promise<{ error: string } | { cp: Checkpoint }> {
+// Checks 2 to 6, in order. Returns the error code, or the checkpoint and its proof.
+export async function checkSubmission(body: Record<string, unknown>): Promise<{ error: string } | { cp: Checkpoint; proof?: Consistency }> {
   const cp = body["checkpoint"];
   if (!isObj(cp) || members(cp) !== CP_MEMBERS) return { error: "bad_checkpoint_shape" };
   const { v, type, count, last_entry_hash, ts, session_id, kid, sig } = cp;
@@ -375,6 +508,7 @@ export async function checkSubmission(body: Record<string, unknown>): Promise<{ 
     typeof session_id !== "string" ||
     session_id.length < 1 ||
     session_id.length > 128 ||
+    (isLogSession(session_id) && count > MAX_LOG_COUNT) ||
     typeof kid !== "string" ||
     !/^[A-Za-z0-9_-]{43}$/.test(kid) ||
     typeof sig !== "string" ||
@@ -382,6 +516,8 @@ export async function checkSubmission(body: Record<string, unknown>): Promise<{ 
   ) {
     return { error: "bad_checkpoint_field" };
   }
+  const proof = Object.hasOwn(body, "consistency") ? readConsistency(body["consistency"]) : undefined;
+  if (proof === null) return { error: "bad_consistency" };
   const jwk = body["public_key_jwk"];
   if (!isObj(jwk) || members(jwk) !== JWK_MEMBERS || jwk["kty"] !== "OKP" || jwk["crv"] !== "Ed25519") {
     return { error: "bad_jwk" };
@@ -398,7 +534,7 @@ export async function checkSubmission(body: Record<string, unknown>): Promise<{ 
   if (rawSig === null || rawSig.length !== 64 || base64UrlEncode(rawSig) !== sig) return { error: "bad_signature" };
   const { sig: _s, ...unsigned } = cp;
   if (!(await verifyEd25519(rawX, rawSig, enc.encode(flatJcs(unsigned))))) return { error: "bad_signature" };
-  return { cp: cp as unknown as Checkpoint };
+  return { cp: cp as unknown as Checkpoint, ...(proof === undefined ? {} : { proof }) };
 }
 
 // ---------------------------------------------------------------------------
@@ -411,6 +547,10 @@ export interface ReferenceWitnessOptions {
   // you control, such as your domain.
   name: string;
   key: WitnessKey;
+  // Every change of this witness's key, oldest first (witness.key-handover/1, made with
+  // makeHandover from @headlessoracle/chirindo/witness-log). `key` is then the last one's
+  // to_key, and signs nothing dated before that change.
+  handovers?: readonly Receipt[];
   store: WitnessStore;
   // When received_at is read. Default: the system clock.
   now?: () => Date;
@@ -432,6 +572,12 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
   }
   const { name, key, store } = opts;
   const now = opts.now ?? (() => new Date());
+  const handovers = opts.handovers ?? [];
+  const lastChange = handovers.at(-1);
+  if (lastChange !== undefined && (lastChange["to_key"] !== key.publicKeyHex || lastChange["to_key_id"] !== key.keyId)) {
+    throw new Error("the key in use isn't the one that the last key change names");
+  }
+  const sinceKey = lastChange === undefined ? 0 : Date.parse(lastChange["effective_at"]!);
   const pageSize = opts.pageSize ?? PAGE_SIZE;
 
   const fail = (status: number, error: string, origin: string) =>
@@ -453,12 +599,22 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
     try {
       const existing = await store.get(id);
       if (existing !== null) return json(200, existing);
-      const fork = await store.hasOtherHead(id);
+      const log = isLogSession(cp.session_id);
+      const refuse = (why: LogRefusal, latest: Receipt | null): Response => json(why === "consistency_proof_invalid" ? 422 : 409, { error: why, message: REFUSALS[why], latest, docs: `${origin}/v1/witness/spec` });
+      const latest = log ? await store.latest(cp.kid, cp.session_id) : null;
+      if (log) {
+        const why = await logRefusal(id, latest, checked.proof);
+        if (why !== null) return refuse(why, latest);
+      }
+      const after = latest === null ? 0 : Number(latest["count"]);
+      const fork = !log && (await store.hasOtherHead(id));
+      // Later than the receipt it extends, also where this clock is behind.
+      const at = Math.max(now().getTime(), log ? sinceKey : 0, latest === null ? 0 : Date.parse(latest["received_at"]!) + 1);
       const receipt = await signReceipt(
         {
           type: RECEIPT_TYPE,
           witness: name,
-          received_at: now().toISOString(),
+          received_at: new Date(at).toISOString(),
           kid: cp.kid,
           session_id: cp.session_id,
           count: String(cp.count),
@@ -467,12 +623,19 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
           checkpoint_sha256: "sha256:" + toHex(await sha256(enc.encode(flatJcs(cp as unknown as Record<string, unknown>)))),
           fork: fork ? "true" : "false",
           public_key_id: key.keyId,
+          ...(log ? { extends_count: String(after), extends_receipt_sha256: latest === null ? "" : `sha256:${toHex(await sha256(enc.encode(flatJcs(latest))))}` } : {}),
         },
         key,
       );
       // A concurrent POST of the same head may have stored first: its
       // receipt is the one returned, so every caller sees one receipt per head.
-      const stored = await store.insert(receipt);
+      const stored = log ? await store.insertAfter(receipt, after) : await store.insert(receipt);
+      if (stored === null) {
+        // Another checkpoint of this log was stored in between. The proof was for the
+        // one before it, so it no longer starts from the latest.
+        const held = await store.latest(cp.kid, cp.session_id);
+        return refuse((await logRefusal(id, held, checked.proof)) ?? "consistency_from_count_mismatch", held);
+      }
       return json(stored.created ? 201 : 200, stored.receipt);
     } catch {
       // No receipt is ever returned for a checkpoint that was not stored.
@@ -484,13 +647,15 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
     const kid = u.searchParams.get("kid");
     const sid = u.searchParams.get("session_id");
     const after = u.searchParams.get("after");
+    const newest = u.searchParams.get("latest");
     if (
       kid === null ||
       sid === null ||
       !/^[A-Za-z0-9_-]{43}$/.test(kid) ||
       sid.length < 1 ||
       sid.length > 128 ||
-      (after !== null && !/^\d+:sha256:[0-9a-f]{64}$/.test(after))
+      (after !== null && !/^\d+:sha256:[0-9a-f]{64}$/.test(after)) ||
+      (newest !== null && (newest !== "1" || after !== null))
     ) {
       return fail(400, "bad_request", origin);
     }
@@ -503,6 +668,10 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
     }
     let rows: Receipt[];
     try {
+      if (newest !== null) {
+        const r = await store.latest(kid, sid);
+        return json(200, { kid, session_id: sid, receipts: r === null ? [] : [r] });
+      }
       rows = await store.list(kid, sid, a, pageSize + 1);
     } catch {
       return fail(503, "witness_unavailable", origin);
@@ -526,11 +695,14 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
     public_key_jwk: { kty: "OKP", crv: "Ed25519", x: key.x, kid: key.keyId },
     endpoints: {
       submit: "POST /v1/witness/checkpoints",
-      read: "GET /v1/witness/checkpoints?kid=<thumbprint>&session_id=<id>[&after=<count>:<last_entry_hash>]",
+      read: "GET /v1/witness/checkpoints?kid=<thumbprint>&session_id=<id>[&after=<count>:<last_entry_hash> | &latest=1]",
       keys: "GET /v5/keys",
+      key_changes: "GET /v1/witness/keys",
     },
     attests:
       "At received_at this witness received this checkpoint, validly signed by the key with this thumbprint. It does not attest who owns the key, nor that the records are true.",
+    witness_logs:
+      'A checkpoint whose session_id starts with "wl1-" is signed only when it extends the latest one signed for that log: the body carries consistency { from_count, path }, an RFC 6962 consistency proof from the latest count. The receipt then carries extends_count and extends_receipt_sha256, the count and the hash of that receipt ("0" and "" for a log\'s first). Otherwise 409, or 422 for an invalid proof, with error, message and latest (the latest receipt, or null). docs/spec/witness-log-1.md section 2.1.',
     differences_from_headless_oracle: [
       "No accounts, quotas, daily cap or rate limit; a request with an Authorization header is refused 401 invalid_key.",
       "Ed25519 verification is the platform's WebCrypto, which may accept small-order public keys.",
@@ -559,6 +731,15 @@ export function createReferenceWitness(opts: ReferenceWitnessOptions): WitnessHa
       case "/v5/keys":
         if (req.method !== "GET") return fail(405, "method_not_allowed", origin);
         return json(200, { keys: [{ key_id: key.keyId, public_key: key.publicKeyHex, algorithm: "Ed25519" }] });
+      case "/v1/witness/keys":
+        if (req.method !== "GET") return fail(405, "method_not_allowed", origin);
+        return json(200, {
+          keys: [
+            { key_id: key.keyId, public_key: key.publicKeyHex, algorithm: "Ed25519", valid_from: lastChange?.["effective_at"] ?? null, valid_until: null },
+            ...handovers.map((h, i) => ({ key_id: h["from_key_id"], public_key: h["from_key"], algorithm: "Ed25519", valid_from: handovers[i - 1]?.["effective_at"] ?? null, valid_until: h["effective_at"] })).reverse(),
+          ],
+          handovers,
+        });
       case "/":
       case "/v1/witness/spec":
         if (req.method !== "GET") return fail(405, "method_not_allowed", origin);
