@@ -105,8 +105,8 @@ export class Beside {
     this.rest = now.entries.slice(this.goesOn ? this.current.length : 0);
     this.atLast = this.goesOn && isOwn(now.id) && now.id === on.file;
     const self = files.find((f) => isOwn(f.id) && f.id === now.id);
-    files = files.filter((f) => f !== self);
     for (const f of files) {
+      if (f === self) continue;
       const plain = f.path.endsWith(".gz") && ![...on.read, ...on.apart].some((r) => unchanged(f, r)) ? files.find((g) => g.path === f.path.slice(0, -3)) : undefined;
       if (plain !== undefined && (this.entries(f) === null || beginsWith(this.entries(plain) ?? new HashList(), this.entries(f)!))) this.twins.set(f, plain);
       else this.families.set(this.family(f), [...(this.families.get(this.family(f)) ?? []), f].sort(byAge));
@@ -123,11 +123,15 @@ export class Beside {
       }
     };
     asApart(unchanged); // before anything goes by times: a packed copy has the time of the file it was made from
+    // One that says more than what is on record of it was written later.
+    const isThen = (f: Rotated, r: ReadFile): boolean => !this.held.has(r) && isAt(f.mtime, r.time) && this.entries(f)?.length === lengthOf(r) && this.begins(f, this.contents(r));
     if (!this.atLast) {
       const same = this.current.length > 0 ? free().filter((f) => isAt(f.mtime, on.written) && this.begins(f, this.current)) : [];
-      this.last = this.files.find((f) => isOwn(f.id) && f.id === on.file && (f.size > 0 ? !this.own.has(f) && this.begins(f, this.current) : this.current.length === 0)) ?? (same.length === 1 ? same[0] : undefined);
+      // Files that were written at the same time and say the same: when there's one for each, the newest is the last.
+      const each = same.length > 0 && same.length === 1 + this.parts.filter((r) => same.every((f) => isThen(f, r))).length;
+      this.last = this.files.find((f) => isOwn(f.id) && f.id === on.file && (f.size > 0 ? !this.own.has(f) && this.begins(f, this.current) : this.current.length === 0)) ?? (each ? same[0] : undefined);
     }
-    for (const f of free()) if (!this.isNext(f)) hold(f, newest(this.parts, (r) => !this.held.has(r) && isAt(f.mtime, r.time) && this.begins(f, this.contents(r))));
+    for (const f of free()) if (!this.isNext(f)) hold(f, newest(this.parts, (r) => isThen(f, r)));
     asApart((f, a) => this.isApart(f, a));
     this.open = free().filter((f) => this.entries(f)?.length !== 0);
     // Known by what it says, where that can't have been said again.

@@ -174,6 +174,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const answer = (text: string): { command: string; away: string[] } | null => {
     const since = (copies ? [] : old.slice(Math.min(old.length, looked))).filter((f, i) => existsSync(f) && countOf(f) > 0 && !(i === 0 && textOf(f) === back)).map(plain);
     const all = (copies ? [] : old).map(plain);
+    const full = (f: string): boolean => forms(f).length === 0 || countOf(forms(f)[0]!) > 0; // naming an empty one changes nothing
     for (const l of text.split("\n")) {
       const command = /chirindo witness \S+(?: --rotated \S+)*$/.exec(/^NOT DONE/.test(l) ? (/once: (.*?)(?: If ".*)?$/.exec(l)?.[1] ?? "") : l)?.[0];
       if (command === undefined) continue;
@@ -185,8 +186,8 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       // What is to be moved away then is neither of the two.
       const [only, twin] = [/--rotated (\S+)$/.exec(command)?.[1], since.length === 1 ? since[0] : undefined];
       if (only !== undefined && twin !== undefined && command.split("--rotated").length === 2 && [only, twin].every((f) => forms(f).length > 0) && textOf(forms(only)[0]!) === textOf(forms(twin)[0]!) && !away.some((f) => [plain(only), twin].includes(plain(f)))) return { command, away };
-      if (says !== undefined && [...says.matchAll(/"([^"]+)"/g)].map((m) => plain(join(dir, m[1]!))).join() !== since.join()) continue;
-      const named = [...command.matchAll(/--rotated (\S+)/g)].map((m) => plain(m[1]!));
+      if (says !== undefined && [...says.matchAll(/"([^"]+)"/g)].map((m) => plain(join(dir, m[1]!))).filter(full).join() !== since.join()) continue;
+      const named = [...command.matchAll(/--rotated (\S+)/g)].map((m) => plain(m[1]!)).filter(full);
       const fresh = named.filter((f) => since.includes(f));
       const known = named.filter((f) => !since.includes(f));
       const right = fresh.join() === since.join() && named.join() === [...known, ...fresh].join() && known.every((f) => all.includes(f)) && known.join() === all.filter((f) => known.includes(f)).join();
