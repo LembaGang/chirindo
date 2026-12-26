@@ -238,7 +238,10 @@ export function makeAgain(path: string, last: Place, notice: (text: string) => v
     return want.length > 0 && atOnce(startsWith(f.path, want, (e) => e)) !== null;
   };
   if (existsSync(path)) return;
-  if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) throw new Stuck(EXIT.usage, `${awayText(path)} If it was moved away or deleted, put it back and run this again.`, path);
+  if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) {
+    if (!hasState(stateDirFor(path))) throw new WitnessLogError(EXIT.usage, awayText(path)); // a name that was typed wrong
+    throw new Stuck(EXIT.usage, `${awayText(path)} If it was moved away or deleted, put it back and run this again.`, path);
+  }
   makeLog(path);
   notice(`${quoted(path)} wasn't there: the log was rotated, and no new file had been made. An empty one was made, for the same user as the older one.`);
 }

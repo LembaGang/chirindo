@@ -140,7 +140,7 @@ export class Beside {
     // Known by what it says, where that can't have been said again. What can be the file read last, or a new one, is left to readings().
     for (const f of this.open.filter((x) => !this.isNext(x) && !this.maybeLast(x))) {
       const e = this.entries(f);
-      const r = e === null ? undefined : newest(this.parts, (x) => !this.held.has(x) && this.canBe(f, x) && (e.length === lengthOf(x) || on.since === 0n || !this.isNew(f)) && this.tells(this.contents(x), { self: f, from: 1 }));
+      const r = e === null ? undefined : newest(this.parts, (x) => !this.held.has(x) && this.canBe(f, x) && (e.length === lengthOf(x) || !this.isOther(f)) && this.tells(this.contents(x), { self: f, from: 1 }));
       if (r !== undefined) hold(f, r), this.open.splice(this.open.indexOf(f), 1);
     }
     // A name inside which a number stands may be another log's, unless a file of this one has such a name.
@@ -242,7 +242,9 @@ export class Beside {
   private canBe(f: Rotated, r: ReadFile): boolean {
     const e = this.entries(f);
     if (e === null || !beginsWith(e, this.contents(r))) return false;
-    return this.on.since === 0n || !keepsTime(f) || (latest(f) >= BigInt(r.time) && (e.length > lengthOf(r) || f.mtime <= BigInt(r.time) + BESIDE));
+    if (this.on.since === 0n) return true;
+    if (isOwn(f.id) && isOwn(r.id) && bornAt(f.id) < bornAt(r.id)) return false; // made before what it would be made from
+    return !keepsTime(f) || (latest(f) >= BigInt(r.time) && (e.length > lengthOf(r) || f.mtime <= BigInt(r.time) + BESIDE));
   }
 
   // Whether an unexplained file is a copy: of the file at the log's path while that is still the same one, or of one
@@ -250,7 +252,7 @@ export class Beside {
   private isCopy(f: Rotated, e: HashList, stays: boolean, exact: (r: ReadFile) => boolean, late: (r: ReadFile) => boolean): boolean {
     const known = this.on.since > 0n;
     const told = this.tells(e, { self: f, from: 1, rest: new HashList() });
-    if (this.atLast && stays && beginsWith(this.now.entries, e) && (told || (known && latest(f) >= this.began && !this.parts.some(late)))) return true;
+    if (this.atLast && stays && beginsWith(this.now.entries, e) && (told || (known && latest(f) >= this.began && bornAt(f.id) >= this.began && !this.parts.some(late)))) return true;
     const old = known ? latest(f) < this.on.since && !this.maybeLast(f) : told;
     return this.parts.some((r) => (known && exact(r)) || (old && e.length <= lengthOf(r) && this.isIn(e, r.from)));
   }
@@ -277,8 +279,7 @@ export class Beside {
     const left: Left[] = [];
     for (const f of more) {
       const e = this.entries(f);
-      const isNew = this.on.since > 0n && this.isNew(f); // then lines that could come again don't make it that part
-      const r = this.isNext(f) ? undefined : take(f, (x) => e === null || (this.canBe(f, x) && (!isNew || this.tells(this.contents(x), { self: f, from: 1 }))));
+      const r = this.isNext(f) ? undefined : take(f, (x) => e === null || (this.canBe(f, x) && (!this.isOther(f) || this.tells(this.contents(x), { self: f, from: 1 }))));
       const after = r === undefined ? 0 : lengthOf(r);
       const as = r !== undefined || e === null || this.isNext(f) ? undefined : newest(this.parts, (x) => !held.has(x) && e.length === lengthOf(x) && this.begins(f, this.contents(x)));
       if (e !== null) left.push({ file: f, lines: e.length - after, after, apart: false, as });
@@ -291,6 +292,10 @@ export class Beside {
     }
     return { known, left };
   }
+
+  // Whether a file with more lines than a part is no older one that they were added to, unless it says what only that
+  // one can: made and written since, and not by a packer.
+  private isOther = (f: Rotated): boolean => this.on.since > 0n && !f.path.endsWith(".gz") && bornAt(f.id) >= this.on.since && this.isNew(f);
 
   // Whether a file can hold lines that aren't on record, all of them.
   private isNew = (f: Rotated): boolean => this.entries(f) !== null && (this.isNext(f) || latest(f) >= this.on.since);
@@ -325,10 +330,12 @@ export class Beside {
           // None of these is on record or was missed, and none that was seen after the one read last is left out.
           if (after.some((f) => this.own.has(f) && lengthOf(this.own.get(f)!) > 0) || fresh.slice(1).some((f) => f !== last && !this.isNew(f))) continue;
           if ([...this.open, ...(last !== undefined && last.size > 0 ? [last] : [])].some((f) => (f === last || this.on.next.includes(f.id)) && !fresh.includes(f))) continue;
-          if (all.some((r) => r.fresh.length === fresh.length && r.fresh.every((f, k) => f === fresh[k]))) continue;
           const older = files.slice(0, i);
           const { left } = this.explain(fresh, older);
-          all.push({ fresh, files: [x, ...after.filter((f) => fresh.includes(f) || (f.size === 0 && !this.own.has(f)))], byId: x === last, left, sure: (x === last || older.some((f) => this.held.has(this.own.get(f)!)) || x.name.number < 0 || files.length === 1) && left.every((l) => older.includes(l.file)) });
+          const sure = (x === last || older.some((f) => this.held.has(this.own.get(f)!)) || x.name.number < 0 || files.length === 1) && left.every((l) => older.includes(l.file));
+          const same = all.find((r) => r.fresh.length === fresh.length && r.fresh.every((f, k) => f === fresh[k]));
+          if (same === undefined) all.push({ fresh, files: [x, ...after.filter((f) => fresh.includes(f) || (f.size === 0 && !this.own.has(f)))], byId: x === last, left, sure });
+          else same.sure ||= sure;
         }
       }
     }

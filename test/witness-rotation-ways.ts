@@ -175,7 +175,8 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     const since = (copies ? [] : old.slice(Math.min(old.length, looked))).filter((f, i) => existsSync(f) && countOf(f) > 0 && !(i === 0 && textOf(f) === back)).map(plain);
     const all = (copies ? [] : old).map(plain);
     const full = (f: string): boolean => forms(f).length === 0 || countOf(forms(f)[0]!) > 0; // naming an empty one changes nothing
-    for (const l of text.split("\n")) {
+    // The very files first, and then one that says the same.
+    for (const alike of [false, true]) for (const l of text.split("\n")) {
       const command = /chirindo witness \S+(?: --rotated \S+)*$/.exec(/^NOT DONE/.test(l) ? (/once: (.*?)(?: If ".*)?$/.exec(l)?.[1] ?? "") : l)?.[0];
       if (command === undefined) continue;
       // What the line says has to be so, and not only what its command names.
@@ -185,7 +186,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       // One file that says exactly what the true one says puts the same on record: named in its place, it is right too.
       // What is to be moved away then is neither of the two.
       const [only, twin] = [/--rotated (\S+)$/.exec(command)?.[1], since.length === 1 ? since[0] : undefined];
-      if (only !== undefined && twin !== undefined && command.split("--rotated").length === 2 && [only, twin].every((f) => forms(f).length > 0) && textOf(forms(only)[0]!) === textOf(forms(twin)[0]!) && !away.some((f) => [plain(only), twin].includes(plain(f)))) return { command, away };
+      if (alike && only !== undefined && twin !== undefined && command.split("--rotated").length === 2 && [only, twin].every((f) => forms(f).length > 0) && textOf(forms(only)[0]!) === textOf(forms(twin)[0]!) && !away.some((f) => [plain(only), twin].includes(plain(f)))) return { command, away };
       if (says !== undefined && [...says.matchAll(/"([^"]+)"/g)].map((m) => plain(join(dir, m[1]!))).filter(full).join() !== since.join()) continue;
       const named = [...command.matchAll(/--rotated (\S+)/g)].map((m) => plain(m[1]!)).filter(full);
       const fresh = named.filter((f) => since.includes(f));
@@ -211,7 +212,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       } catch (e) {
         did.push(`watching ended: ${(e as Error).message.slice(0, 60)}`);
         // It may have read some of the files to their end before.
-        for (let i = 0, sum = gone; !copies && !empties && i < old.length && (sum += countOf(old[i]!)) <= live.fileStart; i++) looked = Math.max(looked, i + 1);
+        for (let i = 0, sum = gone; !copies && !empties && i < old.length && (sum += countOf(old[i]!)) <= live.fileStart; i++) looked = Math.max(looked, i + 1), (back = null);
         live.close();
         live = null;
         if (/CHANGED|SHORTER/.test((e as Error).message)) return (e as Error).message;
