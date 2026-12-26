@@ -589,8 +589,8 @@ export function readErasing(dir: string, logId: string): Map<number, Erased> {
 // Written beside and renamed, so a stopped process never leaves half a file. The
 // name is new each time and the file must not exist, so a planted link isn't followed.
 // It keeps the owner and the mode of the one before it.
-// `flush`: on the disk before it returns.
-export function replaceFile(dir: string, name: string, text: string | Buffer, flush = false): void {
+// `flush`: on the disk before it returns. `stands` is asked once it is written: when it says no, nothing is replaced.
+export function replaceFile(dir: string, name: string, text: string | Buffer, flush = false, stands = (): boolean => true): boolean {
   const tmp = file(dir, `${name}.${randomUUID()}`);
   try {
     const was = lstatSync(file(dir, name), { throwIfNoEntry: false });
@@ -604,7 +604,10 @@ export function replaceFile(dir: string, name: string, text: string | Buffer, fl
     } finally {
       closeSync(fd);
     }
-    renameSync(tmp, file(dir, name));
+    const right = stands();
+    if (right) renameSync(tmp, file(dir, name));
+    else rmSync(tmp);
+    return right;
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;
@@ -639,6 +642,10 @@ export interface Place {
   next: string[];
   // The files that were read to their end before the current one, oldest first; the last thousand.
   read: ReadFile[];
+  // Files beside the log that hold nothing for the record: they stood there when it began, or are copies.
+  apart: SetApart[];
+  // How the names of its older files were made (see rotation.ts): a number inside a name can be another log's.
+  names: string[];
   // How far the log, the receipts and the hashes beside them were found to agree. It
   // counts only with a MAC under the log's own key: whoever edits the log and this file
   // without that key makes the whole log be compared again.
@@ -647,11 +654,10 @@ export interface Place {
   // and its receipts were last compared from their first byte.
   askedAll: number;
   comparedAll: number;
-  // Whether the private folder is the one this was written in, not a copy of it: a copy's files
-  // can all look newer than the record.
-  here: boolean;
-  written?: string | undefined; // the current file's time then, in nanoseconds
-  alone?: boolean | undefined; // no older file had the same one
+  // No file written before this, in nanoseconds, was missed. "0" when that isn't known, as in a copy of the
+  // private folder, whose files can all look newer than the record.
+  since: string;
+  written?: string | undefined; // the current file's time when this was written
 }
 
 // What is on record of a file that isn't the current one any more.
@@ -661,10 +667,21 @@ export interface ReadFile {
   size: number; // in bytes, as it was read
   from: number; // the entries before it, and up to its end: as many when it was empty
   to: number;
-  apart?: boolean; // it isn't part of the record, and stood there when that began
 }
 
-const isReadFile = (r: ReadFile | null): boolean => typeof r?.id === "string" && /^-?\d{1,20}$/.test(r.time) && [r.size, r.from, r.to].every((n) => Number.isSafeInteger(n) && n >= 0);
+// The same of a file whose entries aren't part of the record: how many it held, and their hash. "" for one
+// that can't be read here.
+export interface SetApart {
+  id: string;
+  time: string;
+  size: number;
+  entries: number;
+  sum: string;
+}
+
+const isSeen = (r: { id: string; time: string } | null, ...n: unknown[]): boolean => typeof r?.id === "string" && /^\d+\.\d+$/.test(r.id) && /^-?\d{1,20}$/.test(r.time) && n.every((x) => Number.isSafeInteger(x) && (x as number) >= 0);
+const isReadFile = (r: ReadFile | null): boolean => isSeen(r, r?.size, r?.from, r?.to);
+const isSetApart = (r: SetApart | null): boolean => isSeen(r, r?.size, r?.entries) && typeof r?.sum === "string";
 
 // Where the files before the current one begin.
 export const startsOf = ({ read }: Pick<Place, "read">): number[] => read.filter((r) => r.to > r.from).map((r) => r.from);
@@ -677,7 +694,7 @@ export interface Sealed {
 }
 
 export function readPlace(dir: string, id?: Identity): Place {
-  const none = { start: 0, file: null, next: [], read: [], askedAll: 0, comparedAll: 0, here: false };
+  const none = { start: 0, file: null, next: [], read: [], apart: [], names: [], askedAll: 0, comparedAll: 0, since: "0" };
   const path = file(dir, "state.json");
   if (!existsSync(path)) return none;
   let all: Record<string, unknown>;
@@ -692,13 +709,20 @@ export function readPlace(dir: string, id?: Identity): Place {
   if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return none;
   const place = { start: n, file: typeof o["file"] === "string" ? o["file"] : null };
   // Whoever hands over this folder has the key for the MAC too.
-  if (id === undefined || mac !== macOf(id, o) || !Array.isArray(o["next"]) || !Array.isArray(o["read"]) || !o["read"].every(isReadFile)) return { ...place, next: [], read: [], askedAll: 0, comparedAll: 0, here: false };
-  return { ...place, next: o["next"] as string[], read: o["read"] as ReadFile[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number, here: o["folder"] === folderId(dir), written: o["written"] as string | undefined, alone: o["alone"] as boolean | undefined };
+  if (id === undefined || mac !== macOf(id, o) || !Array.isArray(o["next"]) || !Array.isArray(o["read"]) || !o["read"].every(isReadFile) || !Array.isArray(o["names"]) || !o["names"].every((n) => typeof n === "string") || !Array.isArray(o["apart"]) || !o["apart"].every(isSetApart)) return { ...none, ...place };
+  const since = o["folder"] !== folderId(dir) ? "0" : ((o["since"] as string | undefined) ?? String(statSync(path, { bigint: true }).mtimeNs));
+  return { ...place, next: o["next"] as string[], read: o["read"] as ReadFile[], apart: o["apart"] as SetApart[], names: o["names"] as string[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number, since, written: o["written"] as string | undefined };
 }
 
-export function writePlace(dir: string, id: Identity, p: Place): void {
-  const o = { segment_start: p.start, file: p.file, next: p.next, read: p.read.slice(-1000), sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll, folder: folderId(dir), written: p.written, alone: p.alone };
-  replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n", true);
+// `whole`: whether the log's file is still the one that this is about. Then nothing was rotated before this was
+// written, and its own time is the new `since`. Else a file can have been missed after the old one.
+export function writePlace(dir: string, id: Identity, p: Place, whole: () => boolean): void {
+  const put = (more: object, stands?: () => boolean): boolean => {
+    const o = { segment_start: p.start, file: p.file, next: p.next, read: p.read.slice(-1000), apart: p.apart, names: p.names, sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll, folder: folderId(dir), written: p.written, ...more };
+    return replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n", true, stands);
+  };
+  if (put({}, whole)) p.since = String(statSync(file(dir, "state.json"), { bigint: true }).mtimeNs);
+  else put({ since: p.since });
 }
 
 function folderId(dir: string): string {

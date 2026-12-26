@@ -3,7 +3,7 @@
 // a date behind it or before its ending, compressed or not. So may another log's name
 // look: a name alone never makes a file part of a log.
 
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { constants as zlib, createGunzip, gunzipSync } from "node:zlib";
 import { firstFrom, fromLaterVersion, isFiller, readNotice, saysErased, type Erased } from "./erased.js";
@@ -766,7 +766,7 @@ function readName(log: string, file: string): Name | null {
   else if (ext !== "" && f.startsWith(stem) && f.endsWith(ext) && f.length > base.length) [how, mid] = ["inside", f.slice(stem.length, -ext.length)];
   else return null;
   if (!/^[._-]\d[\dT:._-]*$/.test(mid)) return null;
-  if (/^.\d{1,5}$/.test(mid)) return { how, number: Number(mid.slice(1)), date: "" };
+  if (/^.\d{1,5}$/.test(mid)) return { how: how + mid[0], number: Number(mid.slice(1)), date: "" };
   return { how: how + mid.replace(/\d/g, "d"), number: -1, date: mid };
 }
 
@@ -781,6 +781,7 @@ export interface Rotated {
   id: string;
   ino: bigint; // of a file that is still open, and so can't be given again
   mtime: bigint;
+  size: number;
   name: Name;
 }
 
@@ -798,11 +799,12 @@ export function rotatedFiles(log: string): Rotated[] {
     for (const e of entries) {
       pause();
       const path = join(dir, e.name);
-      if (deeper && e.isDirectory()) lookIn(log, path, false);
+      // Not one with another log of that name.
+      if (deeper && e.isDirectory() && !existsSync(join(path, ".witness", basename(log)))) lookIn(log, path, false);
       const name = readName(log, e.name);
       if (name === null || out.some((f) => f.path === path)) continue;
       const st = statSync(path, { bigint: true, throwIfNoEntry: false });
-      if (st?.isFile() === true) out.push({ path, id: fileId(st), ino: st.ino, mtime: st.mtimeNs, name });
+      if (st?.isFile() === true) out.push({ path, id: fileId(st), ino: st.ino, mtime: st.mtimeNs, size: Number(st.size), name });
     }
   };
   for (const p of pathsOf(log)) lookIn(p, dirname(p), true);

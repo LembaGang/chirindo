@@ -12,13 +12,14 @@ import { checkFiles, checkSilence, flagsFor, tooMuchFor, unusable, witnessNamed,
 import { Counted, EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
-import { LogWriter, NOT_RECORDED, NotNow, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, lateText, makeLog, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
+import { LogWriter, NOT_RECORDED, NotNow, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, makeLog, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
 import { pause, within } from "./limit.js";
 import { runWitnessMcp } from "./mcp.js";
 import { olderFiles, olderParts } from "./older.js";
 import { ProofFile, evidenceBeside, lastReceipts, proofFileFor, proofFileLimit, proofFileLogId, readEvidence } from "./prooffile.js";
 import { ProofKeeper, usableProofs } from "./proofs.js";
 import { checkActionReceipt, checkStatement, countOf, fetchAnchor, receiptFault, type ActionReceipt } from "./receipt.js";
+import { lateText, leftOver } from "./rotation.js";
 import { aboutNames, conclude, errorText, inCommand, quoted, refusal, refused, type Finding } from "./say.js";
 import { logIdOf, readingKeyLine, sealedLeaf } from "./seal.js";
 import type { Strings } from "./signed.js";
@@ -82,17 +83,17 @@ const HELP: Record<string, string> = {
   "": `chirindo witness <log>
 chirindo witness <log> --follow
 
-Without --follow: one receipt that covers every entry so far, then it ends.
+Without --follow: one receipt that covers every entry so far, then it ends. 0 means that every whole line in every file of the log is on record. A line that isn't, in an older file for example, is named, and the code is 5.
 With it: stays, and gets each new entry a receipt. A second one on the same log waits and takes over when the first ends. To keep it running after a restart: examples/keep-running.
 
-  --rotated <file>    an older file of the log that nothing watched; once for each, oldest first. One that is on record already changes nothing. Rotate by rename: copying and emptying (copytruncate) can lose lines, also without a word, and a check of the honest log can then read CHANGED
+  --rotated <file>    an older file of the log that nothing watched and that isn't on record yet; once for each, oldest first. Rotate by rename: copying and emptying (copytruncate) can lose lines, also without a word, and a check of the honest log can then read CHANGED
   --id <log ID>       go on with this ID or not at all: never start another record
   --log-name <name>   with ${SECRET_ENV}: this log's name under the secret, when it isn't the file's own. Two logs need two names
 ${RECOVERY_HELP}`,
   record: `chirindo witness record <log> <entry>
 
 Adds one entry to the log, waits for its receipt and prints both as JSON. The log is made if it isn't there. The entry is JSON, kept as given, or plain text; - reads it from standard input. A time and a random value are added.
-Exit 5: the entry is in the log and has no receipt yet. Don't record it again; the next receipt covers it. A later record asks for that one, or a --follow that runs beside it. If neither comes, run chirindo witness <log> a few minutes later. A log gets 40 receipts at once and then one every three minutes: in between this answer comes at once.
+Exit 5: the entry is in the log and has no receipt yet, or other lines of the log aren't on record, and the answer names them. Don't record it again; the next receipt covers it. A later record asks for that one, or a --follow that runs beside it. If neither comes, run chirindo witness <log> a few minutes later. A log gets 40 receipts at once and then one every three minutes: in between this answer comes at once.
 NOT RECORDED in an answer: the entry isn't in the log.
 
   --id, --log-name, --recovery-key   as for chirindo witness <log>`,
@@ -141,10 +142,11 @@ Checks one entry's receipt without the log. - reads it from standard input. It a
 Ends a log and goes on in a new one. The last entry of the old log names the new one, signed; the first entry of the new log names the old one. The new log has to be a file that is new or empty. Stop every program that writes the old log first, and let it write the new one afterwards.
 
   --lost-key              the old log's private folder is gone, or the recovery key that would have to sign its end
-  --overtaken             the witness signed for something else than this file says (FORKED, CHANGED, SHORTER): the new log goes on from the last receipt that still fits
+  --overtaken             the witness signed for something else than this file says (FORKED, CHANGED, SHORTER): the new log goes on from the last receipt that still fits, or when none does from the last one
   --recovery-key <file>   the old log's recovery key. It signs the end of the old log, and only that lets a check confirm the new one. The new log gets the same key. When the old log has none, the new one gets a new key in this file, which must be somewhere else
 
 Without a recovery key a check can't tell the owner from somebody who has a copy of the old log's key, and says so. After --lost-key and --overtaken a check with --before never ends with 0, also with one: the old log's last line can't have a receipt then.
+This works whatever is wrong with the old log. One that doesn't fit its receipts can't get a last entry any more: then the answer begins with NOT CLOSED, the code is 5, the old record ends with its last receipt, and no check ever confirms the new log.
 From the moment you run this nothing more is written to the old log by this package. If it doesn't get through, run the same command again: it goes on where it stopped.
 
 ${REMOVE}`,
@@ -445,11 +447,11 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
   const pump = new Pump(log);
   try {
     for (const t of log.news) io.err(t + "\n");
-    if (log.tree.size === 0 && !log.rotating) {
-      io.out(`NOTHING TO WITNESS YET: there are no finished entries (an entry ends with a newline).\n${await idText(log, path, true)}`);
-      return EXIT.ok;
+    if (log.tree.size === 0) {
+      const left = leftOver(path);
+      io.out(`${left.length === 0 ? "NOTHING TO WITNESS YET: there are no finished entries (an entry ends with a newline)" : "NOTHING WITNESSED YET"}.\n${await idText(log, path, true)}`);
+      return notAll(path, io);
     }
-    if (log.tree.size === 0) io.out(`NOTHING WITNESSED YET.\n${await idText(log, path, true)}`);
     const { covered: before, first } = log;
     if (!(await pump.close(ONCE_MS))) {
       if (pump.fatal !== undefined) throw pump.fatal;
@@ -464,16 +466,19 @@ async function once(path: string, older: readonly string[], witness: WitnessOpti
         (log.unfinished ? "The last line has no newline yet, so it isn't covered.\n" : "") +
         `Entries added after this need a new receipt: run this again, or leave it running with --follow.\n`,
     );
-    if (log.rotating) {
-      io.err(`NOT ALL: the entries in ${quoted(basename(path))} aren't on record yet: ${log.between}. Run this again then.\n`);
-      return EXIT.waiting;
-    }
     await new ProofKeeper(log.dir, log.witness, log.kept, () => log.holdsLock(), (t) => io.err(t + "\n")).step(Date.now(), 5_000).catch(() => {});
     await log.lookThroughAll(AbortSignal.timeout(LIST_MS));
-    return EXIT.ok;
+    return notAll(path, io);
   } finally {
     log.close();
   }
+}
+
+// Says what in the log's files isn't on record, but for what was `said`. The exit code is 0 only when that is nothing.
+function notAll(path: string, io: WitnessCliIo, said?: ReadonlySet<string>): number {
+  const left = leftOver(path);
+  for (const t of left) if (said?.has(t) !== true) io.err(`${t}\n`);
+  return left.length === 0 ? EXIT.ok : EXIT.waiting;
 }
 
 // What there is to say while another process gets this log's receipts.
@@ -487,7 +492,7 @@ function beside(path: string, why: Error, io: WitnessCliIo): number {
   const covered = last === undefined ? 0 : countOf(last);
   if (covered < entries) throw new WitnessLogError(EXIT.waiting, `WAITING: ${entries - covered} of ${entries} entries on record have no receipt yet. Another process gets this log's receipts, so there is nothing to do here.`);
   io.out(`ALREADY WITNESSED: ${all(entries)} on record, seen ${last!["received_at"]}. Another process gets this log's receipts as entries come.\n`);
-  return EXIT.ok;
+  return notAll(path, io);
 }
 
 // The log's ID, made when there is none; or what is needed to compare its entries.
@@ -597,7 +602,7 @@ async function watch(path: string, older: string[], witness: WitnessOptions, nam
   });
   const proofs = new ProofKeeper(log.dir, log.witness, log.kept, () => log.holdsLock(), (t) => io.err(t + "\n"));
   try {
-    for (const t of log.news) io.err(t + "\n");
+    for (const t of [...log.news, ...leftOver(path)]) io.err(t + "\n");
     io.out((await idText(log, path, log.first)) + `Watching ${quoted(path)}. Every new entry gets a receipt. Stop with Ctrl+C.\n`);
     while (!stop() && pump.fatal === undefined) {
       log.readNew();
@@ -608,7 +613,7 @@ async function watch(path: string, older: string[], witness: WitnessOptions, nam
     if (pump.fatal !== undefined) throw pump.fatal;
     log.readNew();
     if (!(await pump.close())) io.err(`Stopped. ${log.tree.size - log.covered} entries have no receipt yet; the next run covers them.\n`);
-    return log.tree.size === log.covered ? EXIT.ok : EXIT.waiting;
+    return log.tree.size === log.covered ? notAll(path, io) : EXIT.waiting;
   } catch (e) {
     pump.fail(e as Error);
     throw e;
@@ -642,12 +647,13 @@ async function record(path: string, text: string, witness: WitnessOptions, namin
   const before = (e: unknown): never => {
     throw new WitnessLogError(e instanceof WitnessLogError ? e.exit : EXIT.usage, `${wentWrong(e)}\n${NOT_RECORDED}`);
   };
-  const log = await openWitnessedLog(path, { witness, ...(naming.name === undefined ? {} : { name: naming.name }), ...(naming.expect === undefined ? {} : { id: naming.expect }), ...(naming.recovery === undefined ? {} : { recoveryKey: naming.recovery }), onNotice: (t) => io.err(t + "\n") }).catch(before);
+  const said = new Set<string>();
+  const log = await openWitnessedLog(path, { witness, ...(naming.name === undefined ? {} : { name: naming.name }), ...(naming.expect === undefined ? {} : { id: naming.expect }), ...(naming.recovery === undefined ? {} : { recoveryKey: naming.recovery }), onNotice: (t) => (said.add(t), io.err(t + "\n")) }).catch(before);
   try {
     if (isNew) io.err(`Log ID: ${log.logId}\nGive this ID to whoever may need to check the log later, today. Keep ${quoted(`${basename(path)}.witness`)} with the log: they need both.\n`);
     const r = await log.recordLine(line);
     io.out(jsonText(r));
-    if (r.receipt !== null) return EXIT.ok;
+    if (r.receipt !== null) return notAll(path, io, said);
     io.err(`${r.entry === null ? "The entry" : `Entry ${r.entry}`} is in the log and has no receipt yet: ${sentence(r.why ?? "")} ${/next receipt/.test(r.why ?? "") ? "" : "The next receipt covers it. "}Don't record it again.\n`);
     return EXIT.waiting;
   } finally {

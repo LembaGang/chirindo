@@ -163,7 +163,7 @@ describe("the limit on what is computed", () => {
       put(dir, "leaves", "");
       if (hole) truncateSync(join(dir, "leaves"), N * 32);
       else writeFileSync(join(dir, "leaves"), Buffer.alloc(N * 32, "x"));
-      writePlace(dir, id, { ...readPlace(dir, id), start: N - 1 });
+      writePlace(dir, id, { ...readPlace(dir, id), start: N - 1 }, () => true);
       LIMIT.ms = hole ? 1_500 : 400;
       const a = await run(["check", r.paths[0]!]);
       LIMIT.ms = ms;
@@ -285,7 +285,7 @@ describe("work that grew with the square of what was handed over", () => {
     put(dir, "leaves", "");
     truncateSync(join(dir, "leaves"), 32e6);
     const id = loadIdentity(dir);
-    writePlace(dir, id, { ...readPlace(dir, id), start: 1e6, read: Array.from({ length: 1_000 }, (_, i) => ({ id: `9.${i}`, time: `${i}`, size: 2, from: 0, to: 1e6 })) });
+    writePlace(dir, id, { ...readPlace(dir, id), start: 1e6, read: Array.from({ length: 1_000 }, (_, i) => ({ id: `9.${i}`, time: `${i}`, size: 2, from: 0, to: 1e6 })) }, () => true);
     const { rss } = process.memoryUsage();
     expect(await quick(15_000, () => run(["check", r.paths[0]!]))).toMatchObject({ code: 10 });
     expect(process.memoryUsage().rss - rss).toBeLessThan(600e6);
@@ -299,7 +299,7 @@ describe("work that grew with the square of what was handed over", () => {
     const id = loadIdentity(dir);
     const good = readPlace(dir, id);
     for (const read of [null, 5, "x", [null], [[]], [{}], [{ id: "1", time: "x", size: 0, from: 0, to: 1 }], [{ id: "1", time: "1", size: 0, from: -1, to: 1e300 }]]) {
-      writePlace(dir, id, { ...good, read: Object.assign(read ?? {}, { slice: () => read }) as never });
+      writePlace(dir, id, { ...good, read: Object.assign(read ?? {}, { slice: () => read }) as never }, () => true);
       expect(await run(["check", r.paths[0]!]), JSON.stringify(read)).toMatchObject({ code: 10, out: expect.stringMatching(/^CHANGED/) });
     }
   });
@@ -313,7 +313,7 @@ describe("work that grew with the square of what was handed over", () => {
     for (let k = 1; k <= 7; k++) put(r.dir, `agent.log.${k}`, jsonl(Array.from({ length: N }, (_, i) => (k === 3 && i % 3 === 0 ? "altered" : `${(DAYS - k) * N + i}`))));
     put(r.dir, "agent.log.8", jsonl(Array.from({ length: N }, (_, i) => `other ${i}`)));
     const id = loadIdentity(dir);
-    writePlace(dir, id, { ...readPlace(dir, id), start: DAYS * N, read: Array.from({ length: DAYS }, (_, i) => ({ id: `9.${i}`, time: `${i}`, size: 2, from: i * N, to: (i + 1) * N })) });
+    writePlace(dir, id, { ...readPlace(dir, id), start: DAYS * N, read: Array.from({ length: DAYS }, (_, i) => ({ id: `9.${i}`, time: `${i}`, size: 2, from: i * N, to: (i + 1) * N })) }, () => true);
     const found = await quick(4_000, () => olderFiles(r.paths[0]!));
     // One in which something was changed is still that file. The eighth is another's.
     expect(found.map((p) => p.split(".").at(-1))).toEqual(["7", "6", "5", "4", "3", "2", "1"]);

@@ -146,6 +146,11 @@ export class LogStore extends HashTree {
     write(this.tree, out, at, join(this.dir, TREE));
   }
 
+  // Forgets the entries after this many. For whoever opens it next.
+  cut(size: number): void {
+    ftruncateSync(this.leaves, size * HASH);
+  }
+
   // Puts these entries in place of all that is kept.
   *replace(all: HashList): Work<void> {
     replaceFile(this.dir, LEAVES, all.bytes);

@@ -229,10 +229,11 @@ limit: it is the witness that promises it. If it ever signs against its rule, an
 that the witness contradicts itself and prints both. A witness from before this rule still works, and the program says
 that this isn't covered.
 
-<a id="when-a-log-cant-go-on"></a>**When a log can't go on.** The program stops, and asks for no more receipts, when a copy or a thief got ahead under the log's ID (`FORKED`), or when
-the file isn't what was recorded any more (`CHANGED`, `SHORTER`). Put the right file back if you can, and run the same command again: when the witness's receipts fit it, the log goes on, also after an older backup had been in its place. If you can't, leave the old log as it is and run `chirindo witness
-successor --overtaken agent.log agent-2.log`: the new log goes on from the last receipt that the old file still fits. When none fits, start a new log. Either way, give
-the new ID to whoever has the old one.
+<a id="when-a-log-cant-go-on"></a>**When a log can't go on.** The program stops, and asks for no more receipts, when a copy or a thief got ahead under the log's ID (`FORKED`), when
+the file isn't what was recorded any more (`CHANGED`, `SHORTER`), or when nothing here shows which files belong to the log (`NOT DONE`). It says which file, why, and what to do first. Put the right file back if you can, and run the same command again: when the witness's receipts fit it, the log goes on, also after an older backup had been in its place.
+
+If you can't, run `chirindo witness successor agent.log agent-2.log`. That works whatever is wrong with the old log, and needs none of its older files. An old log that doesn't fit its receipts can't get a last entry any more. Then the command says `NOT CLOSED` and ends with 5, the old record ends with its last receipt, and a check of the new log
+reads NOT CONFIRMED (exit 5) for good, because an owner who changed the old log would get the same. With `--overtaken` the new log goes on from the last receipt that the old file still fits. Either way, give the new ID to whoever has the old one.
 
 **Ending a log.** `chirindo witness successor agent.log agent-2.log` writes a last entry that names the new log, signed, and a
 first entry in the new one that names the old. The new log has to be a file that is new or empty. Stop every program that writes the old log first. `chirindo witness check
@@ -337,27 +338,24 @@ have written behind it: `record` says that the entry was not recorded, and the p
 **Lines that aren't finished.** `record` never writes into the middle of another program's line: it waits up to five seconds for the end of it, and then says NOT RECORDED. So let programs write whole lines (`jq --unbuffered`, `grep --line-buffered`,
 `stdbuf -oL`). When the program that began a line is gone, end the line yourself: `echo >> agent.log`.
 
-**Rotation.** Rotate by rename (logrotate's default) and have the program reopen its log then. While the log is
-watched, the renamed file is read on until it has been quiet for five seconds and no process is seen that has it open for writing, wherever it was moved and however often the log is rotated
-meanwhile. No other older file is read on. Until then nothing in the new file gets a receipt: one receipt can't cover its lines and leave out later ones of the old file. A command waits for that, up to 12 seconds, or 25 with `record`. Then it says what it waits for, and
-ends with 5. `--follow` goes on waiting. A program
-of another user or in another container isn't seen: there the five seconds have to do.
-Have logrotate pack a file one rotation later (`compress` with `delaycompress`): what a program still writes to a file that is packed already is in no file any more. It goes on no record, and `--follow` says that lines were lost. A rotation that nothing watched is followed when it is certain which file was read last (`agent.log.1`,
-`agent-20261222.log`, gzipped too, also in a folder beside the log). A file and its packed copy (`gzip -k`, or a packer that is still at work) count as one. When other files may have come in between, or
-two look the same, it stops, sends nothing, and prints the command for each way it can have been, with what has to be true for it: run the one
-that is true. `--rotated <file>` names an older file, once for each, oldest first; one that is on record already changes nothing. Files kept elsewhere or under
-other names are given the same way. Of packed files only gzip's (`.gz`) are read.
-A check of the whole log needs all its files, oldest first.
+**Rotation.** Supported is what logrotate and most logging libraries do: the log is renamed and a new file is made. The older files can have numbers or dates in their names, stand in a folder beside the log, be packed
+with gzip at once or one rotation later, and be deleted with time. It doesn't matter whether the program that writes reopens its log late, or whether anything watches.
 
-A file that is there, can hold entries that aren't on record and wasn't named is refused with its name. If a rotation made no new file and the program hasn't written since, `chirindo witness agent.log`, `record` and `successor` make an empty
+The renamed file is read on until it has been quiet for five seconds and no process is seen that has it open for writing. Until then nothing in the new file gets a receipt: one receipt can't cover its lines and leave out later ones of the old file. A command waits for that, up to 12 seconds, or 25 with `record`. Then it says what it waits for, and
+ends with 5. `--follow` goes on waiting. A program of another user or in another container isn't seen: there the five seconds have to do. Have logrotate pack a file one rotation later (`compress` with `delaycompress`): what a program still writes to a file that is packed already is in no file any more. It goes on no record, and `--follow` says that lines were lost.
+
+0 means that every whole line in every file of the log is on record, once. A line that isn't is named, with its file, and the command ends with 5 until it is dealt with, for example when a program wrote to an older file after the log had moved on: move such a line to the end of the log. Files that stood beside the log at its first run aren't part of the record, and lines that they get later are named too. A file that has a log's name and can't be read here is named as well: only gzip's packed files (`.gz`) are read.
+
+When more than one rotation went by unseen, the program asks once which files came in between: it stops, sends nothing, and prints the command for each way it can have been. Run the one that is true. `--rotated <file>` names the files that hold what isn't on record yet, once for each, oldest first; the first can be the one that was read last. Files kept elsewhere or under other names are given the same way. A file that isn't part of the log goes to another folder.
+
+Not supported, but noticed: a copy that is written over an older file, a rotation that somebody takes back, a backup put in the place of the log, of its older files or of the private folder. The program goes on when the files, their times and the receipts show just one way to read them. When they don't, it says so and records nothing, and [`successor`](#when-a-log-cant-go-on) goes on in a new log. That happens most often in a log that says the same line again and again: there nothing tells a file from another one. Entries that differ, by a time or a number, avoid it, and so does `--follow`.
+
+A check of the whole log needs all its files, oldest first. If a rotation made no new file and the program hasn't written since, `chirindo witness agent.log`, `record` and `successor` make an empty
 one, for the same user and with the same mode as the last.
 
 **Don't rotate by copying and emptying** (`copytruncate`). Lines written between the copy and the emptying are lost, and no program can tell. When nothing watched the
-log at that moment, entries can also be missing from the record, sometimes without a word, and a check of the honest log then reads CHANGED. The program asks, or says that it took a file for a copy, where it can
+log at that moment, entries can also be missing from the record, and a check of the honest log then reads CHANGED. The program asks, or says that it took a file for a copy, where it can
 see that two readings are possible. Rename loses none.
-
-**When a log says the same line again and again** and its rotation deletes the oldest files, two older files can say exactly the same. After rotations that nothing watched the program then asks, and in rare cases
-nothing can tell the files apart any more: it says so, and that a new log is needed. Entries that differ, by a time or a number, avoid that. So does `--follow`.
 
 **Keep it running.** [`examples/keep-running`](examples/keep-running/) has a systemd unit and a container recipe. A
 second `--follow` on the same log waits and takes over when the first one ends.

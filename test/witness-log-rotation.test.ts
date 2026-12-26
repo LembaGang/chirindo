@@ -44,7 +44,7 @@ const { now } = Date; // before hurry() sets it ahead
 const later = (path: string, ms = 0) => utimesSync(path, now() / 1000, (now() + ms) / 1000);
 const zip = (from: string) => {
   writeFileSync(from + ".gz", gzipSync(readFileSync(from)));
-  utimesSync(from + ".gz", new Date(), statSync(from).mtime); // as gzip and logrotate do
+  utimesSync(from + ".gz", new Date(), Number(statSync(from, { bigint: true }).mtimeNs) / 1e9); // as gzip and logrotate do
   rmSync(from);
 };
 const pause = (ms = 4) => new Promise((r) => setTimeout(r, ms));
@@ -159,12 +159,14 @@ describe("rotation", () => {
 
   it("never takes in another agent's log, or an older file that was compressed late", async () => {
     for (const other of ["agent-2.log", "agent.log.2.gz"]) {
+      if (other.endsWith(".gz")) writeFileSync(`${log}.1`, "x\ny\n");
       writeFileSync(log, "a\nb\n");
       const l = await open();
       await l.cover();
+      if (other.endsWith(".gz")) renameSync(log + ".1", log + ".2"), zip(log + ".2");
+      else writeFileSync(join(dir, other), "x\ny\n");
       renameSync(log, log + ".1");
       await pause();
-      writeFileSync(join(dir, other), other.endsWith(".gz") ? gzipSync("x\ny\n") : "x\ny\n");
       writeFileSync(log, "c\n");
       l.readNew(0);
       await l.cover();
@@ -258,7 +260,7 @@ describe("rotation", () => {
     await pause();
     writeFileSync(log + ".1", "b\n");
     writeFileSync(log, "c\n");
-    expect(() => l.readNew(0)).toThrow(/rotated more than once between two looks at it, and it isn't certain which files belong to it: "agent\.log\.2", "agent\.log\.1"\./);
+    expect(() => l.readNew(0)).toThrow(/rotated more than once between two looks at it, .* it isn't certain which files belong to it: "agent\.log\.2", "agent\.log\.1"\./);
     const id = l.logId;
     l.close();
     expect((await run([log], {}, [log + ".2", log + ".1"])).out).toContain("WITNESSED: 3 entries");
@@ -303,7 +305,7 @@ describe("rotation", () => {
     writeFileSync(log, "c\n");
     const r = await run([log]);
     expect(r).toMatchObject({ code: 2, out: "" });
-    expect(r.err).toMatch(/^NOT DONE: the log was rotated while nothing watched it, and it isn't certain which files belong to it: "agent-2\.log", "agent-1\.log"\./);
+    expect(r.err).toMatch(/^NOT DONE: the log was rotated .* while nothing watched it, and it isn't certain which files belong to it: "agent-2\.log", "agent-1\.log"\./);
     expect(r.err).toContain(`--rotated ${join(dir, "agent-1.log")}`);
     expect(w.rows.length).toBe(before + 1);
     expect((await run([log], {}, [join(dir, "agent-1.log")])).out).toContain("WITNESSED: 3 entries");
@@ -318,10 +320,9 @@ describe("rotation", () => {
     writeFileSync(log, "service started\ntuesday\n");
     expect((await run([log])).err).toContain('"agent.log.2.gz", "agent.log.1.gz"');
     expect(w.rows.at(-1)!["count"]).toBe("1");
-    // One of them, and a log that begins the same: still not certain.
+    // One of them can only be the one that was read last.
     rmSync(log + ".2.gz");
-    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining("agent.log.1.gz") });
-    expect((await run([log], {}, [log + ".1.gz"])).out).toContain("WITNESSED: 4 entries");
+    expect((await run([log])).out).toContain("WITNESSED: 4 entries");
   });
   it("a log that was empty when it was last seen asks about a file that was written and rotated since", async () => {
     writeFileSync(log, "");
@@ -450,7 +451,7 @@ describe("which files belong to a log, after a gap", () => {
     expect((await run([log], {}, [`${log}.1`, `${log}.2`])).out).toContain("WITNESSED: 4 entries");
     expect(await checks(id, [`${log}.1`, `${log}.2`])).toBe(0);
   });
-  it("a file from before the record that comes after the newest one by its number is asked about with both answers", async () => {
+  it("a file from before the record that comes after the newest one by its number is named, and stays out once it is moved away", async () => {
     writeFileSync(log, "one\n");
     await run([log]);
     const id = (await run(["id", log])).out.trim();
@@ -460,15 +461,15 @@ describe("which files belong to a log, after a gap", () => {
     writeFileSync(log, "two\n");
     const r = await run([log]);
     expect(r.code).toBe(2);
-    expect(said(r.err)).toEqual(expect.arrayContaining([[`${log}.2`], [`${log}.2`, `${log}.1`]]));
-    expect(r.err).toContain(`If "agent.log.2" holds the log's entries from number 1 on, and "agent.log.1" nothing of them: move "agent.log.1" to another folder, not one beside the log, and run: `);
+    expect(said(r.err)).toEqual([[`${log}.2`, `${log}.1`]]);
+    expect(r.err).toContain("If one of them isn't part of the log, move it to another folder, with its packed copy if it has one, and run this again.");
     // Without that it is a file that somebody forgot.
     expect(await run([log], {}, [`${log}.2`])).toMatchObject({ code: 2, err: expect.stringContaining('"agent.log.1" came in between') });
     renameSync(`${log}.1`, join(root, "moved-away"));
-    expect((await run([log], {}, [`${log}.2`])).out).toContain("WITNESSED: 2 entries");
+    expect((await run([log])).out).toContain("WITNESSED: 2 entries");
     expect(await checks(id, [`${log}.2`])).toBe(0);
   });
-  it("one that was there at the first run and isn't part of the record is never asked about, whatever is written to it", async () => {
+  it("one that was there at the first run and isn't part of the record is never asked about, and what is written to it later is named", async () => {
     writeFileSync(`${log}.1`, "old\n");
     writeFileSync(log, "one\n");
     expect((await run([log])).err).toContain('"agent.log.1" isn\'t part of this record');
@@ -477,9 +478,11 @@ describe("which files belong to a log, after a gap", () => {
     shift();
     writeFileSync(log, "two\n");
     const r = await run([log]);
-    expect(r).toMatchObject({ code: 0, out: expect.stringContaining("WITNESSED: 2 entries") });
-    expect(r.err).not.toContain("still written");
+    expect(r).toMatchObject({ code: 5, out: expect.stringContaining("WITNESSED: 2 entries"), err: expect.stringContaining('"agent.log.2" holds 1 line that isn\'t on record, behind the first line: that file isn\'t part of the record') });
     expect((await run([log], {}, [`${log}.2`])).err).not.toContain("is on record already");
+    writeFileSync(`${log}.2`, "old\n"); // moved to where it belongs
+    appendFileSync(log, "one\n");
+    expect(await run([log])).toMatchObject({ code: 0, out: expect.stringContaining("WITNESSED: 3 entries") });
   });
   it("where it says to move a file away, it names the packed one beside it too", async () => {
     writeFileSync(log, "one\n");
@@ -489,9 +492,9 @@ describe("which files belong to a log, after a gap", () => {
     writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(`${log}.1`)));
     renameSync(log, `${log}.2`);
     writeFileSync(log, "two\n");
-    expect((await run([log])).err).toContain(`and "agent.log.1" nothing of them: move "agent.log.1", "agent.log.1.gz" to another folder, not one beside the log, and run: `);
+    expect((await run([log])).err).toContain("move it to another folder, with its packed copy if it has one, and run this again.");
     for (const n of ["agent.log.1", "agent.log.1.gz"]) renameSync(join(dir, n), join(root, n));
-    expect((await run([log], {}, [`${log}.2`])).out).toContain("WITNESSED: 2 entries");
+    expect((await run([log])).out).toContain("WITNESSED: 2 entries");
   });
   it("in a log that says the same all the time there is a command for every answer", async () => {
     for (const texts of [["ok\nok\n", "ok\n"], ["ok\nok\n"]]) {
@@ -545,9 +548,7 @@ describe("which files belong to a log, after a gap", () => {
       zip(`${log}.1`);
       await pause();
       writeFileSync(log, "ok\n");
-      const r = await run([log]); // `agent.log.1.gz` could also be a copy of this very file
-      expect(r.code).toBe(2);
-      expect((await run([log], {}, said(r.err)[0])).out).toContain(`WITNESSED: ${i + 2} entries`);
+      expect((await run([log])).out).toContain(`WITNESSED: ${i + 2} entries`); // known by its time
     }
     shift();
     zip(`${log}.1`);
@@ -576,7 +577,7 @@ describe("which files belong to a log, after a gap", () => {
     await pause();
     writeFileSync(log, "four\n");
     expect(await run([log], {}, [`${log}.1`, `${log}.2`])).toMatchObject({ code: 2, err: expect.stringContaining("Name the oldest first") });
-    expect(await run([log], {}, [`${log}.3`])).toMatchObject({ code: 2, err: expect.stringContaining('"agent.log.3" says what is on record as entry 1. Leave it out, and name those that came after it') });
+    expect(await run([log], {}, [`${log}.3`])).toMatchObject({ code: 2, err: expect.stringContaining('"agent.log.2", "agent.log.1" came in between and weren\'t named') });
     writeFileSync(`${log}.2.xz`, "x\n");
     expect(await run([log], {}, [`${log}.2.xz`])).toMatchObject({ code: 2, err: expect.stringContaining("Unpack it first") });
     expect(await run(["check", `${log}.2.xz`, log])).toMatchObject({ code: 2, out: expect.stringContaining("Unpack it first") });
@@ -605,8 +606,10 @@ describe("which files belong to a log, after a gap", () => {
     await pause(20);
     appendFileSync(`${log}.1`, "late\n");
     moveAll();
-    expect(await run([log], {}, [`${log}.1`])).toMatchObject({ code: 2, err: expect.stringContaining("lines that were added to it later") });
-    expect((await run([log])).out).toContain("ALREADY WITNESSED: all 2 entries");
+    // Nothing came after them, so they are next.
+    const r = await run([log], {}, [`${log}.1`]);
+    expect(r).toMatchObject({ code: 0, out: expect.stringContaining("WITNESSED: 3 entries") });
+    expect(r.err).not.toContain("on record already");
   });
   it("while watched, a missed file that says what an older one says is asked about too", async () => {
     writeFileSync(log, "beat\n");
@@ -676,17 +679,26 @@ describe("which files belong to a log, after a gap", () => {
       await run([log]);
       const id = (await run(["id", log])).out.trim();
       const did: string[] = [];
+      let turned = false;
       for (let s = 0; s < 8; s++) {
         const op = ["put", "rotate", "rotate, put", "gzip", "move"][rnd(5)]!;
         did.push(op);
         if (op === "gzip") for (let i = 1; i < 9; i++) existsSync(`${log}.${i}`) && rnd(2) === 1 && zip(`${log}.${i}`);
-        if (op.startsWith("rotate")) shift(), writeFileSync(log, "");
+        if (op.startsWith("rotate")) (turned = true), shift(), writeFileSync(log, "");
         if (op === "move") moveAll();
         if (op.endsWith("put")) put(1 + rnd(3));
         await pause(); // longer than the tick within which a time says nothing
         if (rnd(4) === 0) continue;
         let r = await run([log]);
-        if (r.code === 2) asked++, did.push("asked"), (r = await run([log], {}, said(r.err)[0]));
+        // Moved, with nothing rotated since the last look: that answer.
+        const away = turned ? undefined : /^If nothing was rotated, .*: move (.*) to another folder/m.exec(r.err)?.[1]!.split(", ").map((f) => JSON.parse(f) as string);
+        if (r.code === 2) asked++, did.push("asked");
+        if (away !== undefined) {
+          for (const f of away) renameSync(join(dir, f), join(dir, `${f}.away`));
+          r = await run([log]);
+          for (const f of away) renameSync(join(dir, `${f}.away`), join(dir, f));
+        } else if (r.code === 2) r = await run([log], {}, said(r.err)[0]);
+        turned = false;
         expect(r, did.join("; ")).toMatchObject({ code: 0 });
         const files = readdirSync(dir).filter((f) => /^agent\.log\.\d/.test(f)).sort((a, b) => Number(b.split(".")[2]) - Number(a.split(".")[2])).map((f) => join(dir, f));
         expect(await checks(id, files), did.join("; ")).toBe(0);

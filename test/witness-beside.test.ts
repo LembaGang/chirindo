@@ -73,7 +73,7 @@ function kept(files: readonly (readonly string[])[], known: number, counts: read
   const id = loadIdentity(own);
   const st = paths.map((p) => statSync(p, { bigint: true }));
   const idOf = (i: number): string => (o.copied === true ? `9.${i}` : fileId(st[i]!));
-  writePlace(own, id, { ...readPlace(own, id), start: starts[known - 1]!, file: idOf(known - 1), read: starts.slice(0, known - 1).map((from, i) => ({ id: idOf(i), time: String(st[i]!.mtimeNs), size: Number(st[i]!.size), from, to: starts[i + 1]! })) });
+  writePlace(own, id, { ...readPlace(own, id), start: starts[known - 1]!, file: idOf(known - 1), read: starts.slice(0, known - 1).map((from, i) => ({ id: idOf(i), time: String(st[i]!.mtimeNs), size: Number(st[i]!.size), from, to: starts[i + 1]! })) }, () => true);
   return { l, dir, log, paths };
 }
 const texts = (a: number, b: number): string[] => Array.from({ length: b - a + 1 }, (_, i) => `refund ${a + i}`);

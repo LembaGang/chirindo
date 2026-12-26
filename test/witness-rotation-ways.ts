@@ -11,6 +11,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { LogWriter } from "../src/witness-log/log.js";
 import { loadIdentity, stateDirFor } from "../src/witness-log/state.js";
+import { leftOver } from "../src/witness-log/rotation.js";
 import { keptEntries } from "../src/witness-log/store.js";
 import { startFakeWitness } from "./witness-fake.js";
 
@@ -21,6 +22,7 @@ export interface Told {
   asked: number;
   wrong: string | null;
   // Two readings that nothing tells apart, where the lines never repeated: said, and not asked.
+  // Or lines that came to an older file too late, while a program watched: named each time.
   said: boolean;
   // Copied and emptied in place: lines can be lost without a word. The README says so.
   silent: boolean;
@@ -172,7 +174,9 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const answer = (text: string): { command: string; away: string[] } | null => {
     const since = (copies ? [] : old.slice(Math.min(old.length, looked))).filter((f, i) => existsSync(f) && countOf(f) > 0 && !(i === 0 && textOf(f) === back)).map(plain);
     const all = (copies ? [] : old).map(plain);
-    for (const l of text.split("\n")) {
+    const full = (f: string): boolean => forms(f).length === 0 || countOf(forms(f)[0]!) > 0; // naming an empty one changes nothing
+    // The very files first, and then one that says the same.
+    for (const alike of [false, true]) for (const l of text.split("\n")) {
       const command = /chirindo witness \S+(?: --rotated \S+)*$/.exec(/^NOT DONE/.test(l) ? (/once: (.*?)(?: If ".*)?$/.exec(l)?.[1] ?? "") : l)?.[0];
       if (command === undefined) continue;
       // What the line says has to be so, and not only what its command names.
@@ -182,9 +186,9 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
       // One file that says exactly what the true one says puts the same on record: named in its place, it is right too.
       // What is to be moved away then is neither of the two.
       const [only, twin] = [/--rotated (\S+)$/.exec(command)?.[1], since.length === 1 ? since[0] : undefined];
-      if (only !== undefined && twin !== undefined && command.split("--rotated").length === 2 && [only, twin].every((f) => forms(f).length > 0) && textOf(forms(only)[0]!) === textOf(forms(twin)[0]!) && !away.some((f) => [plain(only), twin].includes(plain(f)))) return { command, away };
-      if (says !== undefined && [...says.matchAll(/"([^"]+)"/g)].map((m) => plain(join(dir, m[1]!))).join() !== since.join()) continue;
-      const named = [...command.matchAll(/--rotated (\S+)/g)].map((m) => plain(m[1]!));
+      if (alike && only !== undefined && twin !== undefined && command.split("--rotated").length === 2 && [only, twin].every((f) => forms(f).length > 0) && textOf(forms(only)[0]!) === textOf(forms(twin)[0]!) && !away.some((f) => [plain(only), twin].includes(plain(f)))) return { command, away };
+      if (says !== undefined && [...says.matchAll(/"([^"]+)"/g)].map((m) => plain(join(dir, m[1]!))).filter(full).join() !== since.join()) continue;
+      const named = [...command.matchAll(/--rotated (\S+)/g)].map((m) => plain(m[1]!)).filter(full);
       const fresh = named.filter((f) => since.includes(f));
       const known = named.filter((f) => !since.includes(f));
       const right = fresh.join() === since.join() && named.join() === [...known, ...fresh].join() && known.every((f) => all.includes(f)) && known.join() === all.filter((f) => known.includes(f)).join();
@@ -203,11 +207,12 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
         did.push("seen");
         onRecord();
         if (keptOpen() >= 0) return live.tree.size <= total() ? null : "more on record than there is";
+        if (live.tree.size < total() && leftOver(log).length > 0) return (told.said = true), "said";
         return live.tree.size === total() ? null : `${live.tree.size} of ${total()} entries on record while watched`;
       } catch (e) {
         did.push(`watching ended: ${(e as Error).message.slice(0, 60)}`);
         // It may have read some of the files to their end before.
-        for (let i = 0, sum = gone; !copies && !empties && i < old.length && (sum += countOf(old[i]!)) <= live.fileStart; i++) looked = Math.max(looked, i + 1);
+        for (let i = 0, sum = gone; !copies && !empties && i < old.length && (sum += countOf(old[i]!)) <= live.fileStart; i++) looked = Math.max(looked, i + 1), (back = null);
         live.close();
         live = null;
         if (/CHANGED|SHORTER/.test((e as Error).message)) return (e as Error).message;

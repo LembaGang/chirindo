@@ -208,7 +208,7 @@ describe("which of the files are the log's", () => {
     const to = mkdtempSync(join(root, "t-"));
     cpSync(join(log, ".."), to, { recursive: true });
     log = join(to, "agent.log");
-    expect(await run([log], {}, [`${log}.2`, `${log}.1`])).toMatchObject({ code: 2, text: expect.stringContaining("It isn't certain whether it is that file or a later one") });
+    expect(await run([log], {}, [`${log}.2`, `${log}.1`])).toMatchObject({ code: 2, text: expect.stringContaining("is on record in part, and it isn't certain which of it is new") });
   });
   it("a log that was empty when it was last seen: what was written and packed since is asked about", async () => {
     const log = await start("e1");
@@ -223,8 +223,7 @@ describe("which of the files are the log's", () => {
     expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.1.gz`) });
     expect((await run([log], {}, [`${log}.1.gz`])).text).toContain("WITNESSED: 3 entries");
   });
-  // Whether this file is the older one or the newest can't be known: nothing in it or about it says so.
-  it("in a log that says one thing only, whose oldest file was deleted, it is asked about", async () => {
+  it("in a log that says one thing only, whose oldest file was deleted, the newer one is known by its time", async () => {
     const log = join(mkdtempSync(join(root, "t-")), "agent.log");
     writeFileSync(log, "ok\nok\n");
     await run([log]);
@@ -235,7 +234,7 @@ describe("which of the files are the log's", () => {
     renameSync(`${log}.gz`, `${log}.1.gz`);
     rmSync(`${log}.1`);
     writeFileSync(log, "ok\nok\nok\n");
-    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining('it isn\'t certain which files belong to it: "agent.log.1.gz"') });
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 7 entries") });
   });
 
   it("another agent's log beside an empty one isn't asked about", async () => {
@@ -269,3 +268,8 @@ it.each([1, 2, 3, 4])("random honest logs, part %i", async (part) => {
   }
   expect(asked).toBeGreaterThan(5);
 }, 120_000);
+
+// Each of these once lost lines, named lines that were on record, or asked what nobody can answer.
+it.each([803_008, 805_031, 805_057, 701_025, 900_175, 1_000_019, 1_020_046, 1_110_187, 1_120_008, 1_220_226, 2_104_100, 2_203_161])("the log with seed %i", async (seed) => {
+  expect((await oneLog(seed, w, root)).wrong).toBeNull();
+}, 60_000);

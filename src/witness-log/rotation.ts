@@ -1,426 +1,480 @@
-// Which of the files beside a log are parts of it that aren't on record yet, after a time in
-// which nothing watched it. A file is taken in, or left out as on record, only when that is
-// certain. Every way in which the files there can go on from the record is a `Reading`; when
-// more than one is left, whoever runs the log has to say which.
+// Which of the files beside a log are parts of it, after a time in which nothing watched it. Each is
+// explained: it is on record, by its ID, by its time or by what it says; or it was set apart; or it is new.
+// A way in which the files can go on from the record is a `Reading`. It counts only when it leaves none
+// unexplained and puts nothing on record twice. When more than one does, whoever runs the log has to say
+// which. What no reading explains is named, and never passed over.
 
-import { dirname } from "node:path";
-import { Entries, entriesOf, later, startsWith, surelyOurs, type Rotated } from "./files.js";
-import type { ReadFile } from "./state.js";
-import { atOnce, type Work } from "./store.js";
+import { createHash } from "node:crypto";
+import { statSync, type Stats } from "node:fs";
+import { basename, dirname, relative, resolve } from "node:path";
+import { Entries, entriesOf, fileId, later, rotatedFiles, surelyOurs, type Rotated } from "./files.js";
+import { quoted } from "./say.js";
+import { hasState, loadIdentity, readPlace, stateDirFor, type Place, type ReadFile, type SetApart } from "./state.js";
+import { atOnce, keptContents, keptEntries } from "./store.js";
 import { HashList } from "./tree.js";
+import { writerOf } from "./writers.js";
 
-// The entries on record, and where the files that held them began.
-export interface OnRecord {
+// The entries on record, and the files that held them.
+export interface OnRecord extends Pick<Place, "start" | "file" | "next" | "read" | "apart" | "names" | "written"> {
+  path: string;
   size: number;
-  start: number; // entries before the current file
-  read: readonly ReadFile[]; // the files that were read to their end before it, oldest first
-  here: boolean; // not a copy made elsewhere
-  written: bigint | undefined; // when the current file was written last, before it was read
-  alone: boolean; // and no older file at that same time
+  since: bigint; // no file written before this was missed; 0n when that isn't known
   contents(from: number, to: number): HashList;
-  // A file's entries, of which the first is entry `first`; throws when they hold what this version can't read.
-  canRead(e: Entries, first: number): HashList;
+}
+
+// The file at the log's path, or another one that is being read.
+export interface Newest {
+  id: string;
+  time: bigint;
+  entries: HashList;
 }
 
 export interface Reading {
   // Files to take in, oldest first; the first goes on from the entries read last. None: the
   // file at the log's path does.
   fresh: Rotated[];
-  // Files that are on record, oldest first.
-  known: Rotated[];
-  missing: number; // files on record that aren't there
-  extra: number; // files there that are neither
-  byId: boolean; // the first fresh one is known to be the file read last, whatever it says
+  // The same, and those among them that hold nothing yet: what they get is next as long as nothing after them is
+  // on record.
+  files: Rotated[];
+  byId: boolean; // the first one is known to be the file read last, whatever it says
+  gone?: boolean; // the file read last isn't here any more, and the first one came after it
 }
 
-interface Candidate {
-  byId: boolean;
-  turned: boolean; // the highest number is the newest file's
-  against: boolean; // the files' times
-  fresh: Rotated[];
-  before: readonly Rotated[]; // the older files named like it
-  others: readonly (readonly Rotated[])[]; // and those named in another way
+// What a file holds that isn't on record.
+export interface Left {
+  file: Rotated;
+  lines: number; // 0: it can't be read here
+  after: number; // entries before them that are on record, or were set apart
+  apart: boolean;
+  as?: ReadFile | undefined; // what is on record and says the same, of a file that isn't there
 }
-
-// Not where a file system doesn't say when a file was made: its number may have been another's.
-const isOwn = (f: Rotated, r: ReadFile): boolean => f.id === r.id && !f.id.endsWith(".0");
 
 export const byAge = (a: Rotated, b: Rotated): number => (later(a, b) ? 1 : later(b, a) ? -1 : 0);
 
 // The latest that a file can have been written, by its time: some packers and disks keep that
 // to the millisecond, the second or two, and Node sets it a little beside that.
 const US = 1_000n;
-const near = (t: bigint, unit: bigint): boolean => (t + US) % unit <= 2n * US;
-const latest = ({ mtime: t }: Rotated): bigint => t + US + (near(t, 1_000_000n * US) ? 2_000_000n * US : near(t, 1_000n * US) ? 1_000n * US : 0n);
-const abs = (t: bigint): bigint => (t < 0n ? -t : t);
-// The earliest: Node rounds to the nearest millisecond.
-const earliest = ({ mtime: t }: Rotated): bigint => t - US - (near(t, 1_000n * US) ? 500n * US : 0n);
+const MS = 1_000n * US;
+const BESIDE = 2n * US;
+const near = (t: bigint, unit: bigint): boolean => (t + BESIDE) % unit <= 2n * BESIDE;
+const latest = ({ mtime: t }: Rotated): bigint => t + BESIDE + (near(t, 1_000n * MS) ? 2_000n * MS : near(t, MS) ? MS : 0n);
+// Whether that is the time of its last line, and not that of the packing. gzip keeps the first.
+const keepsTime = (f: Rotated): boolean => !f.path.endsWith(".gz") || !isOwn(f.id) || f.mtime < bornAt(f.id);
 
-// Whether a file's time can say when its last line was written: a packer that doesn't keep
-// that leaves the time at which it packed.
-const timeKept = (f: Rotated): boolean => !f.path.endsWith(".gz") || f.id.endsWith(".0") || (near(f.mtime, 1_000n * US) ? earliest(f) : f.mtime) < BigInt(f.id.split(".")[1]!);
-
-// Packed within a tick of the disk's clock after its last line: then it has one time for both.
-const inATick = (f: Rotated): boolean => f.id.endsWith(`.${f.mtime}`);
-
-// Whether that is the very time at which a file was written last, as gzip keeps it.
-const isAt = (f: Rotated, t: bigint): boolean => !near(f.mtime, 1_000n * US) && abs(f.mtime - t) <= US;
+// Whether that is the very time at which a file was written last, as gzip and `cp -p` keep it.
+const isAt = (mtime: bigint, t: string | undefined): boolean => t !== undefined && !near(mtime, MS) && mtime - BigInt(t) <= BESIDE && BigInt(t) - mtime <= BESIDE;
 
 // Whether the first is the newer one by its name and by its time.
 export const wrongWay = (a: Rotated, b: Rotated): boolean => later(a, b) && a.mtime > latest(b);
 
-const each = (l: HashList, to: (h: string) => void): void => {
-  for (let i = 0; i < l.length; i++) to(l.at(i).toString("latin1"));
-};
+// Where a file system doesn't say when a file was made, its number may have been another's.
+const isOwn = (id: string): boolean => !id.endsWith(".0");
+const bornAt = (id: string): bigint => BigInt(id.split(".")[1]!);
+const unchanged = (f: Rotated, r: { id: string; time: string; size: number }): boolean => f.id === r.id && String(f.mtime) === r.time && f.size === r.size;
+const sumOf = (e: HashList): string => createHash("sha256").update(e.bytes).digest("hex");
+const beginsWith = (e: HashList, part: HashList): boolean => e.length >= part.length && e.sameUpTo(part) === part.length;
+export const newest = <T>(of: readonly T[], is: (x: T) => boolean): T | undefined => [...of].reverse().find(is);
+export const lengthOf = (r: ReadFile): number => r.to - r.from;
 
 export class Beside {
+  readonly files: Rotated[]; // of those with names of one kind the newest first
+  private readonly families = new Map<string, Rotated[]>(); // the same, oldest first
   private readonly read = new Map<string, Entries | null>();
+  // Packed files beside the ones that they were made from, as `gzip -k` leaves them, or a packer that is
+  // still at work. The plain one stands for both.
+  private readonly twins = new Map<Rotated, Rotated>();
   private readonly parts: ReadFile[];
   private readonly current: HashList;
-  readonly files: readonly Rotated[];
-  // Packed files beside the ones that they were made from, as `gzip -k` leaves them, or a
-  // packer that is still at work. The plain one stands for both, whatever their times: the
-  // file that was read last is known by its number.
-  private readonly twins = new Map<string, string>();
-  private seenAt = 0n; // when the record was written last
-  private readonly placed = new Map<string, ReadFile | null>();
-  private heldParts: Set<ReadFile> | undefined;
+  private readonly own = new Map<Rotated, ReadFile>(); // on record, by their IDs or their times
+  private readonly held = new Set<ReadFile>();
+  private readonly apart = new Map<Rotated, SetApart>();
+  private readonly lastSeen: Rotated | undefined; // by its ID the file read last, whatever it says
+  private readonly last: Rotated | undefined; // the file read last, known in the same way
+  private readonly atLast: boolean; // that one is at the log's path
+  private readonly goesOn: boolean; // what is there begins with the entries read last
+  private readonly rest: HashList; // and what it says beyond them
+  private readonly open: Rotated[]; // the other files that hold something
+  private readonly ours: Set<string>;
 
   constructor(
     private readonly on: OnRecord,
     files: readonly Rotated[],
+    private readonly now: Newest,
   ) {
-    this.parts = on.read.filter((r) => r.to > r.from);
+    this.parts = on.read.filter((r) => lengthOf(r) > 0);
     this.current = on.contents(on.start, on.size);
-    this.files = files;
+    this.goesOn = beginsWith(now.entries, this.current);
+    this.rest = now.entries.slice(this.goesOn ? this.current.length : 0);
+    this.atLast = this.goesOn && isOwn(now.id) && now.id === on.file;
+    this.lastSeen = files.find((f) => isOwn(f.id) && f.id === on.file);
+    const self = files.find((f) => isOwn(f.id) && f.id === now.id);
     for (const f of files) {
-      const plain = f.path.endsWith(".gz") ? files.find((g) => g.path === f.path.slice(0, -3)) : undefined;
-      if (plain !== undefined && (this.entries(f) === null || this.entries(plain)?.sameUpTo(this.entries(f)!) === this.entries(f)!.length)) this.twins.set(f.path, plain.path);
+      if (f === self) continue;
+      const plain = f.path.endsWith(".gz") && ![...on.read, ...on.apart].some((r) => unchanged(f, r)) ? files.find((g) => g.path === f.path.slice(0, -3)) : undefined;
+      if (plain !== undefined && (this.entries(f) === null || beginsWith(this.entries(plain) ?? new HashList(), this.entries(f)!))) this.twins.set(f, plain);
+      else this.families.set(this.family(f), [...(this.families.get(this.family(f)) ?? []), f].sort(byAge));
     }
-    this.files = files.filter((f) => !this.twins.has(f.path));
+    this.files = [...this.families.values()].flatMap((l) => [...l].reverse());
+    const hold = (f: Rotated, r: ReadFile | undefined): void => void (r !== undefined && (this.own.set(f, r), this.held.add(r)));
+    for (const f of this.files) hold(f, newest(on.read, (r) => unchanged(f, r) || (isOwn(f.id) && f.id === r.id && this.begins(f, this.contents(r)))));
+    const free = (): Rotated[] => this.files.filter((f) => !this.own.has(f) && f !== this.last && !this.apart.has(f) && f.size > 0);
+    const met = new Set<SetApart>();
+    const asApart = (by: (f: Rotated, a: SetApart) => boolean): void => {
+      for (const f of free()) {
+        const a = on.apart.find((x) => !met.has(x) && by(f, x));
+        if (a !== undefined) this.apart.set(f, a), met.add(a);
+      }
+    };
+    asApart(unchanged); // before anything goes by times: a packed copy has the time of the file it was made from
+    // One that says more than what is on record of it was written later, but where that was seen: size 0.
+    const isThen = (f: Rotated, r: ReadFile): boolean => !this.held.has(r) && isAt(f.mtime, r.time) && (r.size === 0 || this.entries(f)?.length === lengthOf(r)) && this.begins(f, this.contents(r));
+    if (!this.atLast) {
+      const same = this.current.length > 0 ? free().filter((f) => isAt(f.mtime, on.written) && this.begins(f, this.current)) : [];
+      // Files that were written at the same time and say the same: when there's one for each, the newest is the last.
+      const each = same.length > 0 && same.length === 1 + this.parts.filter((r) => same.every((f) => isThen(f, r))).length;
+      this.last = this.files.find((f) => isOwn(f.id) && f.id === on.file && (f.size > 0 ? !this.own.has(f) && this.begins(f, this.current) : this.current.length === 0)) ?? (each ? same[0] : undefined);
+    }
+    for (const f of free()) if (!this.isNext(f)) hold(f, newest(this.parts, (r) => isThen(f, r)));
+    asApart((f, a) => this.isApart(f, a));
+    this.open = free().filter((f) => this.entries(f)?.length !== 0);
+    // Known by what it says, where that can't have been said again. What can be the file read last, or a new one, is left to readings().
+    for (const f of this.open.filter((x) => !this.isNext(x) && !this.maybeLast(x))) {
+      const e = this.entries(f);
+      const r = e === null ? undefined : newest(this.parts, (x) => !this.held.has(x) && this.canBe(f, x) && (e.length === lengthOf(x) || !this.isOther(f)) && this.tells(this.contents(x), { self: f, from: 1 }));
+      if (r !== undefined) hold(f, r), this.open.splice(this.open.indexOf(f), 1);
+    }
+    // A name inside which a number stands may be another log's, unless a file of this one has such a name.
+    const mine = [...this.own.keys(), ...[this.last, self].filter((f) => f !== undefined)];
+    this.ours = new Set([...on.names, ...[...this.files.filter((f) => surelyOurs(f) || (this.current.length > 0 && this.open.includes(f) && this.begins(f, this.current))), ...mine].map(this.family)]);
   }
 
-  // The entries of a file that goes on from the older ones.
-  private asNext(e: Entries): HashList {
-    return this.on.canRead(e, this.on.start + 1);
+  // How a file's name was made, and in which folder beside the log.
+  private family = (f: Rotated): string => `${relative(dirname(resolve(this.on.path)), dirname(f.path))}\n${f.name.how}`;
+
+  // Whether it came after the file read last, and so isn't on record, whatever it says: it was seen then. Or it was
+  // made and written since and its name says so, unless it says what only one on record can: some programs give the
+  // newest file the highest number.
+  private isNext = (f: Rotated): boolean => isOwn(f.id) && (this.on.next.includes(f.id) || this.isLater(f));
+  private isLater(f: Rotated): boolean {
+    const { lastSeen: g, on } = this;
+    if (g === undefined || on.since === 0n || f.path.endsWith(".gz") || bornAt(f.id) < on.since || latest(f) < on.since || g.name.how !== f.name.how || !later(f, g)) return false;
+    return !this.parts.some((r) => this.begins(f, this.contents(r)) && this.tells(this.contents(r), { self: f, from: 1 }));
   }
 
-  // What is on record of this very file. It is known by its ID, or, packed or copied since, by its time and
-  // by what it says: how it is named now, and how often the log says that, then doesn't matter.
-  recordOf({ path }: Pick<Rotated, "path">): ReadFile | null {
-    let is = this.placed.get(path);
-    if (is !== undefined) return is;
-    const f = this.files.find((g) => g.path === path);
-    is = f === undefined ? null : ([...this.on.read].reverse().find((r) => isOwn(f, r) && this.beginsLike(f, r)) ?? this.byTime(f));
-    this.placed.set(path, is);
-    return is;
-  }
-
-  // Not one that has an ID, since that would be on record, nor by a time that a packer cut, or that the file
-  // read last has too: two files that say the same can share that.
-  private byTime(f: Rotated): ReadFile | null {
-    const fits = (g: Rotated, r: ReadFile): boolean => isAt(g, BigInt(r.time)) && this.beginsLike(g, r);
-    const own = this.parts.filter((r) => fits(f, r) && !this.files.some((g) => isOwn(g, r)));
-    if (own.length === 0 || (this.on.written !== undefined && isAt(f, this.on.written)) || (this.on.here && !f.path.endsWith(".gz") && !f.id.endsWith(".0"))) return null;
-    const alike = this.files.filter((g) => !this.on.read.some((r) => isOwn(g, r)) && own.some((r) => fits(g, r))).sort(byAge);
-    return alike.length > own.length ? null : own[own.length - alike.length + alike.indexOf(f)]!;
-  }
-
-  private beginsLike(f: Pick<Rotated, "path">, { from, to }: ReadFile): boolean {
-    const e = this.entries(f);
-    return e !== null && e.length >= to - from && this.on.canRead(e, from + 1).sameUpTo(this.on.contents(from, to)) === to - from;
-  }
-
-  // Whether the file that a part was read from is there.
-  private isHeld(i: number): boolean {
-    this.heldParts ??= new Set(this.files.flatMap((f) => this.recordOf(f) ?? []));
-    return this.heldParts.has(this.parts[i]!);
-  }
+  private contents = (r: ReadFile): HashList => this.on.contents(r.from, r.to);
 
   // The file that stands for this one.
   plain(path: string): string {
-    return this.twins.get(path) ?? path;
+    return [...this.twins].find(([f]) => f.path === path)?.[1].path ?? path;
   }
 
   // A file's entries, or null when it can't be read.
-  entries(f: Pick<Rotated, "path">): Entries | null {
-    if (!this.read.has(f.path)) {
+  entries({ path }: Pick<Rotated, "path">): Entries | null {
+    if (!this.read.has(path)) {
       let e: Entries | null = null;
       try {
-        e = atOnce(entriesOf(f.path, true)).hashes;
+        e = atOnce(entriesOf(path, true)).hashes;
       } catch {
         /* packed in another way, or not ours to read */
       }
-      this.read.set(f.path, e);
+      this.read.set(path, e);
     }
-    return this.read.get(f.path)!;
+    return this.read.get(path)!;
   }
 
-  private empty(f: Pick<Rotated, "path">): boolean {
-    return this.entries(f)?.length === 0;
+  private begins(f: Pick<Rotated, "path">, part: HashList): boolean {
+    const e = part.length === 0 ? null : this.entries(f);
+    return part.length === 0 || (e !== null && beginsWith(e, part));
   }
 
-  isPart(f: Pick<Rotated, "path">, i: number): boolean {
+  // Whether a file is one that was set apart, with more lines or, under another ID, without.
+  private isApart(f: Rotated, a: SetApart): boolean {
+    if (a.sum === "") return f.id === a.id || (f.size === a.size && String(f.mtime) === a.time);
     const e = this.entries(f);
-    const { from, to } = this.parts[i]!;
-    return e?.length === to - from && this.beginsLike(f, this.parts[i]!);
+    if (a.entries === 0) return e?.length === 0; // with lines it can be any file
+    if (e === null || e.length < a.entries || sumOf(e.slice(0, a.entries)) !== a.sum) return false;
+    return (isOwn(f.id) && f.id === a.id) || (e.length === a.entries && (this.on.since === 0n || latest(f) < this.on.since || isAt(f.mtime, a.time) || this.tells(e, { self: f, most: 0 })));
   }
 
-  // Whether a file can be the one that was read last.
-  begins(f: Pick<Rotated, "path">): boolean {
-    if (this.current.length === 0) return !this.empty(f);
-    return atOnce(startsWith(f.path, this.current, (e) => this.asNext(e))) !== null;
+  // What is on record of a file, for certain.
+  recordOf(path: string): ReadFile | undefined {
+    const f = this.files.find((g) => g.path === path);
+    return f === undefined ? undefined : this.own.get(f);
   }
 
-  // Whether it is a part on record to which lines were added after it was read. Not when that
-  // part is there as it was: then this file only begins like it.
-  private isLate(f: Pick<Rotated, "path">, i: number): boolean {
-    return this.beginsLike(f, this.parts[i]!) && !this.isPart(f, i) && !this.files.some((g) => g.path !== f.path && this.isPart(g, i));
-  }
-
-  // The newest part before number `end` that this file can be; -1 for none.
-  private partOf(f: Pick<Rotated, "path">, end = this.parts.length): number {
-    const own = this.recordOf(f);
-    let i = end - 1;
-    while (i >= 0 && (own !== null ? this.parts[i] !== own : this.isHeld(i) || (!this.isPart(f, i) && !this.isLate(f, i)))) i--;
-    return i;
-  }
-
-  // Finds these files, oldest first, among the parts on record before number `end`. `odd`: one
-  // that isn't there is newer than one that is.
-  private find(files: readonly Rotated[], end: number): { known: Rotated[]; end: number; extra: number; odd: boolean } {
-    const known: Rotated[] = [];
-    let extra = 0;
-    let odd = false;
-    for (const f of [...files].reverse()) {
-      if (this.empty(f)) continue;
-      const i = this.entries(f) === null ? end - 1 : this.partOf(f, end);
-      if (i < 0) {
-        extra++;
-        continue;
+  // Whether nobody can have said this again: one of these entries, from number `from` on, stands no more than
+  // `most` times in the record, in `rest` of the file at the log's path and in the others that nothing explains,
+  // but for `self` and copies of that one.
+  private tells(e: HashList, { self, most = 1, from = 0, rest = this.rest }: { self?: Rotated; most?: number; from?: number; rest?: HashList } = {}): boolean {
+    const times = new Map<string, number>();
+    for (let i = from; i < e.length; i++) times.set(e.at(i).toString("latin1"), 0);
+    const count = (l: HashList): void => {
+      for (let i = 0; i < l.length; i++) {
+        const h = l.at(i).toString("latin1");
+        const n = times.get(h);
+        if (n !== undefined) times.set(h, n + 1);
       }
-      odd ||= extra > 0;
-      if (this.isLate(f, i)) extra++;
-      known.unshift(f);
-      end = i;
-    }
-    return { known, end, extra, odd };
-  }
-
-  private readingOf({ fresh, before, others, byId, turned, against }: Candidate): Reading & { odd: boolean; turned: boolean; against: boolean } {
-    const own = this.find(before, this.parts.length);
-    const known = [...own.known];
-    let { end } = own;
-    for (const o of others) {
-      const more = this.find(o, end);
-      known.unshift(...more.known);
-      if (more.known.length > 0) end = more.end;
-    }
-    return { fresh, known, missing: this.parts.length - known.length, extra: own.extra, odd: own.odd, byId, turned, against };
-  }
-
-  // Files whose names were made in the same way, in one folder, oldest first. Of two with one
-  // number or date that say the same, one: `read`, the file that was read last, if it is one.
-  private families(read: Rotated | undefined): Rotated[][] {
-    const out = new Map<string, Rotated[]>();
-    for (const f of this.files) {
-      const key = `${dirname(f.path)}\n${f.name.how}`;
-      const all = out.get(key) ?? [];
-      const twin = all.find((g) => g.name.number === f.name.number && g.name.date === f.name.date);
-      if (twin === undefined || !this.alike([twin], [f])) all.push(f);
-      else if (f === read) all[all.indexOf(twin)] = f;
-      out.set(key, all);
-    }
-    // Two names that were made in different ways don't say which file is older.
-    return [...out.values()].map((l) => l.sort(byAge)).sort((a, b) => Number(surelyOurs(b[0]!)) - Number(surelyOurs(a[0]!)));
-  }
-
-  private alike(a: readonly Rotated[], b: readonly Rotated[]): boolean {
-    return a.length === b.length && a.every((f, i) => f.path === b[i]!.path || this.same(f, b[i]!));
-  }
-
-  private same(f: Rotated, g: Rotated): boolean {
-    const [a, b] = [this.entries(f), this.entries(g)];
-    return a !== null && b !== null && a.length === b.length && a.bytes.equals(b.bytes);
-  }
-
-  // Whether all that a file says is on record. One that says more than an older file did can be a
-  // new one that begins alike.
-  private isKnown(f: Rotated): boolean {
-    return this.onRecordAs(f.path)?.late === false;
-  }
-
-  // The same, in a log in which what it says stands nowhere else.
-  private isSurelyKnown(f: Rotated): boolean {
-    return this.isKnown(f) && !this.repeats(this.entries(f)!, new HashList(), [f]);
-  }
-
-  // Whether a file isn't on record, or more files say this than there are on record.
-  isNew(f: Rotated): boolean {
-    if (this.entries(f) === null || this.recordOf(f) !== null) return false;
-    return !this.isKnown(f) || this.files.filter((g) => this.alike([f], [g])).length > this.parts.filter((_, i) => this.isPart(f, i)).length;
-  }
-
-  // Whether a file isn't on record though it was written since the record was, or can't be read.
-  missed(f: Rotated): boolean {
-    return this.wasSince(f) && (this.entries(f) === null || this.isNew(f));
-  }
-
-  // The file into which the one that was read last was packed, written last at `at`.
-  packedAt(at: bigint): Rotated | undefined {
-    return this.files.find((f) => f.path.endsWith(".gz") && isAt(f, at) && this.entries(f) !== null && this.asNext(this.entries(f)!).bytes.equals(this.current.bytes));
-  }
-
-  // The file that was read last, made at `born` (0 when that isn't known) and written last at `at`: `last`,
-  // or what it was packed into. And whether another file came after it, by its name, or by its time where
-  // the names run the other way. Its program can have written to it long after the next one was made.
-  since(last: Rotated | undefined, at: bigint, born: bigint): { read: Rotated | undefined; missed: boolean } {
-    // By its name also when the clock was set back in between. A number may count the other way, and
-    // then a later one is an older file, on record.
-    const named = (f: Rotated): boolean => last !== undefined && f.name.how === last.name.how && dirname(f.path) === dirname(last.path) && later(f, last) && (f.name.number < 0 || this.isNew(f));
-    const fresh = this.files.filter((f) => f === last || ((latest(f) >= at || (born > 0n && earliest(f) >= born) || named(f)) && !this.empty(f) && this.recordOf(f) === null)).sort(byAge);
-    const says = (f: Rotated): boolean => this.entries(f) !== null && this.asNext(this.entries(f)!).bytes.equals(this.current.bytes);
-    const read = last ?? fresh.find(says);
-    const how = (f: Rotated): string => `${dirname(f.path)}\n${f.name.how}`;
-    // Where the first number is the newest file's, the one read last has that: then one that was packed in a
-    // tick is an older file. Not when each file is packed at once and what it says is on record nowhere.
-    const missed = fresh.some((f) => f !== read && (read === undefined || (how(f) === how(read) && (later(f, read) || timeKept(f) || (inATick(f) && (read.name.number > 1 ? !this.isSurelyKnown(f) : read.path.endsWith(".gz") && !this.isKnown(f)))))));
-    return { read, missed };
-  }
-
-  // `now`: the entries of the file at the log's path, or null when that one was emptied, so
-  // that it can't go on from the record. `sameFile`: it is the file that was read last. `last`
-  // and `seen`: the IDs of that one, and of those seen after it. `since`: when the record was
-  // written last. The likeliest first.
-  *readings(now: Entries | null, sameFile: boolean, last: string | null, seen: readonly string[], since: bigint): Work<Reading[]> {
-    this.seenAt = since;
-    const seg = this.current;
-    const rest = now === null ? new HashList() : this.asNext(now);
-    const goesOn = now !== null && rest.sameUpTo(seg) === seg.length;
-    // Where a file system doesn't say when a file was made, its number may have been another's.
-    const byId = this.files.find((f) => f.id === last && (seg.length > 0 ? this.begins(f) : !f.id.endsWith(".0")));
-    const families = this.families(byId);
-    let all: Candidate[] = [];
-    // Whether it takes in the files that were seen at the log's path after the last one.
-    const hasSeen = ({ fresh }: Pick<Reading, "fresh">): boolean => seen.every((id) => !this.files.some((f) => f.id === id && !this.empty(f)) || fresh.some((f) => f.id === id));
-    const [first = [], ...further] = families;
-    if (byId === undefined && goesOn) for (const before of (first[0]?.name.number ?? -1) >= 0 ? [first, [...first].reverse()] : [first]) all.push({ fresh: [], before, others: further, byId: false, turned: before !== first, against: false });
-    for (const f of families) {
-      const others = families.filter((x) => x !== f);
-      const from = (files: readonly Rotated[], turned: boolean, against: boolean): Candidate[] =>
-        files.flatMap((x, at) => {
-          if (byId === undefined ? this.recordOf(x) !== null || !this.begins(x) : x !== byId) return [];
-          const fresh = files.slice(at).filter((y) => !this.empty(y) && (y === byId || this.recordOf(y) === null));
-          return [{ fresh, before: files.slice(0, at), others, byId: byId !== undefined && fresh[0] === byId, turned, against }];
-        });
-      const usual = from(f, false, false);
-      yield;
-      // Some programs give the newest file the highest number. Then the times fall.
-      const rise = f.every((x, i) => i === 0 || latest(x) >= f[i - 1]!.mtime);
-      // So they do when one written since would have to be older than the record, or one to take
-      // in wasn't written since.
-      const late = usual.some((c) => c.before.some((x) => latest(x) >= since && !this.empty(x) && this.recordOf(x) === null && (!this.isKnown(x) || this.wasSince(x))) || c.fresh.some((x) => x !== f[c.before.length] && latest(x) < since));
-      const turned = f.length > 1 && f[0]!.name.number >= 0 && (!rise || late || !usual.some(hasSeen) || usual.some((c) => c.fresh.some((x) => x !== f[c.before.length]))) ? from([...f].reverse(), true, rise && !late && !usual.some((c) => c.fresh.length > 1)).filter((c) => late || !usual.some(hasSeen) || c.fresh.length < 2 || c.fresh.every((x, i) => i === 0 || !wrongWay(c.fresh[i - 1]!, x))) : [];
-      // Without any entry to go by, a name inside which a number stands may be another log's.
-      if (byId === undefined && seg.length === 0 && !surelyOurs(f[0]!) && f[0]!.name.number >= 0 && !f.some((x) => latest(x) >= since) && !f.some((x) => this.parts.some((_, i) => this.isPart(x, i)))) continue;
-      all.push(...usual, ...turned);
-    }
-    if (all.some(hasSeen)) all = all.filter(hasSeen);
-    if (seg.length > 0 && all.every((c) => c.fresh.length === 0 || all.length === 1)) return all.slice(0, 1).map((c) => (c.fresh.length > 1 ? this.readingOf(c) : { fresh: c.fresh, known: [], missing: 0, extra: 0, byId: c.byId }));
-
-    let left = all.map((c) => this.readingOf(c));
-    const least = Math.min(...left.filter((r) => !r.against).map((r) => r.missing));
-    left = left.filter((r) => !r.against || r.missing < least);
-    if (seg.length === 0 && left.some((r) => !r.odd)) left = left.filter((r) => !r.odd);
-    left = left.sort((a, b) => a.missing - b.missing || Number(a.turned) - Number(b.turned) || a.extra - b.extra).filter((r, i, l) => l.findIndex((q) => q.fresh.length === r.fresh.length && q.fresh.every((f, k) => f === r.fresh[k])) === i);
-    // One for which every file on record is still there comes before those for which some are gone,
-    // unless these take in what was written since: many rotations delete the oldest file. In a
-    // copy made elsewhere the times say nothing.
-    if (left[0]?.missing === 0) left = left.filter((r) => r.missing === 0 || (this.on.here && r.fresh.some((f) => f !== byId && (latest(f) >= since || (goesOn && !r.turned && this.asLast(f))))));
-    // What is on record is new again, or stands in the file and in its copy, only in a log that
-    // says things twice.
-    const more = goesOn ? rest.slice(seg.length) : rest;
-    const again = (r: Reading): boolean =>
-      left.some((q) => {
-        const f = r.fresh.find((x) => q.known.some((y) => y.path === x.path) && this.isKnown(x) && !this.wasSince(x));
-        return f !== undefined && !this.repeats(this.entries(f)!, more, q.known);
-      });
-    const copy = (r: Reading): boolean => sameFile && goesOn && seg.length > 0 && r.fresh.length > 0 && !this.repeats(seg, more, this.files.filter((f) => rest.sameUpTo(this.entries(f) ?? seg) === this.entries(f)?.length));
-    const some = left.filter((r) => !again(r) && !copy(r));
-    if (some.length > 0) left = some;
-    // Copies of one file: the one that was written last.
-    return left.length > 1 && left.every((r) => r.fresh.length === 1 && this.alike(r.fresh, left[0]!.fresh)) ? [left.reduce((a, b) => (b.fresh[0]!.mtime > a.fresh[0]!.mtime ? b : a))] : left;
-  }
-
-  // Whether each of these entries that is on record stands twice there, in `further` and in the files
-  // beside the log but for some.
-  private repeats(these: HashList, further: HashList, but: readonly Pick<Rotated, "path">[]): boolean {
-    const wanted = new Map<string, number>();
-    const mine = new Set<string>();
-    each(these, (h) => mine.add(h));
-    const count = (h: string): void => void (wanted.has(h) && wanted.set(h, wanted.get(h)! + 1));
-    each(this.on.contents(0, this.on.size), (h) => void (mine.has(h) && wanted.set(h, (wanted.get(h) ?? 0) + 1)));
-    each(further, count);
-    for (const f of this.files) if (!but.some((k) => k.path === f.path)) each(this.entries(f) === null ? new HashList() : this.asNext(this.entries(f)!), count);
-    return [...wanted.values()].every((n) => n > 1);
-  }
-
-  // How many of these files, which somebody named oldest first and of which `recordOf` says nothing, are on
-  // record: they are the last ones there whose own file isn't, and the next one goes on from the entries
-  // read last. Undefined when none fits, null when it isn't certain.
-  placeOf(paths: readonly string[], now: Entries | null): number | null | undefined {
-    const { start } = this.on;
-    const parts = this.parts.map((_, i) => i).filter((i) => !this.isHeld(i));
-    const seg = this.current;
-    const files = paths.map((path) => ({ path }));
-    const goesOn = (e: Entries | null | undefined): boolean => e != null && this.asNext(e).sameUpTo(seg) === seg.length;
-    const fit: number[] = [];
-    for (let n = Math.min(files.length, parts.length); n >= 0; n--) {
-      if (goesOn(n === files.length ? now : this.entries(files[n]!)) && files.slice(0, n).every((f, i) => this.isPart(f, parts[parts.length - n + i]!))) fit.push(n);
-    }
-    const most = fit[0];
-    if (most === undefined) return undefined;
-    const further = goesOn(now) ? now!.slice(seg.length) : (now ?? new HashList());
-    const twice = (f: Pick<Rotated, "path">): boolean => this.repeats(this.entries(f)!, further, [f]);
-    // One to take in that says what is on record, in a log that says nothing twice. The first
-    // may say what an older file said at its start, and be the file read last all the same.
-    const taken = (f: Pick<Rotated, "path">, i: number): boolean => {
-      const on = this.onRecordAs(f.path);
-      return on !== null && !(i === 0 && on.late && seg.length > on.to - on.from + 1) && !twice(f);
     };
-    const fits = fit.filter((n) => this.inTime(paths, n));
-    if (fit.length > 1 && fits.length === 1) return fits[0];
-    if (files.slice(most).some(taken)) return null;
+    count(this.on.contents(0, this.on.size));
+    count(rest);
+    for (const f of this.open ?? this.files) if (f !== self && !this.own.has(f) && !beginsWith(this.now.entries, this.entries(f) ?? new HashList())) count(this.entries(f) ?? new HashList());
+    return [...times.values()].some((n) => n <= most);
+  }
+
+  // Whether these entries stand on record from there on.
+  private isIn(e: HashList, from: number): boolean {
+    return from + e.length <= this.on.size && this.on.contents(from, from + e.length).bytes.equals(e.bytes);
+  }
+
+  // Whether a file can be the one read last, going by the same.
+  private wasWritten = (f: Rotated): boolean => this.current.length > 0 && this.begins(f, this.current) && (this.on.written === undefined || latest(f) >= BigInt(this.on.written));
+
+  // Before that, nothing can have been copied from the file read last.
+  private get began(): bigint {
+    const [born, written] = [bornAt(this.now.id), BigInt(this.on.written ?? 0)];
+    return born < written ? born : written;
+  }
+
+  private maybeLast = (f: Rotated): boolean => this.last === undefined && !this.atLast && this.wasWritten(f);
+
+  // Whether a file can be this part, going by what it says and by its time. In a copy of the private folder
+  // times say nothing.
+  private canBe(f: Rotated, r: ReadFile): boolean {
+    const e = this.entries(f);
+    if (e === null || !beginsWith(e, this.contents(r))) return false;
+    if (this.on.since === 0n) return true;
+    if (isOwn(f.id) && isOwn(r.id) && bornAt(f.id) < bornAt(r.id)) return false; // made before what it would be made from
+    return !keepsTime(f) || (latest(f) >= BigInt(r.time) && (e.length > lengthOf(r) || f.mtime <= BigInt(r.time) + BESIDE));
+  }
+
+  // Whether an unexplained file is a copy: of the file at the log's path while that is still the same one, or of one
+  // on record, by its time. In a copy of the log times say nothing: there only what nobody can have said again does.
+  private isCopy(f: Rotated, e: HashList, stays: boolean, exact: (r: ReadFile) => boolean, late: (r: ReadFile) => boolean): boolean {
+    const known = this.on.since > 0n;
+    const told = this.tells(e, { self: f, from: 1, rest: new HashList() });
+    if (this.atLast && stays && beginsWith(this.now.entries, e) && (told || (known && latest(f) >= this.began && bornAt(f.id) >= this.began && !this.parts.some(late)))) return true;
+    const old = known ? latest(f) < this.on.since && !this.maybeLast(f) : told;
+    return this.parts.some((r) => (known && exact(r)) || (old && e.length <= lengthOf(r) && this.isIn(e, r.from)));
+  }
+
+  // What the files are of which nothing else tells it, by what they say, when these are taken in.
+  // `older`: by their names, those were rotated before the one read last. `known`: the part on record, or null
+  // for a copy of what is.
+  explain(fresh: readonly Rotated[], older: readonly Rotated[] = []): { known: Map<Rotated, ReadFile | null>; left: Left[] } {
+    const known = new Map<Rotated, ReadFile | null>();
+    const held = new Set(this.held);
+    const take = (f: Rotated, is: (r: ReadFile) => boolean): ReadFile | undefined => {
+      const r = newest(this.parts, (x) => !held.has(x) && is(x));
+      if (r !== undefined) known.set(f, r), held.add(r);
+      return r;
+    };
+    const more: Rotated[] = [];
+    const exact = (f: Rotated, r: ReadFile): boolean => this.entries(f)?.length === lengthOf(r) && (this.canBe(f, r) || (older.includes(f) && this.begins(f, this.contents(r))));
+    for (const f of this.open.filter((x) => !fresh.includes(x) && this.ours.has(this.family(x)))) {
+      const e = this.isNext(f) ? null : this.entries(f);
+      if (e !== null && take(f, (r) => exact(f, r)) !== undefined) continue;
+      if (e !== null && this.isCopy(f, e, fresh.length === 0, (r) => exact(f, r), (r) => !held.has(r) && this.canBe(f, r))) known.set(f, null);
+      else more.push(f);
+    }
+    const left: Left[] = [];
+    for (const f of more) {
+      const e = this.entries(f);
+      const r = this.isNext(f) ? undefined : take(f, (x) => e === null || (this.canBe(f, x) && (!this.isOther(f) || this.tells(this.contents(x), { self: f, from: 1 }))));
+      const after = r === undefined ? 0 : lengthOf(r);
+      const as = r !== undefined || e === null || this.isNext(f) ? undefined : newest(this.parts, (x) => !held.has(x) && e.length === lengthOf(x) && this.begins(f, this.contents(x)));
+      if (e !== null) left.push({ file: f, lines: e.length - after, after, apart: false, as });
+      else if (r === undefined) left.push({ file: f, lines: 0, after: 0, apart: false });
+    }
+    for (const [f, after, apart] of [...[...this.own].map(([f, r]) => [f, lengthOf(r), false] as const), ...[...this.apart].map(([f, a]) => [f, a.entries, true] as const)]) {
+      if (!this.ours.has(this.family(f)) || [...this.on.read, ...this.on.apart].some((r) => unchanged(f, r))) continue;
+      const lines = (this.entries(f)?.length ?? after) - after;
+      if (lines > 0) left.push({ file: f, lines, after, apart });
+    }
+    return { known, left };
+  }
+
+  // Whether a file with more lines than a part is no older one that they were added to, unless it says what only that
+  // one can: made and written since, and not by a packer.
+  private isOther = (f: Rotated): boolean => this.on.since > 0n && !f.path.endsWith(".gz") && bornAt(f.id) >= this.on.since && this.isNew(f);
+
+  // Whether a file can hold lines that aren't on record, all of them.
+  private isNew = (f: Rotated): boolean => this.entries(f) !== null && (this.isNext(f) || latest(f) >= this.on.since);
+
+  // The files that nothing explains for certain. The one read last is known by its ID then.
+  get strangers(): Rotated[] {
+    return [...this.open, ...(this.last !== undefined && this.last.size > 0 && this.last.id !== this.on.file ? [this.last] : [])].filter((f) => this.ours.has(this.family(f)));
+  }
+
+  // Whether the file read last is here, under an older file's name.
+  get hasLast(): boolean {
+    return this.last !== undefined && this.last.size > 0;
+  }
+
+  // The ways in which the files go on from the record. None: nothing here does.
+  readings(): Reading[] {
+    const all: (Reading & { left: Left[]; sure: boolean })[] = [];
+    const empty = this.current.length === 0;
+    // One that is a copy of the file read last, or that file, emptied since.
+    const canBeLast = (f: Rotated): boolean => (!this.atLast || (bornAt(f.id) >= this.on.since && (empty || !this.tells(this.current)))) && (empty ? this.isNew(f) : this.wasWritten(f));
+    const { last } = this;
+    if (this.goesOn && last === undefined) all.push({ fresh: [], files: [], byId: this.atLast, left: this.explain([]).left, sure: this.atLast || (!empty && this.tells(this.current)) });
+    for (const [name, up] of this.families) {
+      // Without any entry to go by, a name inside which a number stands may be another log's.
+      if (!this.ours.has(name) && !up.some((f) => latest(f) >= this.on.since)) continue;
+      // Some programs give the newest file the highest number.
+      for (const files of up[0]!.name.number >= 0 && up.length > 1 ? [up, [...up].reverse()] : [up]) {
+        for (const [i, x] of files.entries()) {
+          if (x !== last && ((last !== undefined && !empty) || !this.open.includes(x) || this.entries(x) === null || !canBeLast(x))) continue;
+          const after = files.slice(i + 1);
+          const fresh = [x, ...after.filter((f) => this.open.includes(f) || (f === last && f.size > 0))];
+          // None of these is on record or was missed, and none that was seen after the one read last is left out.
+          if (after.some((f) => this.own.has(f) && lengthOf(this.own.get(f)!) > 0) || fresh.slice(1).some((f) => f !== last && !this.isNew(f))) continue;
+          if ([...this.open, ...(last !== undefined && last.size > 0 ? [last] : [])].some((f) => (f === last || this.on.next.includes(f.id)) && !fresh.includes(f))) continue;
+          const older = files.slice(0, i);
+          const { left } = this.explain(fresh, older);
+          const sure = (x === last || older.some((f) => this.held.has(this.own.get(f)!)) || x.name.number < 0 || files.length === 1) && left.every((l) => older.includes(l.file));
+          const same = all.find((r) => r.fresh.length === fresh.length && r.fresh.every((f, k) => f === fresh[k]));
+          if (same === undefined) all.push({ fresh, files: [x, ...after.filter((f) => fresh.includes(f) || (f.size === 0 && !this.own.has(f)))], byId: x === last, left, sure });
+          else same.sure ||= sure;
+        }
+      }
+    }
+    // Deleted, before anybody saw the files that came after it.
+    if (all.length === 0 && !this.goesOn && last === undefined && this.on.since > 0n && this.open.some((f) => this.ours.has(this.family(f)))) {
+      for (const [name, up] of this.families) {
+        const fresh = up.filter((f) => this.open.includes(f));
+        if (this.ours.has(name) && fresh.length > 0 && fresh.every(this.isNew)) all.push({ fresh, files: fresh, byId: false, gone: true, left: this.explain(fresh).left, sure: false });
+      }
+    }
+    const clean = all.filter((r) => r.left.every((l) => l.after > 0));
+    const some = clean.length > 0 ? clean : all.filter((r) => r.sure);
+    // Copies of one file: the one that was written last.
+    const says = (r: Reading): Buffer | undefined => (r.fresh.length === 1 ? this.entries(r.fresh[0]!)!.bytes : undefined);
+    if (some.length > 1 && some.every((r) => says(r)?.equals(says(some[0]!) ?? Buffer.alloc(0)))) return [some.reduce((a, b) => (b.fresh[0]!.mtime > a.fresh[0]!.mtime ? b : a))];
+    return some;
+  }
+
+  // How many of these files, which somebody named oldest first, are on record already, when `recordOf` says
+  // nothing of any: the next one goes on from the entries read last. Undefined when none fits, null when
+  // that isn't certain. Named as one of the readings, they are what that says, unless this is a copy of the
+  // log: there no time says which of them are on record.
+  named(paths: readonly string[], readings: readonly Reading[]): number | null | undefined {
+    if (this.on.since > 0n && readings.some((r) => r.fresh.length === paths.length && r.fresh.every((f, i) => f.path === paths[i]))) return 0;
+    const parts = this.parts.filter((r) => !this.held.has(r));
+    const at = this.last === undefined || this.last.size === 0 ? -1 : paths.indexOf(this.last.path);
+    const isPart = (path: string, r: ReadFile): boolean => this.entries({ path })?.length === lengthOf(r) && this.isIn(this.entries({ path })!, r.from);
+    const canBeNew = (path: string): boolean => {
+      const f = this.files.find((g) => g.path === path);
+      return f === undefined || f === this.last || this.isNew(f);
+    };
+    const fit: number[] = [];
+    for (let n = Math.min(paths.length, parts.length); n >= 0; n--) {
+      const goesOn = n === paths.length ? this.goesOn : this.begins({ path: paths[n]! }, this.current);
+      if ((at < 0 || at === n) && goesOn && paths.slice(0, n).every((p, i) => isPart(p, parts[parts.length - n + i]!)) && paths.slice(n + (this.current.length > 0 ? 1 : 0)).every(canBeNew)) fit.push(n);
+    }
+    // Who names files has one that is new.
+    if (fit.length > 1 && fit[0] === paths.length) fit.shift();
     // All files from entry 1 on, and more: only one place is left for each.
-    if (fit.length === 1 || (most === parts.length && most < files.length && (this.parts[0]?.from ?? start) === 0)) return most;
-    return files.slice(fit.at(-1), most).some(twice) ? null : most;
+    if (fit.length > 1 && fit[0] === parts.length && fit[0] < paths.length && (this.parts[0]?.from ?? this.on.start) === 0) return fit[0];
+    return fit.length > 1 ? null : fit[0];
   }
 
-  // Whether a file was written after the record was, as far as its time can say that.
-  private wasSince(f: Rotated): boolean {
-    return this.on.here && this.seenAt > 0n && (timeKept(f) || inATick(f)) && latest(f) >= this.seenAt;
+  // The files here that these leave out, though they can hold lines that aren't on record.
+  leftOut(fresh: readonly Rotated[]): Rotated[] {
+    const { last } = this;
+    return [...this.explain(fresh).left.filter((l) => l.after === 0).map((l) => l.file), ...(last !== undefined && last.size > 0 && !fresh.includes(last) ? [last] : [])].sort(byAge);
   }
 
-  // Whether a file was written last when the current one was, before the record was written.
-  private asLast(f: Rotated): boolean {
-    const { written } = this.on;
-    return written !== undefined && earliest(f) <= written && latest(f) >= written;
+  // Copies of the log's newest file that were made since. It can also have been emptied after that.
+  get copies(): Rotated[] {
+    return [...this.explain([]).known].flatMap(([f, r]) => (r === null && this.on.since > 0n && bornAt(f.id) >= this.on.since ? [f] : [])).sort(byAge);
   }
 
-  // Whether the files' times allow that the first `n` of these are on record, and that the next one
-  // is the file read last. False when they say nothing.
-  private inTime(paths: readonly string[], n: number): boolean {
-    const files = paths.map((p) => this.files.find((f) => f.path === p));
-    return this.on.here && this.on.written !== undefined && files.every((f, i) => {
-      if (f === undefined || !timeKept(f)) return false;
-      const after = latest(f) >= this.seenAt;
-      return i < n ? earliest(f) <= this.seenAt && !(this.on.alone && f.mtime === this.on.written) : i === n ? this.asLast(f) || after : after;
-    });
+  // Which part of the record the file at the log's path is, when nothing of it is on record by its ID: one whose
+  // own file is gone, such as after a rotation that somebody took back with a copy. Null when it could also
+  // be a new file that begins the same.
+  cameBack(): ReadFile | null | undefined {
+    const { entries: now, time, id } = this.now;
+    if (this.current.length > 0 || now.length === 0) return undefined;
+    // The log was rotated since when the empty file after that one, or one that nothing is known of, is among the older ones.
+    const rotated = (this.lastSeen !== undefined && this.lastSeen.id !== id) || this.files.some((f) => !this.own.has(f) && !this.apart.has(f));
+    for (const [i, r] of [...this.parts].reverse().entries()) {
+      if (this.held.has(r) || this.open.some((f) => this.begins(f, this.contents(r)))) continue;
+      const same = now.sameUpTo(this.contents(r));
+      if (same < Math.min(now.length, lengthOf(r))) continue;
+      if (isAt(time, r.time) && same === lengthOf(r)) return r;
+      if (rotated) continue;
+      // Programs begin each file with the same line.
+      if (this.tells(now.slice(0, same), { from: 1, rest: now.slice(same) })) return r;
+      if (i === 0 && same === lengthOf(r) && r === this.on.read.at(-1)) return null;
+    }
+    return undefined;
   }
 
-  // Which entries a file holds that is on record, with more behind them or without.
-  onRecordAs(path: string): { from: number; to: number; late: boolean } | null {
-    const part = this.recordOf({ path }) ?? this.parts[this.partOf({ path })];
-    return part === undefined || part.apart === true ? null : { from: part.from + 1, to: part.to, late: this.entries({ path })!.length > part.to - part.from };
+  // What is known of each file now, to be kept: nothing has to be found out again as long as it stays so.
+  settled(): Pick<Place, "read" | "apart" | "names"> {
+    const { known } = this.explain([]);
+    const read = new Map(this.on.read.map((r) => [r, r]));
+    const apart = new Map(this.on.apart.map((a) => [a.id, a]));
+    const more = (f: Rotated, than: number): boolean => (this.entries(f)?.length ?? than) > than;
+    for (const [f, r] of [...this.own, ...known]) {
+      if (r === null) apart.set(f.id, setApart(f, this.entries(f)));
+      // One that holds more than what is on record of it is looked at again each time.
+      else if (!unchanged(f, r)) read.set(r, { ...r, ...seenAs(f), ...(more(f, lengthOf(r)) ? { size: 0 } : {}) });
+    }
+    for (const [f, a] of this.apart) if (!unchanged(f, a)) apart.delete(a.id), apart.set(f.id, { ...a, ...seenAs(f), ...(more(f, a.entries) ? { size: 0 } : {}) });
+    for (const [f, plain] of this.twins) if (this.entries(f) !== null && (this.own.has(plain) || known.has(plain) || this.apart.has(plain))) apart.set(f.id, setApart(f, this.entries(f)));
+    // Empty ones that nobody saw at the log's path: what they still get came before what is next.
+    const empty = this.files.filter((f) => this.ours.has(this.family(f)) && f !== this.last && !this.own.has(f) && !this.apart.has(f) && !this.twins.has(f) && this.entries(f)?.length === 0).sort(byAge);
+    return { read: [...read.values(), ...empty.map((f) => ({ ...seenAs(f), from: this.on.start, to: this.on.start }))], apart: [...apart.values()].slice(-1000), names: [...new Set([...this.on.names, ...[...this.own.keys(), ...[...known].flatMap(([f, r]) => (r === null ? [] : [f]))].map(this.family)])] };
   }
+}
+
+const seenAs = (f: Rotated): Pick<ReadFile, "id" | "time" | "size"> => ({ id: f.id, time: String(f.mtime), size: f.size });
+export const setApart = (f: Rotated, e: HashList | null): SetApart => ({ ...seenAs(f), entries: e?.length ?? 0, sum: e === null ? "" : sumOf(e) });
+
+// Of lines that came to an older file when the entries after it were on record already.
+export const lateText = (file: string, path: string, after?: number): string =>
+  `Lines were still written to ${file} after the log had moved on. They have no receipts, and a check of all files reads CHANGED from there. Move them${after === undefined ? "" : `, all but the first ${after === 1 ? "line" : `${after} lines`} of that file,`} from there to the end of ${quoted(basename(path))}: then they get theirs. Make the program reopen its log at rotation.`;
+
+const lines = (n: number): string => (n === 1 ? "1 line" : `${n} lines`);
+function leftText({ file, lines: n, after, apart, as }: Left, path: string, was: boolean): string {
+  const name = quoted(basename(file.path));
+  const elsewhere = "If that file isn't part of the log, move it to another folder.";
+  if (n === 0) return `${name} can't be read here, so nobody knows whether what it holds is on record. Unpack it, or pack it with gzip. ${elsewhere}`;
+  if (after > 0 && !apart) return lateText(name, path, after);
+  if (as !== undefined) return `${name} says what is on record as ${n === 1 ? `entry ${as.to}` : `entries ${as.from + 1} to ${as.to}`}, of a file that isn't there, and has another time. If it is that file, move it to another folder: all of it is on record. If ${n === 1 ? "this line" : "these lines"} came again, move ${n === 1 ? "it" : "them"} from there to the end of ${quoted(basename(path))}.`;
+  return `${name} holds ${lines(n)} that ${n === 1 ? "isn't" : "aren't"} on record${apart ? `, behind the first ${after === 1 ? "line" : lines(after)}: that file isn't part of the record, and ${n === 1 ? "this line came" : "these came"} since it began` : ""}.${was ? " It was on record with other lines: if it was changed since, put it back as it was." : ""} If ${n === 1 ? "it belongs" : "they belong"} to the log, move ${n === 1 ? "it" : "them"} from there to the end of ${quoted(basename(path))}. ${elsewhere}`;
+}
+
+// The only place that says whether everything is on record: every line in every file that by its name belongs
+// to the log, but for what was set apart and is as it was. Empty when it is; else what isn't, file by file.
+export function leftOver(path: string): string[] {
+  const dir = stateDirFor(path);
+  if (!hasState(dir)) return [];
+  const id = loadIdentity(dir);
+  const place = readPlace(dir, id);
+  if (place.file === null) return [];
+  const now = statSync(path, { bigint: true, throwIfNoEntry: false });
+  const size = keptEntries(dir);
+  const contents = (from: number, to: number): HashList => keptContents(dir, from, to);
+  const all = rotatedFiles(path);
+  const older = all.find((f) => f.id === place.file);
+  const files = all.filter((f) => f.ino !== now?.ino);
+  const beside = new Beside({ ...place, path, size, since: BigInt(place.since), contents }, files, { id: place.file, time: 0n, entries: contents(place.start, size) });
+  const { known, left } = beside.explain([]);
+  // Newer files wait for the one that is still being read.
+  const wait = now === undefined || fileId(now) !== place.file ? [...beside.strangers.filter((f) => (known.get(f) ?? null) === null && (older === undefined || later(f, older) || latest(f) >= BigInt(place.since))).map((f) => f.path), ...(now !== undefined && now.size > 0n ? [path] : [])] : [];
+  return [
+    ...left.filter((l) => !wait.includes(l.file.path)).map((l) => leftText(l, path, isOwn(l.file.id) && place.read.some((r) => r.id === l.file.id && lengthOf(r) > 0))),
+    ...(wait.length > 0 ? [`NOT ALL: the entries in ${wait.map((f) => quoted(basename(f))).join(", ")} aren't on record yet: ${between(older === undefined ? undefined : statSync(older.path, { throwIfNoEntry: false }))}. Run this again then.`] : []),
+  ];
+}
+
+// Why the entries of a new file wait for the one before it.
+export function between(older: Stats | undefined): string {
+  const heldBy = older === undefined ? null : writerOf(older);
+  return heldBy === null
+    ? "the log was rotated a moment ago, and its program may still write to the older file. What stands in the new one goes on record after that"
+    : `the log was rotated, and process ${heldBy} still has the older file open for writing. A line that it adds there comes before those in the new file, so none of these goes on record until it has reopened the log or ended`;
 }

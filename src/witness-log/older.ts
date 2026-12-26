@@ -135,7 +135,7 @@ export async function olderParts(path: string, how: Reading = { limits: false, a
   // Those that came after the last one on record.
   const last = out.get(newest.to > newest.from ? parts.length : parts.length - 1)?.f;
   const hows = new Set(found.map((x) => x.f.name.how));
-  const apart = new Set(place.read.filter((r) => r.apart === true).map((r) => r.id));
+  const apart = new Set(place.apart.map((r) => r.id));
   const others: string[] = [];
   for (const { f } of all) {
     if (apart.has(f.id) || !(surelyOurs(f) || hows.has(f.name.how))) continue;

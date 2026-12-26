@@ -99,9 +99,9 @@ describe.skipIf(process.platform === "win32")("a log whose name holds a false an
       await say([c]);
       writeFileSync(c, "a\nB\n");
       expect(await say([c])).toContain("CHANGED");
-      expect(await say(["successor", c, join(dir, "c", "n")], { overtaken: true })).toContain("NOT DONE");
       writeFileSync(c, "a\n");
       expect(await say([c])).toContain("SHORTER");
+      expect(await say(["successor", c, join(dir, "c", "n")], { overtaken: true })).toContain("NOT CLOSED");
       rmSync(stateDirFor(c), { recursive: true });
       expect(await say([c])).toContain("private folder");
       appendFileSync(proofFileFor(c), "{\n{}\n");

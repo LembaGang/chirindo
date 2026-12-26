@@ -205,11 +205,12 @@ describe("chirindo witness successor", () => {
       expect(half).toMatchObject({ code: 2, err: expect.stringContaining(`isn't finished, and a line put there now would cut it in two. If no program is writing it any more, end it and run this again: echo >> ${log}`) });
       appendFileSync(log, "\n");
       const r = await run(["successor", log, next], flags);
-      expect(r).toMatchObject({ code: 0, out: expect.stringContaining("signed with its recovery key, confirms that") });
+      // 5: two entries have no receipt.
+      expect(r).toMatchObject({ code: 5, out: expect.stringContaining("signed with its recovery key, confirms that") });
       expect(linesOf(log).slice(0, 4)).toEqual(["a", "b", "c", "d"]);
       expect(linesOf(log)).toHaveLength(5);
       expect((await linked()).confirmed).toBe(true);
-      expect((await run(["successor", log, next], flags)).code).toBe(0);
+      expect((await run(["successor", log, next], flags)).code).toBe(5);
       expect(linesOf(log)).toHaveLength(5);
       expect(await run(["successor", log, join(root, "logs", "agent-3.log")], flags)).toMatchObject({ code: 2, err: expect.stringContaining("names another successor already") });
     }, 20_000); // three runs, and each looks for 1.5 s whether something still writes the old log
