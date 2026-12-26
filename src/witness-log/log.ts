@@ -872,7 +872,9 @@ export class LogWriter {
     if (files.length > 0) for (const id of [...files.map((f) => f.id), this.id]) this.asNew.add(id);
     const all = agreed?.files.map((f) => f.path) ?? fresh;
     this.checkTwice(beside, [{ fresh: all.flatMap((p) => beside.files.find((f) => f.path === p) ?? []), byId: false, ...(agreed?.gone === true ? { gone: true } : {}) }]);
-    if (this.segment.length > 0 && this.place.file !== this.id && (all.length === 0 || agreed?.gone === true ? beside.isUnclear(readings) : beside.isUnclearAs(all[0]!))) this.unclear([]);
+    // Who names only empty ones says that the log was rotated since, and that the file read last is gone.
+    const only = all.length > 0 && all.every((f) => beside.entries({ path: f })?.length === 0);
+    if (this.segment.length > 0 && this.place.file !== this.id && (all.length === 0 || agreed?.gone === true ? beside.isUnclear(readings) && !only : beside.isUnclearAs(all[0]!))) this.unclear([]);
     if (all.length > 0) return yield* this.goOnWith(all, now, last, agreed?.gone);
     if (this.same(now) < this.segment.length) this.differs(now);
     yield* this.add(now.slice(this.segment.length));
