@@ -270,6 +270,6 @@ it.each([1, 2, 3, 4])("random honest logs, part %i", async (part) => {
 }, 120_000);
 
 // Each of these once lost lines, named lines that were on record, or asked what nobody can answer.
-it.each([803_008, 805_031, 805_057, 701_025, 900_175, 1_000_019, 1_020_046, 1_110_187, 1_120_008, 1_220_226, 2_104_100])("the log with seed %i", async (seed) => {
+it.each([803_008, 805_031, 805_057, 701_025, 900_175, 1_000_019, 1_020_046, 1_110_187, 1_120_008, 1_220_226, 2_104_100, 2_203_161])("the log with seed %i", async (seed) => {
   expect((await oneLog(seed, w, root)).wrong).toBeNull();
 }, 60_000);
