@@ -345,7 +345,7 @@ export class LogWriter {
   private next: { fd: number; ino: bigint; before: ReturnType<typeof fateOf>; at: number }[] = [];
   private unread: string[] = []; // files that came next and were packed before they could be read
   private behind = false; // the current file was an older one already when this began to read it
-  private strange = false; // files are there that nothing explains: they stay as new as they are now
+  private strange = true; // files are there that nothing explains: they stay as new as they are now
   private saved = 0; // entries on record when that was noted last
   private grace = ROTATE_GRACE_MS; // how long a file must be quiet before the next one is read
   private grewAt = 0; // when something was last added to the current file
@@ -822,7 +822,7 @@ export class LogWriter {
     const paths = named.filter((f) => !own.includes(f));
     const n = beside.named(paths, readings);
     const fresh = paths.slice(n ?? 0);
-    const agreed = readings.find((r) => r.fresh.length === fresh.length && r.fresh.every((f, i) => f.path === fresh[i]));
+    const agreed = readings.find((r) => r.fresh.filter((f) => f.size > 0).map((f) => f.path).join("\n") === fresh.join("\n")); // an empty one says nothing
     if (agreed === undefined) this.checkOrder(older);
     if (this.place.file === this.id && agreed === undefined && fresh.length > 0 && this.same(now) === this.segment.length) throw new WitnessLogError(EXIT.usage, `NOT DONE: the log's file is still the one that was read last, so nothing came between that ${quoted(basename(fresh[0]!))} could hold. Nothing was sent. Run it without --rotated.`);
     if (n === null) throw new Stuck(EXIT.usage, `NOT DONE: ${paths.map((f) => quoted(basename(f))).join(", ")}: what ${paths.length === 1 ? "it says" : "they say"} is on record in part, and it isn't certain which of it is new. Nothing was sent. Name every file that the log has had, from entry 1 on, oldest first, also one that isn't beside it any more.`, this.path);
@@ -834,7 +834,8 @@ export class LogWriter {
     const known = named.filter((f) => (own.includes(f) ? beside.entries({ path: f })!.length === lengthOf(beside.recordOf(f)!) : paths.indexOf(f) < (n ?? 0)));
     if (known.length > 0 && n !== undefined) this.onNotice(`${known.map((f) => quoted(basename(f))).join(", ")} ${known.length === 1 ? "is" : "are"} on record already, and nothing was added from ${known.length === 1 ? "it" : "them"}.`);
     if (files.length > 0) for (const id of [...files.map((f) => f.id), this.id]) this.asNew.add(id);
-    if (fresh.length > 0) return yield* this.goOnWith(fresh, now, last, agreed?.gone);
+    const all = agreed?.files.map((f) => f.path) ?? fresh;
+    if (all.length > 0) return yield* this.goOnWith(all, now, last, agreed?.gone);
     if (this.same(now) < this.segment.length) this.differs(now);
     yield* this.add(now.slice(this.segment.length));
   }

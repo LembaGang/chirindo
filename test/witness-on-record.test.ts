@@ -149,6 +149,43 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     closeSync(held);
     await all(log, 4);
   });
+  it("a late line that a run named is named again after the folder was copied and the log rotated", async () => {
+    const log = fresh();
+    writeFileSync(log, "ok\nok\n");
+    await run([log]);
+    rotate(log);
+    await all(log, 2);
+    rotate(log, "ok\n");
+    await all(log, 3);
+    appendFileSync(`${log}.1`, "ok\n");
+    expect((await run(["record", log, "seen"])).code).toBe(5);
+    const to = fresh();
+    execFileSync("sh", ["-c", 'cp -a "$0"/. "$1"', join(log, ".."), join(to, "..")]);
+    execFileSync("gzip", [`${to}.1`]);
+    rotate(to, "ok\n");
+    execFileSync("gzip", [`${to}.1`]);
+    rotate(to, "ok\n");
+    let r = await run([to]);
+    if (r.code === 2) r = await run([to], [`${to}.2.gz`, `${to}.1`]);
+    expect(r).toMatchObject({ code: 5, text: expect.stringContaining('"agent.log.3.gz" holds 1 line that isn\'t on record') });
+    expect((await run([to])).code).toBe(5);
+  });
+  it("an answer that names a file with nothing in it", async () => {
+    const log = fresh();
+    writeFileSync(`${log}-20261201`, "ok\n");
+    writeFileSync(log, "");
+    await run([log], [`${log}-20261201`]);
+    renameSync(log, `${log}-20261202`);
+    writeFileSync(log, "ok\nok\n");
+    await pause();
+    writeFileSync(`${log}-20261201.gz`, gzipSync("ok\n"));
+    rmSync(`${log}-20261201`);
+    await pause();
+    execFileSync("sh", ["-c", 'cp -p "$0" "$0~" && mv "$0~" "$0"', `${log}-20261201.gz`]);
+    const asked = await run([log]);
+    expect(asked).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}-20261202\n`) });
+    expect(await run([log], [`${log}-20261202`])).toMatchObject({ code: 0, text: expect.stringMatching(/WITNESSED: 3 entries/) });
+  });
   it("a file that waits and was packed with its time cut to the second (s1)", async () => {
     const log = fresh();
     writeFileSync(log, "one\n");
