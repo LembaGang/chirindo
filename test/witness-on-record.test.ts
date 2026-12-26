@@ -201,6 +201,25 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     rmSync(`${log}.1.gz`);
     await all(log, 3);
   });
+  it.each(["cp -p", "cp"])("where the highest number is the newest file, one that was made again with %s is no new one", async (cp) => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    renameSync(log, `${log}.1`);
+    writeFileSync(log, "two\nthree\n");
+    await all(log, 3);
+    renameSync(log, `${log}.2`);
+    writeFileSync(log, "");
+    await all(log, 3);
+    await pause();
+    execFileSync("sh", ["-c", `${cp} "$0" "$0~" && mv "$0~" "$0"`, `${log}.2`]);
+    renameSync(log, `${log}.3`);
+    writeFileSync(log, "four\n");
+    const r = await run([log]);
+    // With its time lost it can be either: then the true answer is among those named.
+    if (cp === "cp -p") expect(r).toMatchObject({ code: 0, text: expect.stringMatching(/WITNESSED: 4 entries/) });
+    else expect(r).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.3\n`) });
+  });
   it("a file that waits and was packed with its time cut to the second (s1)", async () => {
     const log = fresh();
     writeFileSync(log, "one\n");

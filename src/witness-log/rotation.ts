@@ -151,9 +151,15 @@ export class Beside {
   // How a file's name was made, and in which folder beside the log.
   private family = (f: Rotated): string => `${relative(dirname(resolve(this.on.path)), dirname(f.path))}\n${f.name.how}`;
 
-  // Whether it came after the file read last, and so isn't on record, whatever it says: it was seen then, or its
-  // name says so and it was made since.
-  private isNext = (f: Rotated): boolean => isOwn(f.id) && (this.on.next.includes(f.id) || (this.on.since > 0n && !f.path.endsWith(".gz") && bornAt(f.id) >= this.on.since && this.lastSeen !== undefined && this.lastSeen.name.how === f.name.how && later(f, this.lastSeen)));
+  // Whether it came after the file read last, and so isn't on record, whatever it says: it was seen then. Or it was
+  // made and written since and its name says so, unless it says what only one on record can: some programs give the
+  // newest file the highest number.
+  private isNext = (f: Rotated): boolean => isOwn(f.id) && (this.on.next.includes(f.id) || this.isLater(f));
+  private isLater(f: Rotated): boolean {
+    const { lastSeen: g, on } = this;
+    if (g === undefined || on.since === 0n || f.path.endsWith(".gz") || bornAt(f.id) < on.since || latest(f) < on.since || g.name.how !== f.name.how || !later(f, g)) return false;
+    return !this.parts.some((r) => this.begins(f, this.contents(r)) && this.tells(this.contents(r), { self: f, from: 1 }));
+  }
 
   private contents = (r: ReadFile): HashList => this.on.contents(r.from, r.to);
 
