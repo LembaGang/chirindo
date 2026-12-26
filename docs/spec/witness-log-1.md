@@ -423,7 +423,9 @@ being ended before it writes the line, so that no other program of the owner's w
 ```
 
 `entries`, `root` and `receipt_sha256` are the `count`, the `last_entry_hash` and the hash of the old log's last receipt that its owner's file
-fits. For `closed` that receipt covers the closing line, so the closing line gets its receipt before the new log begins.
+fits. For `closed` that receipt covers the closing line, so the closing line gets its receipt before the new log begins. When the old log
+can't get one any more, because its file isn't what its receipts are for, the opening line names its last receipt all the same: a log always has a way
+on. No closing line confirms that claim, and a checker says so.
 
 The opening line is always a claim by the new log. A checker asks the witness for the old log's receipts, requires the one named, and
 says if there are later ones. The claim is **confirmed** only when the old log's file is at hand, its header names a recovery key, and a

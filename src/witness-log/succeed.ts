@@ -40,6 +40,8 @@ export interface Succeed {
 const PREDECESSOR_START = '{"entries":"';
 const QUIET_MS = 1_500;
 const OPTION: Record<Predecessor["reason"], string> = { closed: "", key_lost: "--lost-key", overtaken: "--overtaken" };
+// Without what to do about it: this log has ended.
+const whyOf = (e: Stuck): string => `${e.why.split(/,? so nothing was sent|\.? Nothing (?:was|more is) sent/)[0]!.replace(/\.$/, "")}.`;
 const busy = (e: unknown): null => {
   if (e instanceof WitnessLogError) return null;
   throw e;
@@ -91,7 +93,7 @@ export async function succeed(o: Succeed): Promise<number> {
         makeAgain(old, readPlace(dir), o.notice);
       } catch (e) {
         if (!(e instanceof Stuck) || how !== "closed") throw e;
-        gone = e.why;
+        gone = whyOf(e);
       }
     }
     await nobodyWrites(old);
@@ -241,7 +243,7 @@ function signEnd(old: string, first: number, header: LogHeader, nextId: string, 
 // the line's number. Text: why the log here can't be gone on with, and so has no last entry.
 async function close(o: Succeed, lock: Lock, nextId: string, recovery: KeyObject | undefined, begin: () => void, noted: (entry: number) => void): Promise<{ last: WitnessReceipt; at: number; late: number } | string> {
   const stuck = (e: unknown): string => {
-    if (e instanceof Stuck) return e.why.split("\n")[0]!;
+    if (e instanceof Stuck) return whyOf(e);
     throw e;
   };
   const log = await LogWriter.open({ path: o.old, witness: o.witness, lock, ending: true, onNotice: o.notice }).catch(stuck);

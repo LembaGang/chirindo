@@ -83,17 +83,17 @@ const HELP: Record<string, string> = {
   "": `chirindo witness <log>
 chirindo witness <log> --follow
 
-Without --follow: one receipt that covers every entry so far, then it ends.
+Without --follow: one receipt that covers every entry so far, then it ends. 0 means that every whole line in every file of the log is on record. A line that isn't, in an older file for example, is named, and the code is 5.
 With it: stays, and gets each new entry a receipt. A second one on the same log waits and takes over when the first ends. To keep it running after a restart: examples/keep-running.
 
-  --rotated <file>    an older file of the log that nothing watched; once for each, oldest first. One that is on record already changes nothing. Rotate by rename: copying and emptying (copytruncate) can lose lines, also without a word, and a check of the honest log can then read CHANGED
+  --rotated <file>    an older file of the log that nothing watched and that isn't on record yet; once for each, oldest first. Rotate by rename: copying and emptying (copytruncate) can lose lines, also without a word, and a check of the honest log can then read CHANGED
   --id <log ID>       go on with this ID or not at all: never start another record
   --log-name <name>   with ${SECRET_ENV}: this log's name under the secret, when it isn't the file's own. Two logs need two names
 ${RECOVERY_HELP}`,
   record: `chirindo witness record <log> <entry>
 
 Adds one entry to the log, waits for its receipt and prints both as JSON. The log is made if it isn't there. The entry is JSON, kept as given, or plain text; - reads it from standard input. A time and a random value are added.
-Exit 5: the entry is in the log and has no receipt yet. Don't record it again; the next receipt covers it. A later record asks for that one, or a --follow that runs beside it. If neither comes, run chirindo witness <log> a few minutes later. A log gets 40 receipts at once and then one every three minutes: in between this answer comes at once.
+Exit 5: the entry is in the log and has no receipt yet, or other lines of the log aren't on record, and the answer names them. Don't record it again; the next receipt covers it. A later record asks for that one, or a --follow that runs beside it. If neither comes, run chirindo witness <log> a few minutes later. A log gets 40 receipts at once and then one every three minutes: in between this answer comes at once.
 NOT RECORDED in an answer: the entry isn't in the log.
 
   --id, --log-name, --recovery-key   as for chirindo witness <log>`,
@@ -142,10 +142,11 @@ Checks one entry's receipt without the log. - reads it from standard input. It a
 Ends a log and goes on in a new one. The last entry of the old log names the new one, signed; the first entry of the new log names the old one. The new log has to be a file that is new or empty. Stop every program that writes the old log first, and let it write the new one afterwards.
 
   --lost-key              the old log's private folder is gone, or the recovery key that would have to sign its end
-  --overtaken             the witness signed for something else than this file says (FORKED, CHANGED, SHORTER): the new log goes on from the last receipt that still fits
+  --overtaken             the witness signed for something else than this file says (FORKED, CHANGED, SHORTER): the new log goes on from the last receipt that still fits, or when none does from the last one
   --recovery-key <file>   the old log's recovery key. It signs the end of the old log, and only that lets a check confirm the new one. The new log gets the same key. When the old log has none, the new one gets a new key in this file, which must be somewhere else
 
 Without a recovery key a check can't tell the owner from somebody who has a copy of the old log's key, and says so. After --lost-key and --overtaken a check with --before never ends with 0, also with one: the old log's last line can't have a receipt then.
+This works whatever is wrong with the old log. One that doesn't fit its receipts can't get a last entry any more: then the answer begins with NOT CLOSED, the code is 5, the old record ends with its last receipt, and no check ever confirms the new log.
 From the moment you run this nothing more is written to the old log by this package. If it doesn't get through, run the same command again: it goes on where it stopped.
 
 ${REMOVE}`,
