@@ -196,11 +196,12 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
 
   // The way out of every stop: a new log, which records, and which nothing confirms.
   const wayOut = async (why: string, text: string): Promise<never> => {
-    const old = /chirindo witness successor (\S+) <new log>/.exec(text)?.[1] ?? wrong(`no way on: ${why}`, text);
+    const [, how, old] = /chirindo witness successor (--overtaken )?(\S+) <new log>/.exec(text) ?? wrong(`no way on: ${why}`, text);
     for (const h of held.splice(0)) closeSync(h.fd);
     pass(6_000);
-    let r = await run(["successor", old, `${log}-b`]);
-    for (let i = 0; r.code === 2 && i < 3 && moveLate(r.text) > 0; i++) pass(6_000), (r = await run(["successor", old, `${log}-b`]));
+    let r = await run(["successor", old!, `${log}-b`], [], how === undefined ? {} : { overtaken: true as never });
+    if (r.code === 2 && how !== undefined && r.text.includes("To end it: ")) r = await run(["successor", old!, `${log}-b`]);
+    for (let i = 0; r.code === 2 && i < 3 && moveLate(r.text) > 0; i++) pass(6_000), (r = await run(["successor", old!, `${log}-b`]));
     const next = /New log ID: (\S+)/.exec(r.text)?.[1];
     if (next === undefined || ![0, 5].includes(r.code)) wrong(`the way out is refused: ${why}`, `${text}\n--- ${r.text}`);
     const [recorded, checked] = [await run(["record", `${log}-b`, "goes on"]), await run(["check", `${log}-b`], [], { id: next! })];

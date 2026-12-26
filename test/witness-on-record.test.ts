@@ -426,6 +426,17 @@ describe("successor over a log that doesn't fit its receipts", () => {
       expect(readFileSync(`${log}.witness`, "utf8").startsWith(before)).toBe(true);
     });
   }
+  it("with --overtaken, when nothing fits and nobody got ahead: no check calls that a false claim", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    writeFileSync(log, "ONE\ntwo\n");
+    const r = await run(["successor", log, `${log}-b`], [], { overtaken: true });
+    expect(r).toMatchObject({ code: 5, text: expect.stringContaining("NOT CLOSED") });
+    const c = await run(["check", `${log}-b`], [], { id: /New log ID: (\S+)/.exec(r.text)![1]! });
+    expect(c).toMatchObject({ code: 5, text: expect.stringContaining("NOT CONFIRMED") });
+    expect(c.text).not.toContain("FALSE CLAIM");
+  });
   it("run again it finds the same new log, and another one is as unconfirmed as the first", async () => {
     const log = fresh();
     writeFileSync(log, "one\ntwo\n");

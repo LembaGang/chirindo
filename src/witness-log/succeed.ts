@@ -115,7 +115,11 @@ export async function succeed(o: Succeed): Promise<number> {
       if (how === "key_lost" && lock !== undefined && header?.recovery_key_sha256 === "") throw new WitnessLogError(EXIT.usage, `NOT DONE: the key of ${quoted(old)} is still here (${quoted(dir)}), so the old log can name its successor itself: chirindo witness successor ${inCommand(old)} ${inCommand(next)}`);
       const f = await lastFit(o);
       if ("fit" in f) ({ fit: last, left, first: begins } = f);
-      else ({ last } = await lastSigned(o, f.id, f.witness, (unfit = f.why), claim));
+      else {
+        const signed = await lastSigned(o, f.id, f.witness, (unfit = f.why), claim);
+        last = signed.last;
+        if (how === "overtaken") reason = signed.reason; // a check would call it false when nobody got ahead
+      }
       nextId = await idFor(o);
       begin();
       // After every receipt, since the log's own key is gone or in two hands: spec section 7.

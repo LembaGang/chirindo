@@ -144,7 +144,8 @@ describe("a log that ends and goes on in another", () => {
     appendFileSync(join(thief, "agent.log"), '{"n":"stolen"}\n');
     expect((await run([join(thief, "agent.log")])).code).toBe(0);
     add(2, 3);
-    expect((await run([log])).code).not.toBe(0);
+    // What it advises keeps the word of a recovery key.
+    expect((await run([log])).err).toMatch(/^FORKED: .*chirindo witness successor --overtaken \S*agent\.log <new log>/m);
     const r = await run(["successor", log, next()], { overtaken: true });
     expect(r).toMatchObject({ code: 5, first: `"${log}" ended at its entry 2, the last that its receipts vouch for. 2 later entries have no receipt of this log: if they matter, add them to the new one.` });
   });

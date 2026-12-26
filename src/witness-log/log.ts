@@ -148,8 +148,8 @@ const PUT_BACK = "Put the log's files back as they were, and run this again.";
 
 // The log here can't be gone on with as it is. Its words end with the one way out that always works.
 export class Stuck extends WitnessLogError {
-  constructor(exit: number, readonly why: string, path: string) {
-    super(exit, `${why} If that can't be done, leave the log as it is and go on in a new one that names it: chirindo witness successor ${inCommand(path)} <new log>. Give the new ID to whoever has this one's.`);
+  constructor(exit: number, readonly why: string, path: string, how = "") {
+    super(exit, `${why} If that can't be done, leave the log as it is and go on in a new one that names it: chirindo witness successor ${how}${inCommand(path)} <new log>. Give the new ID to whoever has this one's.`);
   }
 }
 
@@ -239,7 +239,7 @@ export function makeAgain(path: string, last: Place, notice: (text: string) => v
   };
   if (existsSync(path)) return;
   if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) {
-    if (last.file === null) throw new WitnessLogError(EXIT.usage, awayText(path)); // nothing is known of it: perhaps a name typed wrong
+    if (last.file === null && lastReceipts(stateDirFor(path), 1).length === 0) throw new WitnessLogError(EXIT.usage, awayText(path)); // nothing is known of it: perhaps a name typed wrong
     throw new Stuck(EXIT.usage, `${awayText(path)} If it was moved away or deleted, put it back and run this again.`, path);
   }
   makeLog(path);
@@ -968,7 +968,7 @@ export class LogWriter {
   // for one that was compared already.
   private fits(r: WitnessReceipt, compare = true, tree: HashTree = this.tree): void {
     const n = countOf(r);
-    if (r["fork"] === "true") throw new Stuck(EXIT.changed, forked(n), this.path);
+    if (r["fork"] === "true") throw gotAhead(n, this.path);
     if (n > tree.size) throw new Stuck(EXIT.shorter, `SHORTER: the witness saw ${n} entries on ${r["received_at"]} and ${tree.size} are here. Nothing was sent. ${tree.size === 0 ? "If the log's disk is gone, bring back a copy of the log." : `${ROTATED_HINT} ${PUT_BACK}`}`, this.path);
     if (compare && !heldBy(tree, r)) throw new Stuck(EXIT.changed, `CHANGED: ${n === 1 ? "entry 1" : `at least one of entries 1 to ${n}`} is not what the witness saw on ${r["received_at"]}. Nothing was sent. ${PUT_BACK}`, this.path);
   }
@@ -1046,7 +1046,7 @@ export class LogWriter {
     }
     let mine = this.receipts.find((x) => x["signature"] === r["signature"]);
     if (mine === undefined) this.keep((mine = r));
-    if (r["fork"] === "true") throw new Stuck(EXIT.changed, forked(countOf(r)), this.path);
+    if (r["fork"] === "true") throw gotAhead(countOf(r), this.path);
     if (!this.rely(mine)) this.refuse();
     return { ok: true };
   }
@@ -1627,7 +1627,7 @@ export class LogWriter {
           } else if (first) {
             if (!this.holds(receipt)) throw new WitnessLogError(EXIT.usage, `NOTHING SENT: this secret and the name ${JSON.stringify(id.secretName)} already belong to another log, or this file isn't the whole log: the witness saw ${countOf(receipt)} entries under this ID by ${receipt["received_at"]}, and this file doesn't go on from them. Give another log a name of its own: --log-name. For the same log, bring back the whole file.`);
             found.push(receipt);
-          } else if (this.receipts.length > 0 && !this.holds(receipt)) throw new Stuck(EXIT.changed, forked(countOf(receipt)), this.path);
+          } else if (this.receipts.length > 0 && !this.holds(receipt)) throw gotAhead(countOf(receipt), this.path);
           else this.takeIn(receipt);
         }
       }
@@ -1673,7 +1673,7 @@ export class LogWriter {
     }
     const r = latest as WitnessReceipt;
     if (countOf(r) > this.tree.size) throw new Stuck(EXIT.shorter, `SHORTER: the witness already signed for ${countOf(r)} entries of this log and ${this.tree.size} are here. Another copy of the log is ahead of this one, or entries were removed here. Nothing was sent. ${PUT_BACK}`, this.path);
-    if (!this.holds(r)) throw new Stuck(EXIT.changed, forked(countOf(r)), this.path);
+    if (!this.holds(r)) throw gotAhead(countOf(r), this.path);
     if (!this.have.has(r["signature"])) this.takeIn(r);
     this.proves = true;
     return true;
@@ -1715,8 +1715,9 @@ function heldBy(tree: HashTree, r: WitnessReceipt): boolean {
   return countOf(r) <= tree.size && tagged(tree.root(countOf(r))) === r["last_entry_hash"];
 }
 
-function forked(n: number): string {
-  return `FORKED: the witness already holds a different record of ${n === 1 ? "entry 1" : `entries 1 to ${n}`} under this log's ID. Two copies of the log are being written, or its key was used elsewhere. Stopped: a log ID belongs to one log in one place. If an older copy of the log is here, put the newest one in its place and run this again.`;
+// With --overtaken the log's recovery key, if it has one, still confirms the new log.
+function gotAhead(n: number, path: string): Stuck {
+  return new Stuck(EXIT.changed, `FORKED: the witness already holds a different record of ${n === 1 ? "entry 1" : `entries 1 to ${n}`} under this log's ID. Two copies of the log are being written, or its key was used elsewhere. Stopped: a log ID belongs to one log in one place. If an older copy of the log is here, put the newest one in its place and run this again.`, path, "--overtaken ");
 }
 
 export function accountKeyOf(): string | undefined {
@@ -2405,7 +2406,7 @@ export function receiptFromDisk(dir: string, entry: number): ActionReceipt | nul
   if (!Number.isSafeInteger(entry) || entry < 1 || entry > size) throw new WitnessLogError(EXIT.usage, `This log has ${size} entries on record.`);
   const receipts = lastReceipts(dir, entry);
   const fork = receipts.find((x) => x["fork"] !== "false");
-  if (fork !== undefined) throw new Stuck(EXIT.changed, forked(countOf(fork)), join(dir, "..", "..", basename(dir)));
+  if (fork !== undefined) throw gotAhead(countOf(fork), join(dir, "..", "..", basename(dir)));
   const r = coveringReceipt(receipts, entry);
   if (r === undefined) return null;
   if (!placed(r, receipts) && !placed(r, lastReceipts(dir, Infinity))) throw readStopped(dir) ?? new WitnessLogError(EXIT.unreadable, `STOPPED: the witness's receipt for entry ${entry} names another receipt before it than the one held here. Run: chirindo witness <log>`);

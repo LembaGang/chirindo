@@ -78,7 +78,7 @@ function adviceIn(text: string, c: Case): [string, () => Promise<void>][] {
     const to = mkdtempSync(join(root, "away-"));
     for (const f of files) for (const z of ["", ".gz"]) if (existsSync(f + z)) renameSync(f + z, join(to, basename(f + z)));
   };
-  for (const [command] of text.matchAll(/chirindo witness (?:successor |record )?(?!check|verify)\S+(?: (?:--\S+|<new log>|\/\S+))*/g)) {
+  for (const [command] of text.matchAll(/chirindo witness (?:successor (?:--overtaken )?|record )?(?!check|verify)\S+(?: (?:--\S+|<new log>|\/\S+))*/g)) {
     const args = command.replace("<new log>", join(c.dir, "agent-2.log")).split(" ").slice(2);
     if (args[0] === "successor") add(command, async () => (c.letGo(), await run(args)));
     else {
@@ -201,7 +201,7 @@ describe("each way on that is printed works when it is typed", () => {
       const ways = adviceIn(first.text, c);
       if (first.code !== 0) expect(ways.length, first.text).toBeGreaterThan(0);
       expect([0, 2, 4, 5, 10, 11], first.text).toContain(first.code);
-      if ([2, 4, 10, 11].includes(first.code) && !/echo >> |isn't there|may still write to/.test(first.text)) expect(first.text).toMatch(/chirindo witness successor \S+ <new log>/);
+      if ([2, 4, 10, 11].includes(first.code) && !/echo >> |isn't there|may still write to/.test(first.text)) expect(first.text).toMatch(/chirindo witness successor (?:--overtaken )?\S+ <new log>/);
       c.letGo();
       for (let i = 0; first.code !== 0 && i < ways.length; i++) {
         c = await make1();
