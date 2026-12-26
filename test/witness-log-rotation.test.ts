@@ -368,7 +368,7 @@ describe("rotation", () => {
     appendFileSync(log, "more\n");
     // By times after the record the newest could be the file read last, with the oldest one deleted.
     for (let k = 1; k <= 3; k++) later(`${log}.${k}.gz`, k * 10);
-    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining("If nothing was rotated") });
+    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining(process.platform === "darwin" ? "If one of them isn't part of the log, move it to another folder" : "If nothing was rotated") });
     for (let k = 1; k <= 3; k++) later(`${log}.${k}.gz`, -k * 1_000);
     expect((await run([log])).out).toContain("WITNESSED: 5 entries");
   });

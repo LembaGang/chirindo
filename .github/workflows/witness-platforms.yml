@@ -1,27 +1,66 @@
 name: witness on Windows and Mac
 
-# The `chirindo witness` command and its own tests on the systems that ci.yml doesn't cover. It needs no secret,
-# reads nothing live and publishes nothing. Standard runners, free for a public repository.
+# The `chirindo witness` command on the systems that ci.yml doesn't cover. On a Mac: all of its tests that don't need
+# Linux. On Windows, where it keeps no record: a log that was kept on Linux is checked, and the tests that only check.
+# It needs no secret, reads nothing live and publishes nothing. Standard runners, free for a public repository.
 on:
   pull_request:
-    paths: ["src/witness-log/**", "src/cli.ts", "test/witness-*", ".github/workflows/witness-platforms.yml"]
+    paths: ["src/witness-log/**", "src/reference-witness/**", "src/cli.ts", "scripts/witness-smoke.mjs", "test/witness-*", ".github/workflows/witness-platforms.yml"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  witness:
+  keep-on-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/witness-smoke.mjs make handed-over
+      - uses: actions/upload-artifact@v4
+        with:
+          name: handed-over
+          path: handed-over
+          retention-days: 1
+
+  windows:
+    needs: keep-on-linux
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: handed-over
+          path: handed-over
+      - name: A log from Linux is checked, and no record is kept
+        run: node scripts/witness-smoke.mjs check handed-over
+      - name: The tests that only check
+        run: npx vitest run test/witness-truth.test.ts test/witness-truth-places.test.ts test/witness-partial.test.ts test/witness-found-stays.test.ts test/witness-seal.test.ts test/witness-log-store.test.ts test/witness-handover.test.ts test/witness-windows.test.ts
+
+  mac:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
         shard: [1, 2, 3, 4]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
+    runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

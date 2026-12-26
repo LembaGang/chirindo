@@ -938,8 +938,15 @@ function keepsOwners(dir: string, fd: number): void {
   belongTo(fd, statSync(dir));
 }
 
+// Records are kept on Linux and Mac only: Windows refuses to replace a file that is open, and no version of this has
+// been seen to work there. Checking a log needs none of that.
+export function mustRecordHere(): void {
+  if (process.platform === "win32") throw new WitnessLogError(EXIT.usage, "NOT DONE: on Windows this version checks logs (check, verify) but can't keep a record of one. Keep the log in WSL or in a Linux container, and run it there. Nothing was written and nothing was sent.");
+}
+
 // The lock, or null while another process holds it.
 export function tryLock(dir: string): Lock | null {
+  mustRecordHere();
   makeDir(dir);
   const path = file(dir, "lock");
   const token = randomUUID();

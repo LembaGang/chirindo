@@ -330,7 +330,9 @@ it("an empty entry isn't recorded", async () => {
 });
 
 it("what is printed for a name that no command can hold says what to put there, and that works", async () => {
-  const log = join(fresh(), "..", "agent;1.log");
+  // A short path: only the first 80 characters of a name are shown, and a Mac's own folder for such files takes most of them.
+  const dir = mkdtempSync(process.platform === "darwin" ? "/tmp/wo-" : join(fresh(), "..", "d-"));
+  const log = join(dir, "agent;1.log");
   writeFileSync(log, "one\n");
   await run([log]);
   for (const [n, t] of [["2", "two\n"], ["1", "three\n"]] as const) writeFileSync(`${log}.${n}`, n === "2" ? `one\n${t}` : t);
@@ -340,6 +342,7 @@ it("what is printed for a name that no command can hold says what to put there, 
   expect(r).toMatchObject({ code: 2, text: expect.stringMatching(said) });
   expect(r.text).toMatch(/chirindo witness NAME-OF_\S*agent_1\.log --rotated NAME-OF_\S*agent_1\.log\.2/);
   expect((await run(["id", log])).text).not.toMatch(said);
+  rmSync(dir, { recursive: true });
 });
 
 describe.skipIf(!existsSync("/dev/full"))("an answer that can't be written", () => {

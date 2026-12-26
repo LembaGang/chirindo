@@ -11,10 +11,17 @@ const disk = vi.hoisted(() => ({ full: null as null | ((what: string, args: unkn
 vi.mock("node:fs", async (original) => {
   const fs = { ...(await original<typeof import("node:fs")>()) } as Record<string, any>;
   const real = { appendFileSync: fs["appendFileSync"], writeSync: fs["writeSync"], writeFileSync: fs["writeFileSync"], truncateSync: fs["truncateSync"] };
+  const opened = new Map<number, string>();
+  const open = fs["openSync"];
+  fs["openSync"] = (path: string, ...a: unknown[]) => {
+    const fd = open(path, ...a);
+    opened.set(fd, path);
+    return fd;
+  };
   for (const name of ["writeFileSync", "writeSync", "appendFileSync", "truncateSync"] as const) {
     fs[name] = (...a: unknown[]) => {
-      // CHANGED: files beside the log are written through an open one now, so it is known by its path all the same.
-      const at = name === "writeFileSync" && typeof a[0] === "number" ? [fs["readlinkSync"](`/proc/self/fd/${a[0]}`), ...a.slice(1)] : a;
+      // Files beside the log are written through an open one, which is known by its path all the same.
+      const at = name === "writeFileSync" && typeof a[0] === "number" ? [opened.get(a[0]), ...a.slice(1)] : a;
       if (disk.full === null || !disk.full(name, at)) return real[name](...a);
       // What still fits is written, as a real disk does it.
       if (name === "appendFileSync") real.appendFileSync(a[0], String(a[1]).slice(0, 700));

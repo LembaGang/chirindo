@@ -124,23 +124,29 @@ export class StallWatchdog {
     this.cancel = opts.cancel ?? ((h) => clearInterval(h));
     this.stop = opts.stop ?? endRun;
     this.inFlight = new Map();
+    this.ended = new Set();
     this.timer = null;
     this.fired = false;
   }
 
   onTestRunStart() {
     this.inFlight.clear();
+    this.ended.clear();
     this.fired = false;
     if (this.timer === null) this.timer = this.every(() => this.check(), CHECK_EVERY_MS);
   }
 
+  // vitest can report a test's result after the end of its file. Such a file has ended all the same: put back in
+  // flight, it was named as stalled 180 s after it had passed (26 Dec 2026, runs 51914542624 and 51942268605).
   #touch(file, event, budgetMs) {
+    if (this.ended.has(file)) return;
     const prev = this.inFlight.get(file);
     const budget = budgetMs ?? prev?.budgetMs ?? this.stallMs;
     this.inFlight.set(file, { lastEvent: event, lastProgress: this.now(), budgetMs: budget });
   }
 
   onTestModuleQueued(m) {
+    this.ended.delete(m.relativeModuleId);
     this.#touch(m.relativeModuleId, "file picked up by a worker (not yet imported)");
   }
   onTestModuleCollected(m) {
@@ -162,6 +168,7 @@ export class StallWatchdog {
     this.#touch(c.module.relativeModuleId, `test finished: "${c.fullName}" (the next test or an afterAll hook is where it stopped)`);
   }
   onTestModuleEnd(m) {
+    this.ended.add(m.relativeModuleId);
     this.inFlight.delete(m.relativeModuleId);
   }
   onTestRunEnd() {

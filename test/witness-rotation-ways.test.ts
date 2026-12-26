@@ -89,7 +89,8 @@ it("where the highest number is the newest, a file written at the very time of t
   expect((await run([log], {}, [`${log}.1`, `${log}.2`])).text).toContain("WITNESSED: 4 entries");
 });
 
-it("while watched, where the highest number is the newest, one that was packed within a tick of its last line isn't passed over", async () => {
+// A Mac's clock has no such ticks: there no file gets the time at which it was made.
+it.skipIf(process.platform === "darwin")("while watched, where the highest number is the newest, one that was packed within a tick of its last line isn't passed over", async () => {
   const log = join(mkdtempSync(join(root, "t-")), "agent.log");
   writeFileSync(log, "one\n");
   await run([log]);

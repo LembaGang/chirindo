@@ -80,14 +80,15 @@ three minutes when the log is busy. There are [daily limits](#running-it). Needs
    chirindo witness verify r1.json
    ```
 
-`chirindo` stands for `npx -y @headlessoracle/chirindo`, or install it with `npm install -g @headlessoracle/chirindo`. Tested on Linux.
+`chirindo` stands for `npx -y @headlessoracle/chirindo`, or install it with `npm install -g @headlessoracle/chirindo`. Tested on Linux, and with fewer tests on a Mac. On Windows it checks logs (`check`, `verify`), but can't keep a
+record of one yet: run it in WSL or a Linux container there.
 
 | You have | Do this |
 |---|---|
 | a log file (one entry per line) | `chirindo witness agent.log --follow` |
 | a table in Postgres, new or already in use | [`examples/witness-postgres`](examples/witness-postgres/): the numbering, the export, one command |
 | Node | `openWitnessedLog(path).record(action)` |
-| another language | `chirindo witness record agent.log '{"refund":"R-1042"}'`: exit 0 means it has its receipt. On Windows give the entry on standard input: `record agent.log -` |
+| another language | `chirindo witness record agent.log '{"refund":"R-1042"}'`: exit 0 means it has its receipt. To give the entry on standard input: `record agent.log -` |
 | an agent that calls tools | `chirindo witness mcp /full/path/to/agent.log`: an MCP server. Without a path it starts and lists its tools, and each call says what to set |
 
 They can be used on the same log at the same time, by several processes on one machine or one shared
@@ -342,7 +343,7 @@ have written behind it: `record` says that the entry was not recorded, and the p
 with gzip at once or one rotation later, and be deleted with time, once what they say is on record: when the file that was read last is gone, the program stops and asks. It doesn't matter whether the program that writes reopens its log late, or whether anything watches.
 
 The renamed file is read on until it has been quiet for five seconds and no process is seen that has it open for writing. Until then nothing in the new file gets a receipt: one receipt can't cover its lines and leave out later ones of the old file. A command waits for that, up to 12 seconds, or 25 with `record`. Then it says what it waits for, and
-ends with 5. `--follow` goes on waiting. A program of another user or in another container isn't seen: there the five seconds have to do. Have logrotate pack a file one rotation later (`compress` with `delaycompress`): what a program still writes to a file that is packed already is in no file any more. It goes on no record, and `--follow` says that lines were lost.
+ends with 5. `--follow` goes on waiting. A program of another user or in another container isn't seen, and on a Mac no program is: there the five seconds have to do. Have logrotate pack a file one rotation later (`compress` with `delaycompress`): what a program still writes to a file that is packed already is in no file any more. It goes on no record, and `--follow` says that lines were lost.
 
 0 means that every whole line in every file of the log is on record, once. A line that isn't is named, with its file, and the command ends with 5 until it is dealt with, for example when a program wrote to an older file after the log had moved on: move such a line to the end of the log. Files that stood beside the log at its first run aren't part of the record, and lines that they get later are named too. A file that has a log's name and can't be read here is named as well: only gzip's packed files (`.gz`) are read.
 

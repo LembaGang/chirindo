@@ -317,7 +317,7 @@ async function check(paths: string[], flags: Record<string, string | true>): Pro
 const startsOf = (t: Truth): number[] => t.files.map((_, i) => 1 + t.files.slice(0, i + 1).reduce((a, b) => a + b, 0));
 
 // The lines of the files, in the order that the check took them.
-const held = (r: Checked): string[] => r.order.flatMap((p) => readFileSync(p, "utf8").split("\n").filter((x) => x !== ""));
+const held = (r: Checked): string[] => r.order.flatMap((p) => readFileSync(p.replaceAll('"', ""), "utf8").split("\n").filter((x) => x !== ""));
 
 // Every date that is given for an erasure is that of a receipt that covers the announcement,
 // and that these entries fit.

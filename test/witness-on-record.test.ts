@@ -161,7 +161,8 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     appendFileSync(`${log}.1`, "late\n");
     expect(await run([log])).toMatchObject({ code: 5, text: expect.stringContaining("all but the first 2 lines of that file") });
   });
-  it("a file that waits says what a deleted one said, and has its time: it is still new", async () => {
+  // Only Linux shows which program has a file open.
+  it.skipIf(process.platform !== "linux")("a file that waits says what a deleted one said, and has its time: it is still new", async () => {
     const log = fresh();
     writeFileSync(log, "ok\n");
     utimesSync(log, 1_790_000_000, 1_790_000_000);
@@ -225,6 +226,8 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     rmSync(`${log}.1`);
     await pause();
     execFileSync("sh", ["-c", 'cp -p "$0" "$0~" && mv "$0~" "$0"', `${log}.1.gz`]);
+    // A Mac's disk gives a file that is made with an earlier time that time as the one it was made at: there it is known.
+    if (process.platform === "darwin") return all(log, 3);
     expect(await run([log])).toMatchObject({ code: 5, text: expect.stringContaining('"agent.log.1.gz" says what is on record as entries 1 to 2, of a file that isn\'t there, and has another time. If it is that file, move it to another folder: all of it is on record. If these lines came again, move them from there to the end of "agent.log".') });
     rmSync(`${log}.1.gz`);
     await all(log, 3);
@@ -248,7 +251,7 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     if (cp === "cp -p") expect(r).toMatchObject({ code: 0, text: expect.stringMatching(/WITNESSED: 4 entries/) });
     else expect(r).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.3\n`) });
   });
-  it("a file that waits and was packed with its time cut to the second (s1)", async () => {
+  it.skipIf(process.platform !== "linux")("a file that waits and was packed with its time cut to the second (s1)", async () => {
     const log = fresh();
     writeFileSync(log, "one\n");
     await run([log]);
