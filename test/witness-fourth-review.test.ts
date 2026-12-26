@@ -625,3 +625,72 @@ describe("a process that was stopped after it had put lines in the record, and b
     expect((await run(["check", `${log}.1`, log], { id: await idOf(log) })).code).toBe(0);
   });
 });
+
+describe("the log's files were copied, so they have new IDs, and every line is the same: no change is said", () => {
+  const cannotTell = { code: 2, text: expect.stringMatching(/no answer is asked for[^]*chirindo witness successor/) };
+  it("the log was copied, and the older file, empty until then, got a late line", async () => {
+    const log = fresh();
+    put(log, []);
+    await run([log]);
+    await pause();
+    renameSync(log, `${log}.1`);
+    put(log, ["ok"]);
+    expect((await run([log])).code).toBe(0);
+    await pause();
+    put(log, ["ok", "ok", "ok"]);
+    appendFileSync(`${log}.1`, "ok\n");
+    await pause();
+    execFileSync("cp", ["-p", log, `${log}~`]);
+    renameSync(`${log}~`, log);
+    expect(await run([log])).toMatchObject(cannotTell);
+  });
+  it("all were copied, the log is empty, and the older file got a late line", async () => {
+    const log = fresh();
+    const at = (n: number): string => join(dirname(log), `agent.${n}.log`);
+    const older = [2, 1, 0, 4].map((n, i) => (put(at(5 - i), Array<string>(n).fill("ok")), at(5 - i)));
+    put(log, ["ok"]);
+    expect((await run([log], {}, older)).code).toBe(0);
+    rmSync(older[0]!);
+    await pause();
+    renameSync(log, at(1));
+    put(log, []);
+    expect((await run([log])).code).toBe(0);
+    appendFileSync(at(1), "ok\n");
+    await pause();
+    const to = mkdtempSync(join(root, "m-"));
+    execFileSync("cp", ["-a", `${dirname(log)}/.`, to]);
+    expect(await run([join(to, "agent.log")])).toMatchObject(cannotTell);
+  });
+  it("the log and the older file were copied, and that one, empty until then, got a late line: also with --rotated", async () => {
+    const log = fresh();
+    put(`${log}.2`, Array<string>(5).fill("ok"));
+    put(`${log}.1`, []);
+    put(log, ["ok", "ok"]);
+    expect((await run([log], {}, [`${log}.2`, `${log}.1`])).code).toBe(0);
+    await pause();
+    for (const f of [log, `${log}.1`]) execFileSync("cp", [f, `${f}~`]), renameSync(`${f}~`, f);
+    appendFileSync(`${log}.1`, "ok\n");
+    expect(await run([log])).toMatchObject(cannotTell);
+    expect(await run([log], {}, [`${log}.1`])).toMatchObject(cannotTell);
+  });
+});
+
+it("an older file that was copied, and got a late line, holds one line that isn't on record, not two", async () => {
+  const log = fresh();
+  put(log, entries(1, 1));
+  await run([log]);
+  await pause();
+  renameSync(log, `${log}.1`);
+  put(log, entries(2, 3));
+  expect((await run([log])).code).toBe(0);
+  await pause();
+  execFileSync("cp", ["-p", `${log}.1`, `${log}~`]);
+  renameSync(`${log}~`, `${log}.1`);
+  appendFileSync(`${log}.1`, `${entry(4)}\n`);
+  const r = await run([log]);
+  expect(r).toMatchObject({ code: 5, text: expect.stringMatching(/"agent\.log\.1" holds 1 line that isn't on record, behind the first line: what stands there is on record as entry 1, of a file that isn't there\. If it is that file, move the rest from there to the end of "agent\.log"/) });
+  put(`${log}.1`, entries(1, 1));
+  appendFileSync(log, `${entry(4)}\n`);
+  expect((await run([log])).text).toContain("WITNESSED: 4 entries");
+  expect((await run(["check", `${log}.1`, log], { id: await idOf(log) })).code).toBe(0);
+});

@@ -301,7 +301,7 @@ export class Beside {
       const e = this.entries(f);
       const r = this.isNext(f) ? undefined : take(f, (x) => e === null || (this.canBe(f, x) && (!this.isOther(f) || this.tells(this.contents(x), { self: f, from: 1 }))));
       const after = r === undefined ? 0 : lengthOf(r);
-      const as = r !== undefined || e === null || this.isNext(f) ? undefined : newest(this.parts, (x) => !held.has(x) && e.length === lengthOf(x) && this.begins(f, this.contents(x)));
+      const as = r !== undefined || e === null || this.isNext(f) ? undefined : newest(this.parts, (x) => !held.has(x) && lengthOf(x) > 0 && this.begins(f, this.contents(x)));
       if (e !== null) left.push({ file: f, lines: e.length - after, after, apart: false, as });
       else if (r === undefined) left.push({ file: f, lines: 0, after: 0, apart: false });
     }
@@ -475,7 +475,9 @@ export class Beside {
 
   // Whether that can't be told, so that any answer could leave lines out or put them on record twice.
   isUnclear(readings: readonly Reading[]): boolean {
-    return readings.some((r) => this.guessed(r) === "ask");
+    // Also when they take it for deleted: the file at the log's path can still be a copy of it.
+    const copied: Reading = { fresh: [], files: [], byId: false };
+    return readings.some((r) => this.guessed(r) === "ask" || (r.gone === true && this.goesOn && this.guessed(copied) === "ask"));
   }
 
   // The same for a file that somebody named as the first of those that aren't on record.
@@ -578,7 +580,10 @@ function leftText({ file, lines: n, after, apart, as }: Left, path: string, was:
   const elsewhere = `If that file ${other ? `is another log, such as another agent's, give it its own record: chirindo witness ${inCommand(join(dirname(path), relative(dirname(resolve(path)), file.path)))}\nIf it isn't part of any log` : "isn't part of the log"}, move it to another folder.`;
   if (n === 0) return `${name} can't be read here, so nobody knows whether what it holds is on record. Unpack it, or pack it with gzip. ${elsewhere}`;
   if (after > 0 && !apart) return lateText(name, path, after);
-  if (as !== undefined) return `${name} says what is on record as ${n === 1 ? `entry ${as.to}` : `entries ${as.from + 1} to ${as.to}`}, of a file that isn't there, and has another time. If it is that file, move it to another folder: all of it is on record. If ${n === 1 ? "this line" : "these lines"} came again, move ${n === 1 ? "it" : "them"} from there to the end of ${quoted(basename(path))}.`;
+  const part = as === undefined ? 0 : lengthOf(as);
+  const from = (k: number): string => (k === 1 ? `entry ${as!.to}` : `entries ${as!.from + 1} to ${as!.to}`);
+  if (as !== undefined && n > part) return `${name} holds ${lines(n - part)} that ${n - part === 1 ? "isn't" : "aren't"} on record, behind the first ${part === 1 ? "line" : lines(part)}: what stands there is on record as ${from(part)}, of a file that isn't there. If it is that file, move the rest from there to the end of ${quoted(basename(path))}. If ${part === 1 ? "that line" : "those lines"} came again, move all of them. ${elsewhere}`;
+  if (as !== undefined) return `${name} says what is on record as ${from(n)}, of a file that isn't there, and has another time. If it is that file, move it to another folder: all of it is on record. If ${n === 1 ? "this line" : "these lines"} came again, move ${n === 1 ? "it" : "them"} from there to the end of ${quoted(basename(path))}.`;
   return `${name} holds ${lines(n)} that ${n === 1 ? "isn't" : "aren't"} on record${apart ? `, behind the first ${after === 1 ? "line" : lines(after)}: that file isn't part of the record, and ${n === 1 ? "this line came" : "these came"} since it began` : ""}.${was ? " It was on record with other lines: if it was changed since, put it back as it was." : ""} If ${n === 1 ? "it belongs" : "they belong"} to the log, move ${n === 1 ? "it" : "them"} from there to the end of ${quoted(basename(path))}. ${elsewhere}`;
 }
 

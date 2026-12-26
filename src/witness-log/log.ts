@@ -780,7 +780,11 @@ export class LogWriter {
       if (last !== undefined && this.place.file !== this.id) throw new Stuck(EXIT.usage, `NOT DONE: ${quoted(this.shown(last.path))} is the file that was read last, and nothing here shows how the log goes on from it. Nothing was sent. Name it and every file that came after it, oldest first, each with --rotated.`, this.path);
       // Nothing of that one is on record, so nothing can have been changed.
       if (this.segment.length === 0) throw new Stuck(EXIT.usage, `NOT DONE: the file that was read last held no entry yet, and nothing here shows what came after it. Nothing was sent. Name every older file that holds entries from number ${this.tree.size + 1} on, oldest first, each with --rotated.`, this.path);
-      const deleted = this.place.file !== this.id && !this.looksEdited(now) && !beside.files.some((f) => f.id === this.place.file);
+      // A file under another ID still says all that is on record of the one read last: that isn't a change.
+      const holds = beside.files.filter((f) => beside.recordOf(f.path) === undefined && (beside.entries(f)?.sameUpTo(seg) ?? 0) === seg.length);
+      const gone = this.place.file !== this.id && !beside.files.some((f) => f.id === this.place.file);
+      if (gone && (this.same(now) === seg.length || holds.length > 0)) this.unclear(holds);
+      const deleted = gone && !this.looksEdited(now);
       this.differs(now, deleted ? `${ALL_DELETED(this.place.start + 1, this.tree.size)} ` : "");
     }
     if (beside.isUnclear(readings)) this.unclear(readings.flatMap((r) => r.fresh));
@@ -868,7 +872,7 @@ export class LogWriter {
     if (files.length > 0) for (const id of [...files.map((f) => f.id), this.id]) this.asNew.add(id);
     const all = agreed?.files.map((f) => f.path) ?? fresh;
     this.checkTwice(beside, [{ fresh: all.flatMap((p) => beside.files.find((f) => f.path === p) ?? []), byId: false, ...(agreed?.gone === true ? { gone: true } : {}) }]);
-    if (agreed?.gone !== true && this.segment.length > 0 && this.place.file !== this.id && (all.length === 0 ? beside.isUnclear(readings) : beside.isUnclearAs(all[0]!))) this.unclear([]);
+    if (this.segment.length > 0 && this.place.file !== this.id && (all.length === 0 || agreed?.gone === true ? beside.isUnclear(readings) : beside.isUnclearAs(all[0]!))) this.unclear([]);
     if (all.length > 0) return yield* this.goOnWith(all, now, last, agreed?.gone);
     if (this.same(now) < this.segment.length) this.differs(now);
     yield* this.add(now.slice(this.segment.length));
