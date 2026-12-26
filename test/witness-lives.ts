@@ -259,6 +259,8 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
       }
       const a = r.code === 2 ? trueAnswer(r.text) : undefined;
       if (a === undefined) {
+        // One line in the whole log: no other shows whether its number ever changes.
+        if (all.length === 32 && r.code === 2 && r.text.includes("no answer is asked for")) odd.add("one line in all");
         if (!isOdd() || ![2, 4, 10, 11].includes(r.code)) wrong(`the honest log stops with ${r.code}`, r.text);
         await wayOut(String(r.code), r.text);
       }
