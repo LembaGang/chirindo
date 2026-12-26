@@ -1414,7 +1414,11 @@ export class LogWriter {
     const i = read.findIndex((r) => {
       if (r.to !== size || r.id === file || r.id.endsWith(".0")) return false;
       const own = files.find((f) => f.id === r.id);
-      return (at !== undefined && fileId(at) === r.id) || (own !== undefined && own.size !== r.size);
+      const back = at !== undefined && fileId(at) === r.id;
+      if (!back && (own === undefined || own.size === r.size)) return false;
+      // What a stopped process put on record after that can be from the file that came next: then nothing goes back.
+      const { kept } = this.tree;
+      return kept <= size || (this.entriesOr(back ? this.path : own!.path)?.sameUpTo(keptContents(this.dir, r.from, kept)) ?? 0) > size - r.from;
     });
     return i < 0 ? undefined : i;
   }

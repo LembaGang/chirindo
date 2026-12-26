@@ -576,3 +576,52 @@ describe("a file that says nothing but what is on record is never offered as a n
     expect(await run([l.log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 2 entries") });
   });
 });
+
+describe("a process that was stopped after it had put lines in the record, and before it noted that", () => {
+  // What it leaves: the entries' hashes, with the state from before.
+  const cut = (log: string, line: string): void => appendFileSync(join(stateDirFor(log), "leaves"), sha256(bytes(line)));
+  const start = async (): Promise<string> => {
+    const log = fresh();
+    put(`${log}.1`, entries(1, 2));
+    put(log, []);
+    expect((await run([log], {}, [`${log}.1`])).code).toBe(0);
+    await pause();
+    return log;
+  };
+  const kept = (log: string): number => statSync(join(stateDirFor(log), "leaves")).size / 32;
+  it("lines of the log's file: they don't go on record twice when the older file gets a late line", async () => {
+    const log = await start();
+    put(log, entries(3, 3));
+    cut(log, entry(3));
+    appendFileSync(log, `${entry(4)}\n`);
+    appendFileSync(`${log}.1`, `${entry(5)}\n`);
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 5, text: expect.stringContaining("agent.log.1") });
+    expect(r.text).not.toContain("--rotated");
+    expect(kept(log)).toBe(4);
+    // As it says: the late line is moved to the end of the log.
+    put(`${log}.1`, entries(1, 2));
+    appendFileSync(log, `${entry(5)}\n`);
+    expect((await run([log])).code).toBe(0);
+    expect(kept(log)).toBe(5);
+    expect((await run(["check", `${log}.1`, log], { id: await idOf(log) })).code).toBe(0);
+  });
+  for (const next of [[], entries(4, 4), entries(4, 6)])
+    it(`late lines of the older file: they stay on record, and the log's own ${next.length} come after them`, async () => {
+      const log = await start();
+      appendFileSync(`${log}.1`, `${entry(3)}\n`);
+      cut(log, entry(3));
+      put(log, next);
+      expect((await run([log])).code).toBe(0);
+      expect(kept(log)).toBe(3 + next.length);
+      expect((await run(["check", `${log}.1`, log], { id: await idOf(log) })).code).toBe(0);
+    });
+  it("without a late line the log goes on as before", async () => {
+    const log = await start();
+    put(log, entries(3, 4));
+    cut(log, entry(3));
+    expect((await run([log])).code).toBe(0);
+    expect(kept(log)).toBe(4);
+    expect((await run(["check", `${log}.1`, log], { id: await idOf(log) })).code).toBe(0);
+  });
+});
