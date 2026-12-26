@@ -1,0 +1,36 @@
+name: witness on Windows and Mac
+
+# The `chirindo witness` command and its own tests on the systems that ci.yml doesn't cover. It needs no secret,
+# reads nothing live and publishes nothing. Standard runners, free for a public repository.
+on:
+  pull_request:
+    paths: ["src/witness-log/**", "src/cli.ts", "test/witness-*", ".github/workflows/witness-platforms.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  witness:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        shard: [1, 2, 3, 4]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - run: npm run build
+      - name: The command by itself, against a witness on this machine
+        if: matrix.shard == 1
+        run: node scripts/witness-smoke.mjs
+      - name: Its tests, part ${{ matrix.shard }} of 4
+        run: npx vitest run test/witness- --shard=${{ matrix.shard }}/4
