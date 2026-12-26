@@ -838,7 +838,7 @@ describe("following a log", () => {
     }
     const w = await LogWriter.open({ path: log + "2", witness: opts }).catch(() => null);
     expect(w).toBeNull(); // no such file
-    writeFileSync(log + "2", "aaaa\nbbbb\n");
+    writeFileSync(log + "2", "aa 1\naa 2\n");
     const g = await LogWriter.open({ path: log + "2", witness: opts });
     copyFileSync(log + "2", log + "2.1");
     writeFileSync(log + "2", "cccc\ndddd\neeee\n"); // emptied and past its old length at once

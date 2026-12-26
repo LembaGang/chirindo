@@ -333,10 +333,10 @@ it("what is printed for a name that no command can hold says what to put there, 
   // A short path: only the first 80 characters of a name are shown, and a Mac's own folder for such files takes most of them.
   const dir = mkdtempSync(process.platform === "darwin" ? "/tmp/wo-" : join(fresh(), "..", "d-"));
   const log = join(dir, "agent;1.log");
-  writeFileSync(log, "one\n");
+  writeFileSync(log, "line 1\n");
   await run([log]);
-  for (const [n, t] of [["2", "two\n"], ["1", "three\n"]] as const) writeFileSync(`${log}.${n}`, n === "2" ? `one\n${t}` : t);
-  writeFileSync(log, "four\n");
+  for (const [n, t] of [["2", "line 2\n"], ["1", "line 3\n"]] as const) writeFileSync(`${log}.${n}`, n === "2" ? `line 1\n${t}` : t);
+  writeFileSync(log, "line 4\n");
   const said = /NAME-OF_\.\.\. in a command stands for a file whose own name holds characters that a shell can take for more than text\. Type that name in its place, quoted as your shell needs it\.\n$/;
   const r = await quickly(() => run([log]));
   expect(r).toMatchObject({ code: 2, text: expect.stringMatching(said) });
