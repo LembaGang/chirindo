@@ -144,6 +144,9 @@ export interface CoverResult {
 }
 
 const ROTATED_HINT = "If this is a new file after a rotation, run once with --rotated <the older file>, once for each file in between, oldest first.";
+// What nobody can tell from a changed log by the files alone, and how it can be told.
+const ALL_DELETED = (from: number, to: number): string =>
+  `The same shows when nobody changed anything and the file with ${from === to ? `entry ${to}` : `entries ${from} to ${to}`} was deleted, with every newer one, by hand or by a rotation that keeps no older file. To tell the two apart, run once with --rotated <a copy of that file, such as one from a backup>: when only the file was missing, the record goes on. Keep at least one older file.`;
 const PUT_BACK = "Put the log's files back as they were, and run this again.";
 
 // The log here can't be gone on with as it is. Its words end with the one way out that always works.
@@ -767,7 +770,8 @@ export class LogWriter {
     const [r, ...more] = readings;
     if (r === undefined) {
       this.unexplained(beside);
-      this.differs(now);
+      const deleted = this.place.file !== this.id && !this.looksEdited(now) && !beside.files.some((f) => f.id === this.place.file);
+      this.differs(now, deleted ? `${ALL_DELETED(this.place.start + 1, this.tree.size)} ` : "");
     }
     if (more.length > 0) this.unsure(beside, readings, now);
     const { copies } = beside;
@@ -830,7 +834,7 @@ export class LogWriter {
     const paths = named.filter((f) => !own.includes(f));
     const n = beside.named(paths, readings);
     const fresh = paths.slice(n ?? 0);
-    const agreed = readings.find((r) => r.fresh.filter((f) => f.size > 0).map((f) => f.path).join("\n") === fresh.join("\n")); // an empty one says nothing
+    const agreed = readings.find((r) => r.fresh.filter((f) => beside.entries(f)?.length !== 0).map((f) => f.path).join("\n") === fresh.join("\n")); // an empty one says nothing
     if (agreed === undefined) this.checkOrder(older);
     if (this.place.file === this.id && agreed === undefined && fresh.length > 0 && this.same(now) === this.segment.length) throw new WitnessLogError(EXIT.usage, `NOT DONE: the log's file is still the one that was read last, so nothing came between that ${quoted(basename(fresh[0]!))} could hold. Nothing was sent. Run it without --rotated.`);
     if (n === null) throw new Stuck(EXIT.usage, `NOT DONE: ${paths.map((f) => quoted(basename(f))).join(", ")}: what ${paths.length === 1 ? "it says" : "they say"} is on record in part, and it isn't certain which of it is new. Nothing was sent. Name every file that the log has had, from entry 1 on, oldest first, also one that isn't beside it any more.`, this.path);
@@ -963,14 +967,14 @@ export class LogWriter {
     if (next > 1) this.onNotice(`The log was rotated${how === "" ? "" : ` (${how})`}. The same record goes on from entry ${next}. Keep the older files: whoever checks the log needs them all.${ending}`);
   }
 
-  private differs(now: Entries): never {
+  private differs(now: Entries, deleted = ""): never {
     const first = this.place.start;
     const same = this.same(now);
     const seg = this.segment;
     const last = Entries.of(this.splitter.end());
     if (same === now.length && seg.length === same + 1 && last.length === 1 && last.at(0).equals(seg.at(same))) throw new WitnessLogError(EXIT.usage, `NOT DONE: the last line of ${quoted(this.path)}, entry ${first + same + 1}, has lost its line break. Nothing else is missing. Give it one and run this again: echo >> ${inCommand(this.path)}`);
-    if (same === now.length) throw new Stuck(EXIT.shorter, `SHORTER: ${this.tree.size} entries were recorded and ${first + now.length} are left. Nothing more is sent for this log. ${ROTATED_HINT} ${PUT_BACK}`, this.path);
-    throw new Stuck(EXIT.changed, `CHANGED: from entry ${first + same + 1} on, the log is not what was recorded. Nothing more is sent: a new receipt would vouch for the changed log. ${ROTATED_HINT} ${PUT_BACK}`, this.path);
+    if (same === now.length) throw new Stuck(EXIT.shorter, `SHORTER: ${this.tree.size} entries were recorded and ${first + now.length} are left. Nothing more is sent for this log. ${ROTATED_HINT} ${deleted}${PUT_BACK}`, this.path);
+    throw new Stuck(EXIT.changed, `CHANGED: from entry ${first + same + 1} on, the log is not what was recorded. Nothing more is sent: a new receipt would vouch for the changed log. ${ROTATED_HINT} ${deleted}${PUT_BACK}`, this.path);
   }
 
   // Throws when the log no longer is what this receipt was signed for. `compare` is false

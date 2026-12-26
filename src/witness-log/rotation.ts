@@ -352,8 +352,8 @@ export class Beside {
       }
     }
     // Deleted, before anybody saw the files that came after it.
-    // One that came after it can be empty: then that is what tells of the rotation.
-    const came = (f: Rotated): boolean => this.open.includes(f) || (this.now.id !== this.on.file && f.size === 0 && !this.own.has(f) && !this.apart.has(f) && bornAt(f.id) >= this.on.since);
+    // One that came after it can be empty, packed too: then that is what tells of the rotation.
+    const came = (f: Rotated): boolean => this.open.includes(f) || (this.now.id !== this.on.file && this.entries(f)?.length === 0 && !this.own.has(f) && !this.apart.has(f) && bornAt(f.id) >= this.on.since);
     if (all.length === 0 && !this.goesOn && last === undefined && this.on.since > 0n) {
       const after = [...this.families].map(([name, up]) => ({ name, fresh: up.filter(came) })).filter(({ fresh }) => fresh.length > 0);
       // Before any rotation was seen, a name inside which a number stands doesn't say whose file it is: then it is asked.

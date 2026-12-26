@@ -560,6 +560,24 @@ describe("the file read last is deleted, and the first rotations went by unseen"
     const c = await run(["check", at(log, 1), log], [], { id });
     expect(c).toMatchObject({ code: 11, text: expect.stringContaining("Entries 1 to 2 are not in the files you gave") });
   });
+  for (const [now, code, word] of [["four\n", 10, "CHANGED"], ["", 11, "SHORTER"]] as const) it(`with no older file left: ${word}, that a deleted file looks the same, and a copy of it tells the two apart`, async () => {
+    const log = fresh();
+    const kept = join(mkdtempSync(join(root, "backup-")), "agent.log");
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    const id = await idOf(log);
+    writeFileSync(kept, readFileSync(log));
+    rmSync(log);
+    writeFileSync(log, now);
+    const r = await run([log]);
+    expect(r).toMatchObject({ code, text: expect.stringMatching(new RegExp(`^${word}: `)) });
+    expect(r.text).toContain("The same shows when nobody changed anything and the file with entries 1 to 2 was deleted, with every newer one, by hand or by a rotation that keeps no older file. To tell the two apart, run once with --rotated <a copy of that file, such as one from a backup>: when only the file was missing, the record goes on. Keep at least one older file.");
+    writeFileSync(`${kept}.changed`, "one\nTWO\n");
+    expect(await run([log], [`${kept}.changed`])).toMatchObject({ code: 10, text: expect.stringMatching(/^CHANGED: .* differs from entry 2 on/) });
+    expect((await run([log], [kept])).code).toBe(0);
+    await all(log, now === "" ? 2 : 3);
+    await checks(id, kept, log);
+  });
   it("a log that was edited still reads CHANGED when another agent's log, without a record, stands beside it", async () => {
     const log = fresh();
     writeFileSync(log, "one\ntwo\nthree\nfour\n");
@@ -567,7 +585,9 @@ describe("the file read last is deleted, and the first rotations went by unseen"
     writeFileSync(log.replace(/agent\.log$/, "agent-1.log"), "of another agent\n");
     rmSync(log);
     writeFileSync(log, "one\nTWO\nthree\nfour\n");
-    expect(await run([log])).toMatchObject({ code: 10, text: expect.stringMatching(/^CHANGED: from entry 2 on/) });
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 10, text: expect.stringMatching(/^CHANGED: from entry 2 on/) });
+    expect(r.text).not.toContain("nobody changed anything");
   });
   it("one that was replaced is called CHANGED once the other log has its own record, as it was told to", async () => {
     const log = fresh();
