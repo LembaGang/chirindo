@@ -11,6 +11,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { runWitnessCli } from "../src/witness-log/command.js";
 import { LogWriter } from "../src/witness-log/log.js";
 import { loadIdentity, stateDirFor } from "../src/witness-log/state.js";
+import { leftOver } from "../src/witness-log/rotation.js";
 import { keptEntries } from "../src/witness-log/store.js";
 import { startFakeWitness } from "./witness-fake.js";
 
@@ -21,6 +22,7 @@ export interface Told {
   asked: number;
   wrong: string | null;
   // Two readings that nothing tells apart, where the lines never repeated: said, and not asked.
+  // Or lines that came to an older file too late, while a program watched: named each time.
   said: boolean;
   // Copied and emptied in place: lines can be lost without a word. The README says so.
   silent: boolean;
@@ -203,6 +205,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
         did.push("seen");
         onRecord();
         if (keptOpen() >= 0) return live.tree.size <= total() ? null : "more on record than there is";
+        if (live.tree.size < total() && leftOver(log).length > 0) return (told.said = true), "said";
         return live.tree.size === total() ? null : `${live.tree.size} of ${total()} entries on record while watched`;
       } catch (e) {
         did.push(`watching ended: ${(e as Error).message.slice(0, 60)}`);

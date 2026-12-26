@@ -120,6 +120,35 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
       await checks(id, log);
     });
   }
+  it("a late line in an older file that is another one by now, beside its packed copy: only that line is named", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    rotate(log, "three\n");
+    writeFileSync(`${log}.1.gz`, gzipSync("one\ntwo\n"));
+    execFileSync("touch", ["-r", `${log}.1`, `${log}.1.gz`]);
+    await all(log, 3);
+    await pause();
+    execFileSync("sh", ["-c", 'cp -p "$0" "$0~" && mv "$0~" "$0"', `${log}.1`]);
+    appendFileSync(`${log}.1`, "late\n");
+    expect(await run([log])).toMatchObject({ code: 5, text: expect.stringContaining("all but the first 2 lines of that file") });
+  });
+  it("a file that waits says what a deleted one said, and has its time: it is still new", async () => {
+    const log = fresh();
+    writeFileSync(log, "ok\n");
+    utimesSync(log, 1_790_000_000, 1_790_000_000);
+    await run([log]);
+    rotate(log, "ok\n");
+    await all(log, 2);
+    rmSync(`${log}.1`);
+    const held = openSync(log, "a");
+    rotate(log, "ok\n");
+    expect((await run([log])).code).toBe(5);
+    rotate(log, "end\n");
+    utimesSync(`${log}.1`, 1_790_000_000, 1_790_000_000);
+    closeSync(held);
+    await all(log, 4);
+  });
   it("a file that waits and was packed with its time cut to the second (s1)", async () => {
     const log = fresh();
     writeFileSync(log, "one\n");

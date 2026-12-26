@@ -115,21 +115,23 @@ export class Beside {
     const hold = (f: Rotated, r: ReadFile | undefined): void => void (r !== undefined && (this.own.set(f, r), this.held.add(r)));
     for (const f of this.files) hold(f, newest(on.read, (r) => unchanged(f, r) || (isOwn(f.id) && f.id === r.id && this.begins(f, this.contents(r)))));
     const free = (): Rotated[] => this.files.filter((f) => !this.own.has(f) && f !== this.last && !this.apart.has(f) && f.size > 0);
+    const met = new Set<SetApart>();
+    const asApart = (by: (f: Rotated, a: SetApart) => boolean): void => {
+      for (const f of free()) {
+        const a = on.apart.find((x) => !met.has(x) && by(f, x));
+        if (a !== undefined) this.apart.set(f, a), met.add(a);
+      }
+    };
+    asApart(unchanged); // before anything goes by times: a packed copy has the time of the file it was made from
     if (!this.atLast) {
       const same = this.current.length > 0 ? free().filter((f) => isAt(f.mtime, on.written) && this.begins(f, this.current)) : [];
       this.last = this.files.find((f) => isOwn(f.id) && f.id === on.file && (f.size > 0 ? !this.own.has(f) && this.begins(f, this.current) : this.current.length === 0)) ?? (same.length === 1 ? same[0] : undefined);
     }
-    for (const f of free()) hold(f, newest(this.parts, (r) => !this.held.has(r) && isAt(f.mtime, r.time) && this.begins(f, this.contents(r))));
-    const apart = new Set<SetApart>();
-    for (const by of [unchanged, (f: Rotated, a: SetApart): boolean => this.isApart(f, a)]) {
-      for (const f of free()) {
-        const a = on.apart.find((x) => !apart.has(x) && by(f, x));
-        if (a !== undefined) this.apart.set(f, a), apart.add(a);
-      }
-    }
+    for (const f of free()) if (!this.isNext(f)) hold(f, newest(this.parts, (r) => !this.held.has(r) && isAt(f.mtime, r.time) && this.begins(f, this.contents(r))));
+    asApart((f, a) => this.isApart(f, a));
     this.open = free().filter((f) => this.entries(f)?.length !== 0);
     // Known by what it says, where that can't have been said again.
-    for (const f of [...this.open]) {
+    for (const f of this.open.filter((x) => !this.isNext(x))) {
       const e = this.entries(f);
       const r = e === null ? undefined : newest(this.parts, (x) => !this.held.has(x) && this.canBe(f, x) && this.tells(this.contents(x), { self: f, from: 1 }));
       if (r !== undefined) hold(f, r), this.open.splice(this.open.indexOf(f), 1);
@@ -141,6 +143,9 @@ export class Beside {
 
   // How a file's name was made, and in which folder beside the log.
   private family = (f: Rotated): string => `${relative(dirname(resolve(this.on.path)), dirname(f.path))}\n${f.name.how}`;
+
+  // Whether it was seen after the file read last, and so isn't on record, whatever it says.
+  private isNext = (f: Rotated): boolean => isOwn(f.id) && this.on.next.includes(f.id);
 
   private contents = (r: ReadFile): HashList => this.on.contents(r.from, r.to);
 
@@ -243,7 +248,7 @@ export class Beside {
     const more: Rotated[] = [];
     const exact = (f: Rotated, r: ReadFile): boolean => this.entries(f)?.length === lengthOf(r) && (this.canBe(f, r) || (older.includes(f) && this.begins(f, this.contents(r))));
     for (const f of this.open.filter((x) => !fresh.includes(x) && this.ours.has(this.family(x)))) {
-      const e = this.entries(f);
+      const e = this.isNext(f) ? null : this.entries(f);
       if (e !== null && take(f, (r) => exact(f, r)) !== undefined) continue;
       if (e !== null && this.isCopy(f, e, fresh.length === 0, (r) => exact(f, r), (r) => !held.has(r) && this.canBe(f, r))) known.set(f, null);
       else more.push(f);
@@ -251,7 +256,7 @@ export class Beside {
     const left: Left[] = [];
     for (const f of more) {
       const e = this.entries(f);
-      const r = take(f, (x) => e === null || this.canBe(f, x));
+      const r = this.isNext(f) ? undefined : take(f, (x) => e === null || this.canBe(f, x));
       const after = r === undefined ? 0 : lengthOf(r);
       if (e !== null) left.push({ file: f, lines: e.length - after, after, apart: false });
       else if (r === undefined) left.push({ file: f, lines: 0, after: 0, apart: false });
@@ -265,7 +270,7 @@ export class Beside {
   }
 
   // Whether a file can hold lines that aren't on record, all of them.
-  private isNew = (f: Rotated): boolean => this.entries(f) !== null && latest(f) >= this.on.since;
+  private isNew = (f: Rotated): boolean => this.entries(f) !== null && (this.isNext(f) || latest(f) >= this.on.since);
 
   // The files that nothing explains for certain. The one read last is known by its ID then.
   get strangers(): Rotated[] {
