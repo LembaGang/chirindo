@@ -92,7 +92,7 @@ it("where the highest number is the newest, a file written at the very time of t
 // A Mac's clock has no such ticks: there no file gets the time at which it was made.
 it.skipIf(process.platform === "darwin")("while watched, where the highest number is the newest, one that was packed within a tick of its last line isn't passed over", async () => {
   const log = join(mkdtempSync(join(root, "t-")), "agent.log");
-  writeFileSync(log, "one\n");
+  writeFileSync(log, '{"n":1}\n');
   await run([log]);
   const l = await LogWriter.open({ path: log, witness: w.opts, onNotice: () => {} });
   try {
@@ -101,11 +101,11 @@ it.skipIf(process.platform === "darwin")("while watched, where the highest numbe
     // Its time is then the one at which it was made.
     for (let own = false; !own; ) {
       rmSync(`${log}.2.gz`, { force: true });
-      writeFileSync(`${log}.2.gz`, gzipSync("two\n"));
+      writeFileSync(`${log}.2.gz`, gzipSync('{"n":2}\n'));
       const { mtimeNs, birthtimeNs } = statSync(`${log}.2.gz`, { bigint: true });
       own = mtimeNs === birthtimeNs;
     }
-    writeFileSync(log, "three\n");
+    writeFileSync(log, '{"n":3}\n');
     expect(() => l.readNew(0)).toThrow(/^NOT DONE: the log was rotated more than once between two looks at it/);
   } finally {
     l.close();
