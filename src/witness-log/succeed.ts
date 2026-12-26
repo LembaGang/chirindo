@@ -85,17 +85,25 @@ export async function succeed(o: Succeed): Promise<number> {
   let begins = 1;
   let nextId: string;
   try {
-    if (lock !== undefined) makeAgain(old, readPlace(dir), o.notice);
+    let gone: string | undefined; // the log's file isn't here
+    if (lock !== undefined) {
+      try {
+        makeAgain(old, readPlace(dir), o.notice);
+      } catch (e) {
+        if (!(e instanceof Stuck) || how !== "closed") throw e;
+        gone = e.why;
+      }
+    }
     await nobodyWrites(old);
     if (hasState(dir)) mustAgree(dir, { witness: o.witness });
     if (how === "closed") {
       if (lock === undefined) throw new WitnessLogError(EXIT.usage, `${quoted(old)} has no private folder here, so its key can't sign the end of it. If the key is lost: chirindo witness successor --lost-key ${inCommand(old)} <new log>`);
       const id = (nextId = await idFor(o));
-      const done = ended && closed.entry === 0 ? "it was ended like that before" : await close(o, lock, id, key, begin, (entry) => void (ended || writeClosed(dir, { successor: id, path, entry, unfinished: "" })));
+      const done = ended && closed.entry === 0 ? "it was ended like that before" : gone ?? await close(o, lock, id, key, begin, (entry) => void (ended || writeClosed(dir, { successor: id, path, entry, unfinished: "" })));
       if (typeof done !== "string") ({ last, at, late } = done);
       else {
         unfit = done;
-        if (!ended || closed.entry > 0) lock = await takeLock(dir, 1_000); // given back with the log that couldn't be opened
+        if (gone === undefined && (!ended || closed.entry > 0)) lock = await takeLock(dir, 1_000); // given back with the log that couldn't be opened
         const own = loadIdentity(dir);
         ({ last, reason } = await lastSigned(o, own, new KnownWitness(own.witness, evidenceOf(old)?.handovers), done, claim));
         begin();
@@ -175,10 +183,10 @@ function evidenceOf(log: string): Evidence | null {
 // What root makes for the new log belongs to the user of the old one, whose program goes on with it.
 function likeTheOld(old: string, next: string): void {
   if (process.geteuid?.() !== 0) return;
-  const log = statSync(old);
+  const log = statOrNull(old) ?? statSync(stateDirFor(old));
   if (!existsSync(next)) {
     if (lstatSync(next, { throwIfNoEntry: false }) !== undefined) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${quoted(next)} is a link to a file that isn't there. Make that file first, empty and for the user who will write it.`);
-    makeFile(next, log, log.mode & 0o777);
+    makeFile(next, log, log.isFile() ? log.mode & 0o777 : 0o600);
   }
   const [from, to] = [stateDirFor(old), stateDirFor(next)];
   for (const [a, b] of [[dirname(from), dirname(to)], [from, to]] as const) {
@@ -233,7 +241,7 @@ function signEnd(old: string, first: number, header: LogHeader, nextId: string, 
 // the line's number. Text: why the log here can't be gone on with, and so has no last entry.
 async function close(o: Succeed, lock: Lock, nextId: string, recovery: KeyObject | undefined, begin: () => void, noted: (entry: number) => void): Promise<{ last: WitnessReceipt; at: number; late: number } | string> {
   const stuck = (e: unknown): string => {
-    if (e instanceof Stuck) return e.message.split("\n")[0]!;
+    if (e instanceof Stuck) return e.why.split("\n")[0]!;
     throw e;
   };
   const log = await LogWriter.open({ path: o.old, witness: o.witness, lock, ending: true, onNotice: o.notice }).catch(stuck);
@@ -319,6 +327,6 @@ async function nobodyWrites(path: string): Promise<void> {
   });
   await sleep(QUIET_MS);
   files.forEach((f, i) => void (statOrNull(f)?.size !== sizes[i] && refuse(`something is writing to ${quoted(f)} at this moment. Stop it first.`)));
-  const end = lineLeftOpen(path);
+  const end = existsSync(path) ? lineLeftOpen(path) : Buffer.alloc(0);
   if (end.length > 0 && !isOwnStart(end)) refuse(`the last line of ${quoted(path)} isn't finished, and a line put there now would cut it in two. If no program is writing it any more, end it and run this again: echo >> ${inCommand(path)}`);
 }

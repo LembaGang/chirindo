@@ -148,8 +148,8 @@ const PUT_BACK = "Put the log's files back as they were, and run this again.";
 
 // The log here can't be gone on with as it is. Its words end with the one way out that always works.
 export class Stuck extends WitnessLogError {
-  constructor(exit: number, text: string, path: string) {
-    super(exit, `${text} If that can't be done, leave the log as it is and go on in a new one that names it: chirindo witness successor ${inCommand(path)} <new log>. Give the new ID to whoever has this one's.`);
+  constructor(exit: number, readonly why: string, path: string) {
+    super(exit, `${why} If that can't be done, leave the log as it is and go on in a new one that names it: chirindo witness successor ${inCommand(path)} <new log>. Give the new ID to whoever has this one's.`);
   }
 }
 
@@ -236,7 +236,7 @@ export function makeAgain(path: string, last: Place, notice: (text: string) => v
     return want.length > 0 && atOnce(startsWith(f.path, want, (e) => e)) !== null;
   };
   if (existsSync(path)) return;
-  if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) throw new WitnessLogError(EXIT.usage, awayText(path));
+  if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) throw new Stuck(EXIT.usage, `${awayText(path)} If it was moved away or deleted, put it back and run this again.`, path);
   makeLog(path);
   notice(`${quoted(path)} wasn't there: the log was rotated, and no new file had been made. An empty one was made, for the same user as the older one.`);
 }
