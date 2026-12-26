@@ -441,7 +441,8 @@ const MAX_ALIKE = 1 << 22;
 function unpackedAtOnce(path: string): Buffer {
   const raw = readFileSync(path);
   if (raw[0] === 0) throw new Broken(path, false, STOPPED);
-  const chunkSize = Math.min(MAX_UNPACKED, Math.max(CHUNK, raw.length < 4 ? 0 : raw.readUInt32LE(raw.length - 4) + 1));
+  // A byte can't hold more than 1,032.
+  const chunkSize = Math.max(CHUNK, Math.min(MAX_UNPACKED, 1032 * raw.length, raw.length < 4 ? 0 : raw.readUInt32LE(raw.length - 4) + 1));
   return gunzipSync(raw, { maxOutputLength: MAX_UNPACKED, chunkSize });
 }
 
