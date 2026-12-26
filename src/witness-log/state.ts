@@ -589,8 +589,8 @@ export function readErasing(dir: string, logId: string): Map<number, Erased> {
 // Written beside and renamed, so a stopped process never leaves half a file. The
 // name is new each time and the file must not exist, so a planted link isn't followed.
 // It keeps the owner and the mode of the one before it.
-// `flush`: on the disk before it returns.
-export function replaceFile(dir: string, name: string, text: string | Buffer, flush = false): void {
+// `flush`: on the disk before it returns. `stands` is asked once it is written: when it says no, nothing is replaced.
+export function replaceFile(dir: string, name: string, text: string | Buffer, flush = false, stands = (): boolean => true): boolean {
   const tmp = file(dir, `${name}.${randomUUID()}`);
   try {
     const was = lstatSync(file(dir, name), { throwIfNoEntry: false });
@@ -604,7 +604,10 @@ export function replaceFile(dir: string, name: string, text: string | Buffer, fl
     } finally {
       closeSync(fd);
     }
-    renameSync(tmp, file(dir, name));
+    const right = stands();
+    if (right) renameSync(tmp, file(dir, name));
+    else rmSync(tmp);
+    return right;
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;
@@ -709,11 +712,15 @@ export function readPlace(dir: string, id?: Identity): Place {
   return { ...place, next: o["next"] as string[], read: o["read"] as ReadFile[], apart: o["apart"] as SetApart[], sealed: o["sealed"] as Sealed | undefined, askedAll: o["asked_all"] as number, comparedAll: o["compared_all"] as number, since, written: o["written"] as string | undefined };
 }
 
-// `waits`: files after the current one are there, so one of them can have been missed since `p.since`. Else its own
-// time is the new one.
-export function writePlace(dir: string, id: Identity, p: Place, waits = false): void {
-  const o = { segment_start: p.start, file: p.file, next: p.next, read: p.read.slice(-1000), apart: p.apart, sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll, folder: folderId(dir), ...(waits ? { since: p.since } : {}), written: p.written };
-  replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n", true);
+// `whole`: whether the log's file is still the one that this is about. Then nothing was rotated before this was
+// written, and its own time is the new `since`. Else a file can have been missed after the old one.
+export function writePlace(dir: string, id: Identity, p: Place, whole: () => boolean): void {
+  const put = (more: object, stands?: () => boolean): boolean => {
+    const o = { segment_start: p.start, file: p.file, next: p.next, read: p.read.slice(-1000), apart: p.apart, sealed: p.sealed, asked_all: p.askedAll, compared_all: p.comparedAll, folder: folderId(dir), written: p.written, ...more };
+    return replaceFile(dir, "state.json", JSON.stringify({ ...o, mac: macOf(id, o) }) + "\n", true, stands);
+  };
+  if (put({}, whole)) p.since = String(statSync(file(dir, "state.json"), { bigint: true }).mtimeNs);
+  else put({ since: p.since });
 }
 
 function folderId(dir: string): string {

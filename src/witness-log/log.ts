@@ -621,6 +621,7 @@ export class LogWriter {
       throw Object.assign(e, { message: `${e.message}\nThe witness couldn't be asked whether it signed for the log as it is now. If you have put the right file back, run this again when it can be reached.` });
     }
     if (all.some((r) => receiptFault(r, this.identity, this.witness) !== null || r["fork"] === "true")) return false;
+    if (all.every((r) => countOf(r) <= this.tree.size && heldBy(this.tree, r))) return false; // it says nothing else than what is kept here
     this.rewind();
     const was = keptContents(this.dir);
     return inSlices(this.repair(older, all.filter((r) => !this.receipts.some((x) => x["signature"] === r["signature"])), (now, n) => {
@@ -775,7 +776,8 @@ export class LogWriter {
   private beside(files: readonly Rotated[], entries: HashList, st = fstatSync(this.fd, { bigint: true })): Beside {
     const { size } = this.tree;
     const now: Newest = { id: fileId(st), time: st.mtimeNs, entries };
-    return new Beside({ ...this.place, size, since: BigInt(this.place.since), contents: (from, to) => this.tree.contents(from, to) }, files, now);
+    const own = rotatedFiles(this.path).find((f) => f.ino === st.ino);
+    return new Beside({ ...this.place, size, since: BigInt(this.place.since), contents: (from, to) => this.tree.contents(from, to) }, own === undefined ? files : [...files, own], now);
   }
 
   // Refuses files with --rotated that can't be meant.
@@ -830,7 +832,7 @@ export class LogWriter {
 
   // Refuses when files here can hold the log's next entries, and nothing shows how they go on from the record.
   private unexplained(beside: Beside): void {
-    const files = beside.strangers;
+    const files = [...beside.strangers, ...beside.explain([]).left.filter((l) => l.apart).map((l) => l.file)];
     if (files.length === 0) return;
     const names = files.sort(byAge).map((f) => quoted(this.shown(f.path)));
     const packed = files.filter((f) => beside.entries(f) === null).map((f) => quoted(this.shown(f.path)));
@@ -884,14 +886,15 @@ export class LogWriter {
   // current file as a new one. `last`: up to the first one that a program still has open, and stays there.
   private *goOnWith(files: readonly string[], now: Entries, last: boolean): Work<void> {
     let left = this.segment.length;
-    if (!last) this.settled(files);
-    const held = this.grace === 0 ? -1 : files.findIndex(stillWritten);
+    const here = this.id;
+    const was = this.place.file;
+    // Copied and emptied: then the copy is done.
+    if (!last && here !== was) this.settled(files);
+    const held = this.grace === 0 || here === was ? -1 : files.findIndex(stillWritten);
     const after = this.next.length > 0 ? this.place.next : [];
     const stats = files.map((f) => statSync(f, { bigint: true }));
     const ids = stats.map(fileId);
     for (const id of ids) this.seen.add(id);
-    const here = this.id;
-    const was = this.place.file;
     for (const [i, f] of files.entries()) {
       if (i === held) {
         closeSync(this.fd);
@@ -1458,12 +1461,10 @@ export class LogWriter {
     this.place.sealed = this.loose.length > 0 ? undefined : { entries: size, root: size === 0 ? "" : this.tree.root().toString("hex"), read: { bytes, sha256: hash.copy().digest("hex") }, receipts: this.kept.seal };
     this.tree.flush();
     this.kept.flush();
-    const waits = this.behind || this.place.next.length > 0;
     const { mtimeNs, nlink } = fstatSync(this.fd, { bigint: true });
     if (!own) this.place.written = undefined;
     else if (nlink > 0n) this.place.written = String(mtimeNs); // what is written to it once it is packed is in no file
-    writePlace(this.dir, this.identity, this.place, waits);
-    if (!waits) this.place.since = String(statSync(join(this.dir, "state.json"), { bigint: true }).mtimeNs);
+    writePlace(this.dir, this.identity, this.place, () => !this.behind && this.place.next.length === 0 && statSync(this.path, { bigint: true, throwIfNoEntry: false })?.ino === this.ino);
     this.saved = size;
   }
 

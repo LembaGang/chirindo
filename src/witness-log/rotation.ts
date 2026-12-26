@@ -51,13 +51,15 @@ export const byAge = (a: Rotated, b: Rotated): number => (later(a, b) ? 1 : late
 // The latest that a file can have been written, by its time: some packers and disks keep that
 // to the millisecond, the second or two, and Node sets it a little beside that.
 const US = 1_000n;
-const near = (t: bigint, unit: bigint): boolean => (t + US) % unit <= 2n * US;
-const latest = ({ mtime: t }: Rotated): bigint => t + US + (near(t, 1_000_000n * US) ? 2_000_000n * US : near(t, 1_000n * US) ? 1_000n * US : 0n);
+const MS = 1_000n * US;
+const BESIDE = 2n * US;
+const near = (t: bigint, unit: bigint): boolean => (t + BESIDE) % unit <= 2n * BESIDE;
+const latest = ({ mtime: t }: Rotated): bigint => t + BESIDE + (near(t, 1_000n * MS) ? 2_000n * MS : near(t, MS) ? MS : 0n);
 // Whether that is the time of its last line, and not that of the packing. gzip keeps the first.
 const keepsTime = (f: Rotated): boolean => !f.path.endsWith(".gz") || !isOwn(f.id) || f.mtime < bornAt(f.id);
 
 // Whether that is the very time at which a file was written last, as gzip and `cp -p` keep it.
-const isAt = (mtime: bigint, t: string | undefined): boolean => t !== undefined && !near(mtime, 1_000n * US) && mtime - BigInt(t) <= US && BigInt(t) - mtime <= US;
+const isAt = (mtime: bigint, t: string | undefined): boolean => t !== undefined && !near(mtime, MS) && mtime - BigInt(t) <= BESIDE && BigInt(t) - mtime <= BESIDE;
 
 // Whether the first is the newer one by its name and by its time.
 export const wrongWay = (a: Rotated, b: Rotated): boolean => later(a, b) && a.mtime > latest(b);
@@ -101,6 +103,8 @@ export class Beside {
     this.goesOn = beginsWith(now.entries, this.current);
     this.rest = now.entries.slice(this.goesOn ? this.current.length : 0);
     this.atLast = this.goesOn && isOwn(now.id) && now.id === on.file;
+    const self = files.find((f) => isOwn(f.id) && f.id === now.id);
+    files = files.filter((f) => f !== self);
     for (const f of files) {
       const plain = f.path.endsWith(".gz") && ![...on.read, ...on.apart].some((r) => unchanged(f, r)) ? files.find((g) => g.path === f.path.slice(0, -3)) : undefined;
       if (plain !== undefined && (this.entries(f) === null || beginsWith(this.entries(plain) ?? new HashList(), this.entries(f)!))) this.twins.set(f, plain);
@@ -130,7 +134,7 @@ export class Beside {
       if (r !== undefined) hold(f, r), this.open.splice(this.open.indexOf(f), 1);
     }
     // A name inside which a number stands may be another log's, unless a file of this one has such a name.
-    const mine = [...this.own.keys(), ...(this.last === undefined ? [] : [this.last])];
+    const mine = [...this.own.keys(), ...[this.last, self].filter((f) => f !== undefined)];
     this.ours = new Set([...this.files.filter((f) => surelyOurs(f) || (this.current.length > 0 && this.open.includes(f) && this.begins(f, this.current))), ...mine].map(family));
   }
 
@@ -164,6 +168,7 @@ export class Beside {
   private isApart(f: Rotated, a: SetApart): boolean {
     if (a.sum === "") return f.id === a.id || (f.size === a.size && String(f.mtime) === a.time);
     const e = this.entries(f);
+    if (a.entries === 0) return e?.length === 0; // with lines it can be any file
     if (e === null || e.length < a.entries || sumOf(e.slice(0, a.entries)) !== a.sum) return false;
     return (isOwn(f.id) && f.id === a.id) || (e.length === a.entries && (this.on.since === 0n || latest(f) < this.on.since || isAt(f.mtime, a.time) || this.tells(e, { self: f, most: 0 })));
   }
@@ -198,12 +203,15 @@ export class Beside {
     return from + e.length <= this.on.size && this.on.contents(from, from + e.length).bytes.equals(e.bytes);
   }
 
+  // Whether a file can be the one read last, going by the same.
+  private wasWritten = (f: Rotated): boolean => this.current.length > 0 && this.begins(f, this.current) && (this.on.written === undefined || latest(f) >= BigInt(this.on.written));
+
   // Whether a file can be this part, going by what it says and by its time. In a copy of the private folder
   // times say nothing.
   private canBe(f: Rotated, r: ReadFile): boolean {
     const e = this.entries(f);
     if (e === null || !beginsWith(e, this.contents(r))) return false;
-    return this.on.since === 0n || !keepsTime(f) || (latest(f) >= BigInt(r.time) && (e.length > lengthOf(r) || f.mtime <= BigInt(r.time) + US));
+    return this.on.since === 0n || !keepsTime(f) || (latest(f) >= BigInt(r.time) && (e.length > lengthOf(r) || f.mtime <= BigInt(r.time) + BESIDE));
   }
 
   // What the files are of which nothing else tells it, by what they say, when these are taken in.
@@ -222,7 +230,7 @@ export class Beside {
       const e = this.entries(f);
       if (e !== null && take(f, (r) => exact(f, r)) !== undefined) continue;
       // A copy: of one on record, or of the file at the log's path, which is still the same one.
-      if (e !== null && (this.parts.some((r) => exact(f, r) || (latest(f) < this.on.since && this.isIn(e, r.from))) || (this.atLast && fresh.length === 0 && beginsWith(this.now.entries, e)))) known.set(f, null);
+      if (e !== null && (this.parts.some((r) => exact(f, r) || (latest(f) < this.on.since && this.isIn(e, r.from) && !(this.last === undefined && !this.atLast && this.wasWritten(f)))) || (this.atLast && fresh.length === 0 && beginsWith(this.now.entries, e)))) known.set(f, null);
       else more.push(f);
     }
     const left: Left[] = [];
@@ -254,7 +262,7 @@ export class Beside {
     const all: (Reading & { left: Left[]; sure: boolean })[] = [];
     const empty = this.current.length === 0;
     // One that is a copy of the file read last, or that file, emptied since.
-    const canBeLast = (f: Rotated): boolean => (!this.atLast || (bornAt(f.id) >= this.on.since && (empty || !this.tells(this.current)))) && (empty ? this.isNew(f) : this.begins(f, this.current) && (this.on.written === undefined || latest(f) >= BigInt(this.on.written)));
+    const canBeLast = (f: Rotated): boolean => (!this.atLast || (bornAt(f.id) >= this.on.since && (empty || !this.tells(this.current)))) && (empty ? this.isNew(f) : this.wasWritten(f));
     const { last } = this;
     if (this.goesOn && last === undefined) all.push({ fresh: [], files: [], byId: this.atLast, left: this.explain([]).left, sure: this.atLast || (!empty && this.tells(this.current)) });
     for (const [name, up] of this.families) {
@@ -352,7 +360,9 @@ export class Beside {
     }
     for (const [f, a] of this.apart) if (!unchanged(f, a)) apart.delete(a.id), apart.set(f.id, { ...a, ...seenAs(f), ...(more(f, a.entries) ? { size: 0 } : {}) });
     for (const [f, plain] of this.twins) if (this.entries(f) !== null && (this.own.has(plain) || known.has(plain) || this.apart.has(plain))) apart.set(f.id, setApart(f, this.entries(f)));
-    return { read: [...read.values()], apart: [...apart.values()].slice(-1000) };
+    // Empty ones that nobody saw at the log's path: what they still get came before what is next.
+    const empty = this.files.filter((f) => this.ours.has(family(f)) && f !== this.last && !this.own.has(f) && !this.apart.has(f) && !this.twins.has(f) && this.entries(f)?.length === 0).sort(byAge);
+    return { read: [...read.values(), ...empty.map((f) => ({ ...seenAs(f), from: this.on.start, to: this.on.start }))], apart: [...apart.values()].slice(-1000) };
   }
 }
 
@@ -385,7 +395,7 @@ export function leftOver(path: string): string[] {
   const contents = (from: number, to: number): HashList => keptContents(dir, from, to);
   const all = rotatedFiles(path);
   const older = all.find((f) => f.id === place.file);
-  const files = all.filter((f) => f.ino !== now?.ino && f !== older);
+  const files = all.filter((f) => f.ino !== now?.ino);
   const beside = new Beside({ ...place, size, since: BigInt(place.since), contents }, files, { id: place.file, time: 0n, entries: contents(place.start, size) });
   // Newer files wait for the one that is still being read.
   const wait = now === undefined || fileId(now) !== place.file ? [...beside.strangers.filter((f) => older === undefined || later(f, older) || latest(f) >= BigInt(place.since)).map((f) => f.path), ...(now !== undefined && now.size > 0n ? [path] : [])] : [];

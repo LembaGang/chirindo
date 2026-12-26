@@ -161,7 +161,7 @@ it("`successor` goes by the witness that the log's own folder names, and says th
   expect((await run([thief])).code).toBe(0);
   appendFileSync(log, "b\n");
   const r = await run(["successor", log, join(dir, "agent-2.log")], { overtaken: true, witness: rw.url, "witness-key": rw.publicKeyHex, "witness-name": "witness.test" });
-  expect(r).toMatchObject({ code: 0, out: expect.stringContaining("The new log has no recovery key, and it can't get one any more.") });
+  expect(r).toMatchObject({ code: 5, out: expect.stringContaining("The new log has no recovery key, and it can't get one any more.") });
   // The old one alone names its witness here.
   rmSync(join(dir, "agent-2.log"));
   rmSync(proofFileFor(join(dir, "agent-2.log")));
