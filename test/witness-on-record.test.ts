@@ -594,6 +594,19 @@ describe("the file read last is deleted, and the first rotations went by unseen"
     expect(r).toMatchObject({ code: 10, text: expect.stringMatching(/^CHANGED: from entry 2 on/m) });
     expect(r.text).not.toContain("nobody changed anything");
   });
+  it("the file read last is gone, and the next one begins otherwise: the answer that is printed is true, and nothing warns of it", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    rotate(log, "two\n");
+    rotate(log, "three\n");
+    rmSync(`${log}.2`);
+    const { code, text } = await run([log]);
+    expect(code).toBe(2);
+    expect(text).not.toContain("Don't run that");
+    expect((await run([log], [`${log}.1`])).code).toBe(0);
+    await all(log, 3);
+  });
   it("two files that share two lines aren't taken for an edited one", async () => {
     const log = fresh();
     writeFileSync(log, "a\nb\nc\n");

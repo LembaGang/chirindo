@@ -374,9 +374,9 @@ export class Beside {
   // file before it on record isn't there beside it. The one read last can be gone, and this one, which begins the
   // same, came after it: "ask", when it was made since and no packer did that, when all of these entries stand elsewhere too, or other files begin the same and
   // none shows where they begin to differ. "say", when nothing speaks for that.
-  guessed({ fresh: [x], byId }: Reading): "ask" | "say" | undefined {
+  guessed({ fresh: [x], byId, gone }: Reading): "ask" | "say" | undefined {
     const { current, now } = this;
-    if (byId || this.atLast || this.last !== undefined || current.length === 0 || this.on.since === 0n) return undefined;
+    if (byId || gone === true || this.atLast || this.last !== undefined || current.length === 0 || this.on.since === 0n) return undefined;
     const before = (f: Rotated | undefined): boolean => f !== undefined && this.own.has(f) && lengthOf(this.own.get(f)!) > 0 && this.own.get(f)!.to === this.on.start;
     const up = x === undefined ? [] : this.families.get(this.family(x))!;
     if (x === undefined ? [...this.own.keys()].some(before) : [up, [...up].reverse()].some((l) => before(l[l.indexOf(x) - 1]))) return undefined;
