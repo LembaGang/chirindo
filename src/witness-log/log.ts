@@ -231,12 +231,14 @@ export function makeAgain(path: string, last: Place, notice: (text: string) => v
   // It was packed since: then it is known by what it says. An empty one by the file before it.
   const saysTheLast = (f: Rotated): boolean => {
     const dir = stateDirFor(path);
-    const from = keptEntries(dir) > last.start ? last.start : (startsOf(last).at(-1) ?? 0);
+    const kept = keptEntries(dir);
+    if (kept < last.start) return false;
+    const from = kept > last.start ? last.start : (startsOf(last).at(-1) ?? 0);
     const want = keptContents(dir, from, from === last.start ? undefined : last.start);
     return want.length > 0 && atOnce(startsWith(f.path, want, (e) => e)) !== null;
   };
   if (existsSync(path)) return;
-  if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) throw last.file === null ? new WitnessLogError(EXIT.usage, awayText(path)) : new Stuck(EXIT.usage, `${awayText(path)} If it was moved away or deleted, put it back and run this again.`, path);
+  if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) throw new Stuck(EXIT.usage, `${awayText(path)} If it was moved away or deleted, put it back and run this again.`, path);
   makeLog(path);
   notice(`${quoted(path)} wasn't there: the log was rotated, and no new file had been made. An empty one was made, for the same user as the older one.`);
 }

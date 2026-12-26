@@ -29,6 +29,7 @@ export function olderParts(path: string): OlderPart[] {
   const starts = startsOf(place);
   const ids = place.read.filter((r) => r.to > r.from).map((r) => r.id);
   const all = olderBeside(path);
+  const kept = keptEntries(dir); // fewer where that file was damaged: then nothing tells which file the others were
   const parts = starts.map((from, i) => ({ from, to: Math.max(from, starts[i + 1] ?? start) }));
   const erased = id.erased.size > 0;
   const out = new Map<number, OlderPart>();
@@ -39,6 +40,7 @@ export function olderParts(path: string): OlderPart[] {
   for (const [i, { from, to }] of [...parts.entries()].reverse()) {
     // Read only when one of them can say it: there can be a thousand parts, and one can be long.
     look();
+    if (to > kept) continue;
     const first = to === from ? undefined : keptContents(dir, from, from + 1).at(0);
     if (!all.some((f) => f.hashes.length >= to - from && (first === undefined || erased || f.hashes.has(0, first)))) continue;
     const want = keptContents(dir, from, to);
@@ -48,7 +50,7 @@ export function olderParts(path: string): OlderPart[] {
     if (at >= 0) out.set(i, { path: take(all, at), late: says[at]! > 0 });
   }
   for (const [i, { from, to }] of parts.entries()) {
-    if (out.has(i) || to === from || !all.some((f) => 2 * f.hashes.length >= to - from)) continue;
+    if (out.has(i) || to === from || to > kept || !all.some((f) => 2 * f.hashes.length >= to - from)) continue;
     const alike = shared(all, dir, from, to);
     const most = alike.reduce((a, b) => Math.max(a, b), 0);
     if (2 * most >= to - from) out.set(i, { path: take(all, alike.indexOf(most)), late: false });

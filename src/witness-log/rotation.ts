@@ -401,12 +401,12 @@ export const lateText = (file: string, path: string, after?: number): string =>
   `Lines were still written to ${file} after the log had moved on. They have no receipts, and a check of all files reads CHANGED from there. Move them${after === undefined ? "" : `, all but the first ${after === 1 ? "line" : `${after} lines`} of that file,`} from there to the end of ${quoted(basename(path))}: then they get theirs. Make the program reopen its log at rotation.`;
 
 const lines = (n: number): string => (n === 1 ? "1 line" : `${n} lines`);
-function leftText({ file, lines: n, after, apart }: Left, path: string): string {
+function leftText({ file, lines: n, after, apart }: Left, path: string, was: boolean): string {
   const name = quoted(basename(file.path));
   const elsewhere = "If that file isn't part of the log, move it to another folder.";
   if (n === 0) return `${name} can't be read here, so nobody knows whether what it holds is on record. Unpack it, or pack it with gzip. ${elsewhere}`;
   if (after > 0 && !apart) return lateText(name, path, after);
-  return `${name} holds ${lines(n)} that ${n === 1 ? "isn't" : "aren't"} on record${apart ? `, behind the first ${after === 1 ? "line" : lines(after)}: that file isn't part of the record, and ${n === 1 ? "this line came" : "these came"} since it began` : ""}. If ${n === 1 ? "it belongs" : "they belong"} to the log, move ${n === 1 ? "it" : "them"} from there to the end of ${quoted(basename(path))}. ${elsewhere}`;
+  return `${name} holds ${lines(n)} that ${n === 1 ? "isn't" : "aren't"} on record${apart ? `, behind the first ${after === 1 ? "line" : lines(after)}: that file isn't part of the record, and ${n === 1 ? "this line came" : "these came"} since it began` : ""}.${was ? " It was on record with other lines: if it was changed since, put it back as it was." : ""} If ${n === 1 ? "it belongs" : "they belong"} to the log, move ${n === 1 ? "it" : "them"} from there to the end of ${quoted(basename(path))}. ${elsewhere}`;
 }
 
 // The only place that says whether everything is on record: every line in every file that by its name belongs
@@ -428,7 +428,7 @@ export function leftOver(path: string): string[] {
   // Newer files wait for the one that is still being read.
   const wait = now === undefined || fileId(now) !== place.file ? [...beside.strangers.filter((f) => (known.get(f) ?? null) === null && (older === undefined || later(f, older) || latest(f) >= BigInt(place.since))).map((f) => f.path), ...(now !== undefined && now.size > 0n ? [path] : [])] : [];
   return [
-    ...left.filter((l) => !wait.includes(l.file.path)).map((l) => leftText(l, path)),
+    ...left.filter((l) => !wait.includes(l.file.path)).map((l) => leftText(l, path, isOwn(l.file.id) && place.read.some((r) => r.id === l.file.id && lengthOf(r) > 0))),
     ...(wait.length > 0 ? [`NOT ALL: the entries in ${wait.map((f) => quoted(basename(f))).join(", ")} aren't on record yet: ${between(older === undefined ? undefined : statSync(older.path, { throwIfNoEntry: false }))}. Run this again then.`] : []),
   ];
 }

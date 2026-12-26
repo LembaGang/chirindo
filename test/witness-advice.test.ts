@@ -101,6 +101,7 @@ function adviceIn(text: string, c: Case): [string, () => Promise<void>][] {
   if (/If one of them isn't part of the log, move it to another folder|If not, move (?:it|them) to another folder|that file isn't part of the log, move it/.test(text)) for (const f of names(text.split("\n")[0]!).filter((x) => x !== c.log)) add(`move ${basename(f)} away`, () => away([f]));
   if (/Unpack it, or pack it with gzip/.test(text)) add("pack it with gzip", () => names(text).filter((f) => f.endsWith(".xz")).forEach((f) => (writeFileSync(f.replace(/xz$/, "gz"), gzipSync("later\n")), rmSync(f))));
   if (/Put the log's (?:files back as they were|newest file back)|put the newest one in its place|bring back|put the right file back/.test(text) && c.right !== undefined) add("put the right files back", () => (rmSync(c.log), c.copy(join(c.right!, "agent.log"), c.log)));
+  if (/put it back as it was/.test(text)) add("put the older file back", () => c.copy(join(c.right!, "agent.log.1"), c.older(1)));
   if (/echo >> /.test(text)) add("end the last line", () => c.put("\n"));
   if (/has reopened the log or ended|make that program reopen its log|may still write to/.test(text)) add("end the program", () => c.letGo());
   return out;
@@ -150,6 +151,37 @@ const states: [string, (c: Case) => Promise<void>][] = [
   ["an older private folder, and its log's file is deleted", async (c) => (c.put("one\n"), await c.look(), c.copy(join(c.dir, ".witness"), `${c.log}-folder`), c.put("two\n"), c.rotate("three\n"), await c.look(), rmSync(c.older(1)), c.copy(`${c.log}-folder`, join(c.dir, ".witness")))],
   ["the log's folder without the log", async (c) => (c.put("one\n"), await c.look(), rmSync(c.log))],
 ];
+// What is kept here spoilt in each way, beside files spoilt in each way.
+const kept: [string, (dir: string, log: string) => void][] = [
+  ["nothing", () => undefined],
+  ["`leaves` gone", (dir) => (rmSync(join(dir, "leaves")), rmSync(join(dir, "tree")))],
+  ["`leaves` cut", (dir) => truncateSync(join(dir, "leaves"), 32)],
+  ["`state.json` gone", (dir) => rmSync(join(dir, "state.json"))],
+  ["`leaves` and `state.json` gone", (dir) => (rmSync(join(dir, "leaves")), rmSync(join(dir, "state.json")))],
+  ["`leaves` and the proof file gone", (dir, log) => (rmSync(join(dir, "leaves")), rmSync(`${log}.witness`))],
+];
+const beside: [string, (c: Case) => void][] = [
+  ["the log edited", (c) => writeFileSync(c.log, "four\nFIVE\n")],
+  ["the log cut", (c) => writeFileSync(c.log, "four\n")],
+  ["the older file edited", (c) => writeFileSync(c.older(1), "one\nTWO\nthree\n")],
+  ["the older file gone", (c) => rmSync(c.older(1))],
+  ["both edited", (c) => (writeFileSync(c.log, "four\nFIVE\n"), writeFileSync(c.older(1), "one\nTWO\nthree\n"))],
+  ["the log gone", (c) => rmSync(c.log)],
+];
+for (const [k, spoil] of kept) {
+  for (const [f, change] of beside) {
+    states.push([`${k}, and ${f}`, async (c) => {
+      c.put("one\ntwo\nthree\n");
+      await c.look();
+      c.rotate("four\nfive\n");
+      await c.look();
+      c.save("right");
+      c.right = `${c.dir}-right`;
+      spoil(join(c.dir, ".witness", "agent.log"), c.log);
+      change(c);
+    }]);
+  }
+}
 
 describe("each way on that is printed works when it is typed", () => {
   for (const [name, make] of states) {
