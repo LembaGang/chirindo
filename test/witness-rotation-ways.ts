@@ -257,7 +257,8 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
         // Files that say the same, and the older ones deleted: only a new log goes on.
         const last = old[looked]; // the one that was read last
         const there = last !== undefined && existsSync(plain(last)); // under its own ID
-        return repeats !== "never" && !there && /and no answer is asked for/.test(r.out) ? ((told.ended = true), "ended") : `no true answer in: ${r.out}`;
+        // One line in the whole log: no other shows whether its number ever changes.
+        return (repeats !== "never" || n === 1) && !there && /and no answer is asked for/.test(r.out) ? ((told.ended = true), "ended") : `no true answer in: ${r.out}`;
       }
       did.push(`asked, answered ${a.command.replaceAll(dir, "").replace("chirindo witness ", "")}${a.away.length > 0 ? ` without ${a.away.map((f) => basename(f)).join()}` : ""}`);
       for (const f of a.away) {
