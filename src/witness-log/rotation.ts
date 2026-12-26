@@ -376,13 +376,13 @@ export class Beside {
     if (this.current.length > 0 || now.length === 0) return undefined;
     for (const [i, r] of [...this.parts].reverse().entries()) {
       if (this.held.has(r) || this.open.some((f) => this.begins(f, this.contents(r)))) continue;
-      const same = now.sameUpTo(this.on.contents(r.from, Math.min(this.on.size, r.from + now.length)));
+      const same = now.sameUpTo(this.contents(r));
       if (same < Math.min(now.length, lengthOf(r))) continue;
       // Programs begin each file with the same line.
       if ((isAt(time, r.time) && same === lengthOf(r)) || this.tells(now.slice(0, same), { from: 1, rest: now.slice(same) })) return r;
       // A file that nothing is known of shows that the log was rotated since, also when it holds nothing.
       const rotated = this.files.some((f) => !this.own.has(f) && !this.apart.has(f));
-      if (i === 0 && same >= lengthOf(r) && r === this.on.read.at(-1) && !rotated) return null;
+      if (i === 0 && same === lengthOf(r) && r === this.on.read.at(-1) && !rotated) return null;
     }
     return undefined;
   }
