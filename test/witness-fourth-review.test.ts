@@ -524,4 +524,35 @@ describe("a file that says nothing but what is on record is never offered as a n
       expect((await run([l.log])).text).toContain("WITNESSED: 7 entries");
     }
   });
+  it("a line without a time or a number that came just once doesn't show which file was read last", async () => {
+    const l = life();
+    l.add(2);
+    await run([l.log]);
+    await pause();
+    l.to("agent.log.1");
+    writeFileSync(l.log, "request failed, retrying\n");
+    await run([l.log]);
+    await pause();
+    // Two rotations unseen, one file is kept: the file read last is gone, and the next one begins with the same line.
+    writeFileSync(`${l.log}.1`, "request failed, retrying\ndone 1\n");
+    writeFileSync(l.log, "done 2\n");
+    const older = join(dirname(l.log), "agent.log.2");
+    renameSync(`${l.log}.1`, older);
+    renameSync(older, `${l.log}.1`);
+    const r = await run([l.log]);
+    expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/no answer is asked for[^]*chirindo witness successor/) });
+    expect(r.text).not.toContain("--rotated");
+  });
+  for (const [what, line] of [["the same line", () => "ok\n"], ["lines without a time or a number", (i: number) => `${["search", "send", "refund"][i % 3]}\n`], ["lines with a number", (i: number) => `{"n":${i}}\n`]] as const)
+    it(`a log that is written out whole each time goes on with ${what}`, async () => {
+      const log = join(mkdtempSync(join(root, "x-")), "agent.log");
+      for (const n of [1, 4, 60, 63]) {
+        writeFileSync(`${log}.tmp`, Array.from({ length: n }, (_, i) => line(i)).join(""));
+        renameSync(`${log}.tmp`, log);
+        const r = await run([log]);
+        expect(r).toMatchObject({ code: 0, text: expect.stringMatching(new RegExp(`WITNESSED: ${n} entr`)) });
+        await pause();
+      }
+      expect((await run(["check", log], { id: await idOf(log) })).code).toBe(0);
+    });
 });

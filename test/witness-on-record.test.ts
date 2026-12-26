@@ -119,12 +119,12 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
       };
       writeFileSync(log, "before the record\n");
       over();
-      appendFileSync(log, "one\ntwo\n");
+      appendFileSync(log, "line 1\nline 2\n");
       expect((await run([log])).code).toBe(0);
       await pause();
-      appendFileSync(log, "three\n");
+      appendFileSync(log, "line 3\n");
       over();
-      appendFileSync(log, "four\n");
+      appendFileSync(log, "line 4\n");
       await all(log, 4);
       expect((await run(["record", log, "five"])).code).toBe(0);
       await pause();
@@ -337,17 +337,17 @@ describe("the private folder comes back from a backup, and the log goes on", () 
   for (const wrong of [false, true]) {
     it(`where the highest number is the newest file${wrong ? ", and an older copy of the log had been in place" : ""} (h2c)`, async () => {
       const log = fresh();
-      writeFileSync(log, "one\n");
+      writeFileSync(log, "line 1\n");
       await run([log]);
       const id = await idOf(log);
-      for (const [n, next] of [[1, "two\n"], [2, "three\n"]] as const) {
+      for (const [n, next] of [[1, "line 2\n"], [2, "line 3\n"]] as const) {
         renameSync(log, `${log}.${n}`);
         writeFileSync(log, next);
         await all(log, n + 1);
       }
       for (const f of [log, `${log}.witness`]) copy(f, `${f}-old`);
       copy(priv(log), `${log}-folder`);
-      appendFileSync(log, "four\n");
+      appendFileSync(log, "line 4\n");
       await all(log, 4);
       copy(`${log}-folder`, priv(log));
       if (wrong) {
@@ -745,25 +745,26 @@ describe("a log that says the same line again and again, rotated while nothing w
     await all(log, 5);
     await checks(id, `${log}.2`, `${log}.1.gz`, log);
   });
-  it("only empty files came between, and each file begins with the same line: asked, and the answer works", async () => {
+  it("only empty files came between, and each file begins with the same line: nothing is asked, and what is named goes on record whole", async () => {
     const log = fresh();
     writeFileSync(log, "service started\n");
     await run([log]);
     rotate(log);
     rotate(log, "service started\none\n");
     rmSync(`${log}.2`);
-    const { code, text } = await run([log]);
-    expect({ code, text }).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.1`) });
+    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringMatching(/no answer is asked for[^]*chirindo witness successor/) });
+    // Whoever knows that the empty file came after the deleted one can say so.
     expect((await run([log], [`${log}.1`])).code).toBe(0);
     await all(log, 3);
   });
-  it("no older file is there: a new one or a copy, so only a new log goes on", async () => {
+  it("no older file is there, and none was ever seen: written out whole again, it goes on and says so", async () => {
     const log = fresh();
     writeFileSync(log, OK);
     await run([log]);
     rmSync(log);
     writeFileSync(log, OK.repeat(2));
-    await stops(log);
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(/taken for a copy of that one[^]*WITNESSED: 2 entries/) });
+    expect((await run(["check", log], [], { id: await idOf(log) })).code).toBe(0);
   });
   it("the first line of the file that is gone came just once until then: it goes on, and says what that would mean for a new file", async () => {
     const log = fresh();
@@ -784,10 +785,10 @@ describe("a log that says the same line again and again, rotated while nothing w
   });
   it("another file shows where they begin to differ: it goes on, and says what it went by", async () => {
     const log = fresh();
-    writeFileSync(log, `${OK}one\n`);
+    writeFileSync(log, `${OK}line 1\n`);
     await run([log]);
-    appendFileSync(log, "two\n");
-    rotate(log, `${OK}three\n`);
+    appendFileSync(log, "line 2\n");
+    rotate(log, `${OK}line 3\n`);
     gzip(`${log}.1`);
     expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(/"agent\.log\.1\.gz" was taken for the file that was read last, because it begins with the same 2 lines\./) });
     await all(log, 5);

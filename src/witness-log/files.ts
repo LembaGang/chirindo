@@ -719,8 +719,7 @@ export function* startsWith(path: string, seg: HashList, kept: (e: Entries) => H
   }
 }
 
-// A look at the first part only: most files beside a log differ from the first line on.
-function beginsLike(path: string, seg: HashList, kept: (e: Entries) => HashList): boolean {
+function firstPart(path: string): Buffer {
   const fd = openSync(path, "r");
   let part: Buffer;
   try {
@@ -729,8 +728,21 @@ function beginsLike(path: string, seg: HashList, kept: (e: Entries) => HashList)
   } finally {
     closeSync(fd);
   }
-  if (path.endsWith(".gz")) part = gunzipSync(part, { finishFlush: zlib.Z_SYNC_FLUSH, maxOutputLength: MAX_UNPACKED }).subarray(0, CHUNK);
-  const some = kept(Entries.of(new EntrySplitter().push(part)));
+  return path.endsWith(".gz") ? gunzipSync(part, { finishFlush: zlib.Z_SYNC_FLUSH, maxOutputLength: MAX_UNPACKED }).subarray(0, CHUNK) : part;
+}
+
+// The first lines of a file as text, without empty ones. None of a file that can't be read.
+export function firstLines(path: string): string[] {
+  try {
+    return firstPart(path).toString("latin1").split("\n").filter((l) => l.trim() !== "");
+  } catch {
+    return [];
+  }
+}
+
+// A look at the first part only: most files beside a log differ from the first line on.
+function beginsLike(path: string, seg: HashList, kept: (e: Entries) => HashList): boolean {
+  const some = kept(Entries.of(new EntrySplitter().push(firstPart(path))));
   return some.sameUpTo(seg) === Math.min(some.length, seg.length);
 }
 

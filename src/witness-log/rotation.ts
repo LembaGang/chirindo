@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { statSync, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { Entries, entriesOf, fileId, later, maybeOther, rotatedFiles, type Rotated } from "./files.js";
+import { Entries, entriesOf, fileId, firstLines, later, maybeOther, rotatedFiles, type Rotated } from "./files.js";
 import { inCommand, quoted } from "./say.js";
 import { hasState, loadIdentity, readPlace, stateDirFor, type Place, type ReadFile, type SetApart } from "./state.js";
 import { atOnce, keptContents, keptEntries } from "./store.js";
@@ -403,10 +403,13 @@ export class Beside {
   // same, came after it: "ask", when it was made since and no packer did that, when all of these entries stand elsewhere too, or other files begin the same and
   // none shows where they begin to differ. "say", when nothing speaks for that.
   guessed({ fresh: [x], byId, gone }: Reading): "ask" | "say" | undefined {
-    const { current } = this;
+    const { current, now } = this;
     if (byId || gone === true || this.atLast || this.last !== undefined || current.length === 0) return undefined;
     // In a copy of the private folder no time says anything. A log that was moved goes on, and that is said.
     if (this.on.since === 0n && x === undefined) return this.howSure(x) === "ask" ? "say" : undefined;
+    // Never rotated, as far as anybody saw: a log that is written out whole each time. What it holds is on record then,
+    // also when somebody deleted the one before it.
+    if (x === undefined && this.on.start === 0 && this.on.read.length === 0 && this.files.length === 0) return this.tells(current, { rest: now.entries.slice(current.length) }) && !this.canComeAgain(x) ? undefined : "say";
     if (x === undefined) {
       const before = [...this.own.keys()].filter(this.isBefore);
       if (before.length > 0) return before.some((f) => f.name.number === 0 || f.name.number === 1) ? undefined : "ask";
@@ -450,11 +453,22 @@ export class Beside {
     return e !== null && e.length > 0 && this.parts.some((r) => this.begins(f, this.contents(r))) && !this.tells(e, { self: f, most: 0 });
   };
 
+  // Whether no line of the file read last, which this one begins with, has a time, or a number that others of its kind
+  // have otherwise. Such lines can come again word for word, also when they came just once until now.
+  private canComeAgain(x: Rotated | undefined): boolean {
+    const lines = firstLines(x?.path ?? this.on.path);
+    const kind = (l: string): string => l.replace(/[0-9a-f]{8,}|\d+/gi, "#");
+    const all = new Map<string, Set<string>>();
+    for (const l of [...lines, ...[this.on.path, ...this.files.map((f) => f.path)].filter((f) => f !== x?.path).flatMap(firstLines)]) all.set(kind(l), (all.get(kind(l)) ?? new Set()).add(l));
+    return !lines.slice(0, this.current.length).some((l) => /\d\d:\d\d|\d{10}/.test(l) || all.get(kind(l))!.size > 1);
+  }
+
   private howSure(x: Rotated | undefined): "ask" | "say" {
     const { current, now } = this;
     if (x !== undefined && !x.path.endsWith(".gz") && isOwn(x.id) && this.on.since > 0n && now.id !== this.on.file && bornAt(x.id) >= this.on.since) return "ask"; // made since: not by a rename, nor by copying and emptying
     const more = (e: HashList): HashList => e.slice(current.length);
     if (!this.tells(current, x === undefined ? { rest: more(now.entries) } : { self: x, rest: [now.entries, more(this.entries(x)!)] })) return "ask";
+    if (this.canComeAgain(x)) return "ask";
     const alike = [...this.parts.map(this.contents), ...(x === undefined ? [] : [now.entries]), ...this.open.filter((f) => f !== x).map((f) => this.entries(f) ?? new HashList())].filter((e) => e.sameUpTo(current) > 0);
     return alike.length > 0 && alike.every((e) => e.sameUpTo(current) === Math.min(e.length, current.length)) ? "ask" : "say";
   }
