@@ -184,7 +184,7 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
       const most = before.reduce((a, p) => a + linesOf(p.path).length, 0);
       return from < 0 || (most >= from && most - before.reduce((a, p) => a + p.late, 0) <= from) ? [parts.slice(k)] : [];
     });
-    if (text.includes("Nothing here shows whether the highest number is the oldest")) return { rotated: parts.filter((p) => p.path !== log && !p.gone && p.rec === 0 && linesOf(p.path).length > 0).map((p) => p.path), move: [] };
+    if (text.includes("--rotated <the oldest>")) return { rotated: parts.filter((p) => p.path !== log && !p.gone && p.rec === 0 && linesOf(p.path).length > 0).map((p) => p.path), move: [] };
     for (const l of text.split("\n")) {
       if (l.includes(" is another log, such as another agent's")) continue; // never so here: all are this log's
       const command = /chirindo witness \S+((?: --rotated \S+)*)(?= If |$)/.exec(l.startsWith("NOT DONE") ? (/once: (.*)$/.exec(l)?.[1] ?? "") : l)?.[1];
