@@ -32,7 +32,9 @@ export interface Told {
 
 export type Seen = { url: string; opts: { url: string; key: string } };
 
-const setTime = (path: string, ns: bigint): void => void execFileSync("touch", ["-d", `@${ns / 1_000_000_000n}.${String(ns % 1_000_000_000n).padStart(9, "0")}`, path]);
+// In the form that touch reads on Linux and on a Mac.
+const setTime = (path: string, ns: bigint): void =>
+  void execFileSync("touch", ["-d", `${new Date(Number(ns / 1_000_000_000n) * 1000).toISOString().slice(0, 19)}.${String(ns % 1_000_000_000n).padStart(9, "0")}Z`, path]);
 const CUT: Record<string, bigint> = { exact: 1n, us: 1_000n, ms: 1_000_000n, s: 1_000_000_000n, "2 s": 2_000_000_000n };
 const textOf = (f: string): string => (f.endsWith(".gz") ? gunzipSync(readFileSync(f)) : readFileSync(f)).toString("utf8");
 const countOf = (f: string): number => textOf(f).split(/\r?\n/).filter((l) => l !== "").length;
