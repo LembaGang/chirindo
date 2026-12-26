@@ -340,9 +340,11 @@ export class Beside {
       }
     }
     // Deleted, before anybody saw the files that came after it.
-    if (all.length === 0 && !this.goesOn && last === undefined && this.on.since > 0n && this.open.some((f) => this.ours.has(this.family(f)))) {
+    // One that came after it can be empty: then that is what tells of the rotation.
+    const came = (f: Rotated): boolean => this.open.includes(f) || (this.now.id !== this.on.file && f.size === 0 && !this.own.has(f) && !this.apart.has(f) && bornAt(f.id) >= this.on.since);
+    if (all.length === 0 && !this.goesOn && last === undefined && this.on.since > 0n && this.files.some((f) => this.ours.has(this.family(f)) && came(f))) {
       for (const [name, up] of this.families) {
-        const fresh = up.filter((f) => this.open.includes(f));
+        const fresh = up.filter(came);
         if (this.ours.has(name) && fresh.length > 0 && fresh.every(this.isNew)) all.push({ fresh, files: fresh, byId: false, gone: true, left: this.explain(fresh).left, sure: false });
       }
     }

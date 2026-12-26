@@ -64,6 +64,33 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     await all(log, 3);
     await checks(id, `${log}.2`, `${log}.1`, log);
   });
+  for (const [what, between, now] of [["and nothing was written since", "", ""], ["and the log has a line", "", "four\n"], ["and the file between has one", "three\n", ""]] as const) {
+    it(`the file read last was deleted by rotation, ${what}: asked about, and the answer works`, async () => {
+      const log = fresh();
+      writeFileSync(log, "one\ntwo\n");
+      await run([log]);
+      const id = await idOf(log);
+      rotate(log, between);
+      rotate(log, now);
+      rmSync(`${log}.2`);
+      expect(await run([log])).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: .*--rotated \S*agent\.log\.1$/m) });
+      expect((await run([log], [`${log}.1`])).code).toBe(0);
+      const n = 2 + between.length / 6 + (now === "" ? 0 : 1);
+      await all(log, n);
+      appendFileSync(log, "five\n");
+      await all(log, n + 1);
+      // The first two are in no file any more, and that is all that is said.
+      expect(await run(["check", `${log}.1`, log], [], { id })).toMatchObject({ code: 11, text: expect.stringContaining("Entries 1 to 2 are not in the files you gave.") });
+    });
+  }
+  it("a log that was emptied, with an empty file beside it that rotation didn't make, is still SHORTER", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    writeFileSync(log, "");
+    writeFileSync(`${log}.1`, "");
+    expect(await run([log])).toMatchObject({ code: 11 });
+  });
   it("the same line, when the log has gone on by then: it is named at every run, until it is moved", async () => {
     const log = fresh();
     writeFileSync(log, "one\n");
