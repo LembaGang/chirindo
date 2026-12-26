@@ -503,7 +503,7 @@ describe("a file that says nothing but what is on record is never offered as a n
   });
   it("numbered files that came after a deleted one are named oldest first, or in no order", async () => {
     const at = (f: string, s: number): void => utimesSync(f, new Date(), new Date(Date.now() + (100 - s) * 1_000));
-    for (const [ages, order] of [[[40, 30, 20], ["2", "3", "4"]], [[20, 30, 40], ["4", "3", "2"]], [[30, 30, 30], null]] as const) {
+    for (const [ages, order] of [[[20, 30, 40], ["4", "3", "2"]], [[40, 30, 20], null], [[30, 30, 30], null]] as const) {
       const l = life();
       l.add(2);
       await run([l.log]);
@@ -516,7 +516,12 @@ describe("a file that says nothing but what is on record is never offered as a n
       const printed = [...r.text.matchAll(/--rotated \S*agent\.log\.(\d)/g)].map((m) => m[1]);
       expect(printed, r.text).toEqual(order ?? []);
       if (order === null) expect(r.text).toContain("Nothing here shows whether the highest number is the oldest file or the newest");
-      else expect((await run([l.log], {}, order.map((n) => `${l.log}.${n}`))).text).toContain("WITNESSED: 6 entries");
+      const id = await idOf(l.log);
+      const inOrder = (order ?? ["2", "3", "4"]).map((n) => `${l.log}.${n}`);
+      expect((await run([l.log], {}, inOrder)).text).toContain("WITNESSED: 6 entries");
+      expect((await run(["check", ...inOrder, l.log], { id, from: "3" })).code).toBe(0);
+      appendFileSync(l.log, "more\n");
+      expect((await run([l.log])).text).toContain("WITNESSED: 7 entries");
     }
   });
 });

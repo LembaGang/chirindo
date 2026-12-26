@@ -116,6 +116,7 @@ export const MAX_ENTRY = 1 << 20;
 
 export { EntrySplitter } from "./files.js";
 
+const UNSORTED = "Nothing here shows whether the highest number is the oldest file or the newest, so look into them first.";
 const BEGINS_THE_SAME = "The log's file isn't the one that was read last, and begins with the same lines. It was taken for a copy of that one, such as after a move. If it is a new one, and the file before it was deleted, its first lines are missing from the record. Entries that differ, by a time or a number, avoid that.";
 
 // Whether `now` looks like the known entries edited: at least half of what it says, and at
@@ -849,7 +850,10 @@ export class LogWriter {
     const paths = named.filter((f) => !own.includes(f));
     const n = beside.named(paths, readings);
     const fresh = paths.slice(n ?? 0);
-    const agree = readings.filter((r) => r.fresh.filter((f) => beside.entries(f)?.length !== 0).map((f) => f.path).join("\n") === fresh.join("\n")); // an empty one says nothing
+    // Where nothing shows which of them is the oldest, the order is the one that was given.
+    const given = fresh.flatMap((p) => beside.files.find((f) => f.path === p) ?? []);
+    const asGiven = readings.map((r) => (r.unsorted === true && r.fresh.filter((f) => beside.entries(f)?.length !== 0).map((f) => f.path).sort().join("\n") === [...fresh].sort().join("\n") ? { ...r, fresh: given, files: given } : r));
+    const agree = asGiven.filter((r) => r.fresh.filter((f) => beside.entries(f)?.length !== 0).map((f) => f.path).join("\n") === fresh.join("\n")); // an empty one says nothing
     const agreed = agree.find((r) => r.fresh.some((f) => older.some((o) => resolve(o) === f.path))) ?? agree[0]; // but that the log was rotated
     if (agreed === undefined) this.checkOrder(older);
     if (this.place.file === this.id && agreed === undefined && fresh.length > 0 && this.same(now) === this.segment.length) throw new WitnessLogError(EXIT.usage, `NOT DONE: the log's file is still the one that was read last, so nothing came between that ${quoted(basename(fresh[0]!))} could hold. Nothing was sent. Run it without --rotated.`);
@@ -879,7 +883,7 @@ export class LogWriter {
     const since = (f: Rotated): boolean => this.place.file !== this.id && beside.cameSince(f);
     if (this.segment.length > 0 && !beside.hasLast && !files.some((f) => since(f) || beside.entries(f)!.sameUpTo(this.segment) > 0)) return;
     const own = files.filter(beside.maybeOther).map((f) => ` If ${quoted(this.shown(f.path))} is another log, such as another agent's, give it its own record first, and run this again after that: chirindo witness ${inCommand(join(dirname(this.path), this.shown(f.path)))}\n`).join("");
-    throw new Stuck(EXIT.usage, `NOT DONE: ${names.join(", ")} ${files.length === 1 ? "holds" : "hold"} lines that aren't on record, and nothing here shows where they belong. Nothing was sent.${own === "" ? " " : own}If ${files.length === 1 ? "it is" : "they are"} the log's, name every file that came after entry ${this.tree.size}, oldest first, each with --rotated. If not, move ${files.length === 1 ? "it" : "them"} to another folder and run this again.`, this.path);
+    throw new Stuck(EXIT.usage, `NOT DONE: ${names.join(", ")} ${files.length === 1 ? "holds" : "hold"} lines that aren't on record, and nothing here shows where they belong. Nothing was sent.${own === "" ? " " : own}If ${files.length === 1 ? "it is" : "they are"} the log's, name every file that came after entry ${this.tree.size}, oldest first, each with --rotated.${beside.oldestFirst(files.filter((f) => f.name.number >= 0)).unsorted === true ? ` ${UNSORTED}` : ""} If not, move ${files.length === 1 ? "it" : "them"} to another folder and run this again.`, this.path);
   }
 
   // Refuses to go on when the log was rotated to a name of a form that isn't known here, before anything of the
@@ -949,7 +953,7 @@ export class LogWriter {
     const fresh = [...new Map(readings.flatMap((r) => r.fresh).map((f) => [f.path, f])).values()].sort(byAge);
     const names = fresh.map((f) => quoted(shown(f.path))).join(", ");
     const log = `chirindo witness ${inCommand(this.path)}`;
-    const command = (r: Reading): string | undefined => (r.unsorted === true ? `${log} --rotated <the oldest> --rotated <the next>, and so on. Nothing here shows whether the highest number is the oldest file or the newest, so look into them first` : beside.named(r.fresh.map((f) => f.path), readings) !== 0 ? undefined : `${log} ${r.fresh.map((f) => `--rotated ${inCommand(join(dirname(this.path), shown(f.path)))}`).join(" ")}`);
+    const command = (r: Reading): string | undefined => (r.unsorted === true ? `${log} --rotated <the oldest> --rotated <the next>, and so on. ${UNSORTED}` : beside.named(r.fresh.map((f) => f.path), readings) !== 0 ? undefined : `${log} ${r.fresh.map((f) => `--rotated ${inCommand(join(dirname(this.path), shown(f.path)))}`).join(" ")}`);
     // A packed one that stands beside its plain one goes with it, or it would be asked about next.
     const list = (files: readonly Rotated[]): string => files.flatMap((f) => [f.path, ...(existsSync(`${f.path}.gz`) ? [`${f.path}.gz`] : [])]).map((f) => quoted(shown(f))).join(", ");
     const head = `NOT DONE: the log was rotated more than once between two looks at it, or while nothing watched it, and it isn't certain which files belong to it: ${names}. A wrong one would spoil its record, so nothing was sent.`;

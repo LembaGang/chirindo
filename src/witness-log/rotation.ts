@@ -415,8 +415,8 @@ export class Beside {
   }
 
   // Which of these numbered files is the oldest: those on record already have the higher numbers or the lower ones, or
-  // their times say so. Most programs give the oldest the highest number, and some the newest.
-  private oldestFirst(files: Rotated[]): Pick<Reading, "fresh" | "files" | "unsorted"> {
+  // their times don't speak against it. Most programs give the oldest the highest number, and some the newest.
+  oldestFirst(files: Rotated[]): Pick<Reading, "fresh" | "files" | "unsorted"> {
     const up = { fresh: files, files };
     const down = { fresh: [...files].reverse(), files: [...files].reverse() };
     const full = files.filter((f) => this.entries(f)?.length !== 0);
@@ -426,8 +426,7 @@ export class Beside {
     if (before.length > 0 && before.every((n) => files.every((f) => n < f.name.number))) return down;
     const timed = full.filter(keepsTime);
     const fits = (l: readonly Rotated[]): boolean => l.every((f, i) => i === 0 || l[i - 1]!.mtime <= latest(f));
-    const [a, b] = [fits(timed), fits([...timed].reverse())];
-    return a && !b ? up : b && !a ? down : { ...up, unsorted: true };
+    return fits(timed) && !fits([...timed].reverse()) ? up : { ...up, unsorted: true };
   }
 
   // The files that these readings take for newer ones than the one read last, and that can be older ones, on record
