@@ -267,7 +267,9 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
       evidence: (l) => ["evidence", l.path],
     };
     let recording = 0;
-    let toldOfCopy = false;
+    // Copied and emptied, the log holds other entries than were recorded, or fewer: said at once, with what a rotation
+    // would need. The README says that both can come of it.
+    const other = (r: Ran): boolean => how.copy && [10, 11].includes(r.code) && /^(CHANGED: from entry \d+ on, the log is not what was recorded|SHORTER: \d+ entries were recorded and \d+ are left)\. Nothing more is sent.* If this is a new file after a rotation, run once with --rotated /m.test(r.text);
     let paused = 0;
     const work = async (l: Log): Promise<void> => {
       for (let k = 1 + rnd(3); k > 0; k--) {
@@ -293,8 +295,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
           if (job === "record" && !r.killed) l.mine.set(args[2]!, r.text.includes("NOT RECORDED") ? 0 : 1);
           did.push(`${job} ${r.killed ? "killed" : `exit ${r.code}`}`);
           count(`${job}, ${trouble}: ${r.killed ? "killed" : r.code}`);
-          if (how.copy) toldOfCopy ||= r.text.includes("If the log was copied and then emptied instead, lines are missing from its record now.");
-          if (!r.killed && ![0, 2, 5, ...(toldOfCopy ? [10, 11] : []), ...(trouble === "disk full" ? [3, 4] : [])].includes(r.code)) throw new Error(`${job}: ${r.code} ${r.text.slice(0, 900)}`);
+          if (!r.killed && ![0, 2, 5, ...(other(r) ? [10, 11] : []), ...(trouble === "disk full" ? [3, 4] : [])].includes(r.code)) throw new Error(`${job}: ${r.code} ${r.text.slice(0, 900)}`);
         };
         await Promise.all([one(o), ...(trouble === "twice at once" ? [one(o)] : [])]);
         await sleep(rnd(300));
@@ -340,8 +341,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
     const stopped = async (l: Log, r: Ran): Promise<false> => {
       count(`stopped after copying and emptying: ${r.code}`);
       const said = r.text.slice(0, 900);
-      // A copy that was made while a run read the log: the run says what that can have been, and CHANGED from then on.
-      const told = [10, 11].includes(r.code) && toldOfCopy && /^(CHANGED|SHORTER): /m.test(r.text) && r.text.includes("Nothing more is sent");
+      const told = other(r);
       if (!told && (r.code !== 2 || !r.text.startsWith("NOT DONE: ") || !/[Nn]othing was sent/.test(r.text))) throw new Error(`copied and emptied, and the stop doesn't say so: ${r.code} ${said}`);
       const c = await cli(["check", ...l.files(), `--id=${l.id}`]);
       if (![0, 5].includes(c.code)) throw new Error(`copied and emptied, stopped, and a check then: ${c.code} ${c.text.slice(0, 900)}\n${said}`);
