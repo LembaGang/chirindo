@@ -341,7 +341,7 @@ export class LogWriter {
   private foreign = true; // another program wrote since the file was last compared
   // Files seen at the path since, still open, and how the one before each lost its name.
   private readonly seen = new Set<string>(); // files that this read to their end, and that are somewhere
-  private readonly asNew = new Set<string>(); // files that somebody named as new ones
+  private readonly asNew = new Set<string>(); // files that somebody named as new ones, or that come after the one read last
   private next: { fd: number; ino: bigint; before: ReturnType<typeof fateOf>; at: number }[] = [];
   private unread: string[] = []; // files that came next and were packed before they could be read
   private behind = false; // the current file was an older one already when this began to read it
@@ -833,7 +833,7 @@ export class LogWriter {
     if (left.some(surelyOurs)) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${left.map((f) => quoted(basename(f.path))).join(", ")} came in between and ${left.length === 1 ? "wasn't" : "weren't"} named. Give every older file, oldest first. If ${left.length === 1 ? "it isn't" : "they aren't"} part of the log, move ${left.length === 1 ? "it" : "them"} to another folder first. Nothing was sent.`);
     const known = named.filter((f) => (own.includes(f) ? beside.entries({ path: f })!.length === lengthOf(beside.recordOf(f)!) : paths.indexOf(f) < (n ?? 0)));
     if (known.length > 0 && n !== undefined) this.onNotice(`${known.map((f) => quoted(basename(f))).join(", ")} ${known.length === 1 ? "is" : "are"} on record already, and nothing was added from ${known.length === 1 ? "it" : "them"}.`);
-    for (const f of files) this.asNew.add(f.id);
+    if (files.length > 0) for (const id of [...files.map((f) => f.id), this.id]) this.asNew.add(id);
     if (fresh.length > 0) return yield* this.goOnWith(fresh, now, last, agreed?.gone);
     if (this.same(now) < this.segment.length) this.differs(now);
     yield* this.add(now.slice(this.segment.length));
@@ -908,6 +908,7 @@ export class LogWriter {
     const stats = files.map((f) => statSync(f, { bigint: true }));
     const ids = stats.map(fileId);
     for (const id of ids) this.seen.add(id);
+    if (left > 0) for (const id of [...ids.slice(1), here]) this.asNew.add(id);
     for (const [i, f] of files.entries()) {
       if (i === held) {
         closeSync(this.fd);
@@ -1151,7 +1152,7 @@ export class LogWriter {
     const r = beside.cameBack();
     const part = r ?? newest(this.place.read, (x) => x.to > x.from)!;
     const rotated = statSync(this.path, { bigint: true, throwIfNoEntry: false })?.ino !== st.ino; // since then
-    if (r === undefined || (this.seen.has(part.id) && part.id !== fileId(st)) || (r === null && (this.asNew.has(fileId(st)) || rotated))) return fresh;
+    if (r === undefined || (this.seen.has(part.id) && part.id !== fileId(st)) || this.asNew.has(fileId(st)) || (r === null && rotated)) return fresh;
     const says = `${quoted(rotatedFiles(this.path).find((f) => f.ino === st.ino)?.path ?? this.path)} begins with what is on record as ${part.to - part.from === 1 ? `entry ${part.to}` : `entries ${part.from + 1} to ${part.to}`}, and the file that held ${part.to - part.from === 1 ? "it" : "these"} isn't there any more`;
     if (r === null) throw new Stuck(EXIT.usage, `NOT DONE: ${says}. It can be that file again, or a new one that begins the same, and nothing here shows which. Nothing was sent. If you have the older file, put it back beside this one and run this again.`, this.path);
     const on = this.tree.contents(r.from);

@@ -1,10 +1,17 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { startReferenceWitness } from "../src/reference-witness/node.js";
 import { hurry } from "./witness-rotation-ways.js";
 import { oneLife } from "./witness-lives.js";
+
+// Every program in these lives is this process: looking at all the others takes most of the time.
+vi.mock("node:fs", async (real) => {
+  const fs = await real<typeof import("node:fs")>();
+  const changed = { ...fs, readdirSync: ((dir: string, ...a: []) => (dir === "/proc" ? [String(process.pid)] : fs.readdirSync(dir, ...a))) as typeof fs.readdirSync };
+  return { ...changed, default: changed };
+});
 
 let root: string;
 let w: Awaited<ReturnType<typeof startReferenceWitness>>;

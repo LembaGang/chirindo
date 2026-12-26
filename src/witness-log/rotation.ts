@@ -87,6 +87,7 @@ export class Beside {
   private readonly own = new Map<Rotated, ReadFile>(); // on record, by their IDs or their times
   private readonly held = new Set<ReadFile>();
   private readonly apart = new Map<Rotated, SetApart>();
+  private readonly lastSeen: Rotated | undefined; // by its ID the file read last, whatever it says
   private readonly last: Rotated | undefined; // the file read last, known in the same way
   private readonly atLast: boolean; // that one is at the log's path
   private readonly goesOn: boolean; // what is there begins with the entries read last
@@ -104,6 +105,7 @@ export class Beside {
     this.goesOn = beginsWith(now.entries, this.current);
     this.rest = now.entries.slice(this.goesOn ? this.current.length : 0);
     this.atLast = this.goesOn && isOwn(now.id) && now.id === on.file;
+    this.lastSeen = files.find((f) => isOwn(f.id) && f.id === on.file);
     const self = files.find((f) => isOwn(f.id) && f.id === now.id);
     for (const f of files) {
       if (f === self) continue;
@@ -123,8 +125,8 @@ export class Beside {
       }
     };
     asApart(unchanged); // before anything goes by times: a packed copy has the time of the file it was made from
-    // One that says more than what is on record of it was written later.
-    const isThen = (f: Rotated, r: ReadFile): boolean => !this.held.has(r) && isAt(f.mtime, r.time) && this.entries(f)?.length === lengthOf(r) && this.begins(f, this.contents(r));
+    // One that says more than what is on record of it was written later, but where that was seen: size 0.
+    const isThen = (f: Rotated, r: ReadFile): boolean => !this.held.has(r) && isAt(f.mtime, r.time) && (r.size === 0 || this.entries(f)?.length === lengthOf(r)) && this.begins(f, this.contents(r));
     if (!this.atLast) {
       const same = this.current.length > 0 ? free().filter((f) => isAt(f.mtime, on.written) && this.begins(f, this.current)) : [];
       // Files that were written at the same time and say the same: when there's one for each, the newest is the last.
@@ -134,8 +136,8 @@ export class Beside {
     for (const f of free()) if (!this.isNext(f)) hold(f, newest(this.parts, (r) => isThen(f, r)));
     asApart((f, a) => this.isApart(f, a));
     this.open = free().filter((f) => this.entries(f)?.length !== 0);
-    // Known by what it says, where that can't have been said again.
-    for (const f of this.open.filter((x) => !this.isNext(x))) {
+    // Known by what it says, where that can't have been said again. What can be the file read last is left to readings().
+    for (const f of this.open.filter((x) => !this.isNext(x) && !this.maybeLast(x))) {
       const e = this.entries(f);
       const r = e === null ? undefined : newest(this.parts, (x) => !this.held.has(x) && this.canBe(f, x) && this.tells(this.contents(x), { self: f, from: 1 }));
       if (r !== undefined) hold(f, r), this.open.splice(this.open.indexOf(f), 1);
@@ -148,8 +150,9 @@ export class Beside {
   // How a file's name was made, and in which folder beside the log.
   private family = (f: Rotated): string => `${relative(dirname(resolve(this.on.path)), dirname(f.path))}\n${f.name.how}`;
 
-  // Whether it was seen after the file read last, and so isn't on record, whatever it says.
-  private isNext = (f: Rotated): boolean => isOwn(f.id) && this.on.next.includes(f.id);
+  // Whether it came after the file read last, and so isn't on record, whatever it says: it was seen then, or its
+  // name says so and it was made since.
+  private isNext = (f: Rotated): boolean => isOwn(f.id) && (this.on.next.includes(f.id) || (this.on.since > 0n && !f.path.endsWith(".gz") && bornAt(f.id) >= this.on.since && this.lastSeen !== undefined && this.lastSeen.name.how === f.name.how && later(f, this.lastSeen)));
 
   private contents = (r: ReadFile): HashList => this.on.contents(r.from, r.to);
 
@@ -219,6 +222,8 @@ export class Beside {
   // Whether a file can be the one read last, going by the same.
   private wasWritten = (f: Rotated): boolean => this.current.length > 0 && this.begins(f, this.current) && (this.on.written === undefined || latest(f) >= BigInt(this.on.written));
 
+  private maybeLast = (f: Rotated): boolean => this.last === undefined && !this.atLast && this.wasWritten(f);
+
   // Whether a file can be this part, going by what it says and by its time. In a copy of the private folder
   // times say nothing.
   private canBe(f: Rotated, r: ReadFile): boolean {
@@ -233,8 +238,7 @@ export class Beside {
     const known = this.on.since > 0n;
     const told = this.tells(e, { self: f, from: 1, rest: new HashList() });
     if (this.atLast && stays && beginsWith(this.now.entries, e) && (told || (known && !this.parts.some(late)))) return true;
-    const maybeLast = this.last === undefined && !this.atLast && this.wasWritten(f);
-    const old = known ? latest(f) < this.on.since && !maybeLast : told;
+    const old = known ? latest(f) < this.on.since && !this.maybeLast(f) : told;
     return this.parts.some((r) => (known && exact(r)) || (old && e.length <= lengthOf(r) && this.isIn(e, r.from)));
   }
 
