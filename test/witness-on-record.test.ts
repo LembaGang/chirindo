@@ -1,0 +1,300 @@
+// 0 means that every line in every file of the log is on record, once. Each of these said 0, or ended the
+// log, over an honest one (review of 24 December, round 8). And what a dishonest owner gets from the way out.
+
+import { appendFileSync, closeSync, cpSync, existsSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startReferenceWitness } from "../src/reference-witness/node.js";
+import { runWitnessCli } from "../src/witness-log/command.js";
+import { hurry, pass } from "./witness-rotation-ways.js";
+
+let root: string;
+let w: Awaited<ReturnType<typeof startReferenceWitness>>;
+let calm: () => void;
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "wo-"));
+  w = await startReferenceWitness({ keyId: "w1" });
+  calm = hurry();
+});
+afterAll(async () => {
+  calm();
+  await w.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+const fresh = (): string => join(mkdtempSync(join(root, "t-")), "agent.log");
+async function run(positional: string[], rotated: string[] = [], more: Record<string, string | true> = {}): Promise<{ code: number; text: string }> {
+  let text = "";
+  const say = (t: string): void => void (text += t);
+  const flags = new Map<string, string | true>(Object.entries({ witness: w.url, "witness-key": w.publicKeyHex, "witness-name": w.name, ...more, ...(rotated.length > 0 ? { rotated: rotated.at(-1)! } : {}) }));
+  pass(6_000);
+  const code = await runWitnessCli({ positional, flags, multi: new Map(rotated.length > 0 ? [["rotated", rotated]] : []) }, { out: say, err: say, stdin: () => Buffer.alloc(0), stopped: () => new Promise(() => {}) });
+  return { code, text };
+}
+const idOf = async (log: string): Promise<string> => (await run(["id", log])).text.trim();
+const pause = (ms = 10): Promise<void> => new Promise((r) => setTimeout(r, ms));
+// The older files one number on, and the log as number 1.
+const rotate = (log: string, next: string | null = ""): void => {
+  for (let i = 8; i > 0; i--) for (const z of ["", ".gz"]) if (existsSync(`${log}.${i}${z}`)) renameSync(`${log}.${i}${z}`, `${log}.${i + 1}${z}`);
+  renameSync(log, `${log}.1`);
+  if (next !== null) writeFileSync(log, next);
+};
+const copy = (from: string, to: string): void => (rmSync(to, { recursive: true, force: true }), void execFileSync("cp", ["-a", from, to]));
+const priv = (log: string): string => join(log, "..", ".witness");
+const all = async (log: string, n: number): Promise<void> => expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(new RegExp(`WITNESSED: (?:all )?${n} entries`)) });
+const checks = async (id: string, ...files: string[]): Promise<void> => expect(await run(["check", ...files], [], { id })).toMatchObject({ code: 0 });
+
+describe("nothing is passed over, and nothing is recorded twice", () => {
+  it("a file that was empty and unseen between two rotations gets a line later (h1)", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const id = await idOf(log);
+    rotate(log);
+    const held = openSync(log, "a");
+    rotate(log);
+    expect((await run([log])).code).toBe(0);
+    writeSync(held, "two\n");
+    closeSync(held);
+    await all(log, 2);
+    appendFileSync(log, "three\n");
+    await all(log, 3);
+    await checks(id, `${log}.2`, `${log}.1`, log);
+  });
+  it("the same line, when the log has gone on by then: it is named at every run, until it is moved", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const id = await idOf(log);
+    rotate(log);
+    rotate(log, "three\n");
+    expect((await run([log])).code).toBe(0);
+    appendFileSync(`${log}.1`, "two\n");
+    for (let i = 0; i < 2; i++) expect(await run([log])).toMatchObject({ code: 5, text: expect.stringMatching(/"agent\.log\.1" holds 1 line that isn't on record.* move it from there to the end of "agent\.log"/) });
+    expect((await run(["record", log, "four"])).code).toBe(5);
+    writeFileSync(`${log}.1`, "");
+    appendFileSync(log, "two\n");
+    await all(log, 4);
+    await checks(id, `${log}.2`, `${log}.1`, log);
+  });
+  for (const packed of [false, true]) {
+    it(`an older file from before the record that ${packed ? "a new packed one replaces" : "the log is copied over"} (h4)`, async () => {
+      const log = fresh();
+      const older = packed ? `${log}.1.gz` : `${log}.1`;
+      const over = (): void => {
+        writeFileSync(older, packed ? gzipSync(readFileSync(log)) : readFileSync(log));
+        if (packed) rmSync(log);
+        writeFileSync(log, "");
+      };
+      writeFileSync(log, "before the record\n");
+      over();
+      appendFileSync(log, "one\ntwo\n");
+      expect((await run([log])).code).toBe(0);
+      await pause();
+      appendFileSync(log, "three\n");
+      over();
+      appendFileSync(log, "four\n");
+      await all(log, 4);
+      expect((await run(["record", log, "five"])).code).toBe(0);
+      await pause();
+      over();
+      appendFileSync(log, "six\n");
+      await all(log, 6);
+    });
+  }
+  for (const how of ["cp", "sed"]) {
+    it(`a rotation that is taken back as another file, with ${how} (h5)`, async () => {
+      const log = fresh();
+      writeFileSync(log, "one\ntwo\n");
+      await run([log]);
+      const id = await idOf(log);
+      rotate(log);
+      await all(log, 2);
+      if (how === "cp") execFileSync("sh", ["-c", 'cp -p "$0.1" "$0" && rm "$0.1"', log]);
+      else renameSync(`${log}.1`, log), copy(log, `${log}~`), renameSync(`${log}~`, log);
+      appendFileSync(log, "three\n");
+      await all(log, 3);
+      await checks(id, log);
+    });
+  }
+  it("a file that waits and was packed with its time cut to the second (s1)", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const held = openSync(log, "a");
+    rotate(log, "two\n");
+    rotate(log);
+    writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(`${log}.1`)));
+    const s = Math.floor(statSync(`${log}.1`).mtimeMs / 1000);
+    utimesSync(`${log}.1.gz`, s, s);
+    rmSync(`${log}.1`);
+    for (let i = 0; i < 2; i++) expect(await run([log])).toMatchObject({ code: 5, text: expect.stringContaining('NOT ALL: the entries in "agent.log.1.gz"') });
+    closeSync(held);
+    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.2 --rotated ${log}.1.gz`) });
+    expect((await run([log], [`${log}.2`, `${log}.1.gz`])).text).toContain("WITNESSED: 2 entries");
+  });
+  it("a log in which every line says the same, and a private folder from a backup (s2)", async () => {
+    const log = fresh();
+    writeFileSync(log, "ok\n");
+    await run([log]);
+    const id = await idOf(log);
+    copy(priv(log), `${log}-folder`);
+    rotate(log, "ok\nok\nok\n");
+    await all(log, 4);
+    rotate(log, "ok\nok\nok\nok\nok\n");
+    copy(`${log}-folder`, priv(log));
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.2 --rotated ${log}.1`) });
+    expect((await run([log], [`${log}.2`, `${log}.1`])).code).toBe(0);
+    appendFileSync(log, "new\n");
+    await all(log, 10);
+    await checks(id, `${log}.2`, `${log}.1`, log);
+  });
+});
+
+describe("the private folder comes back from a backup, and the log goes on", () => {
+  it("also when the oldest file was deleted meanwhile (h2)", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    rotate(log, "two\n");
+    await all(log, 2);
+    copy(priv(log), `${log}-folder`);
+    appendFileSync(log, "three\n");
+    await all(log, 3);
+    rmSync(`${log}.1`);
+    copy(`${log}-folder`, priv(log));
+    await all(log, 3);
+    expect((await run(["record", log, "four"])).code).toBe(0);
+  });
+  it("also when the number stands inside the older file's name (h2)", async () => {
+    const log = fresh();
+    const older = join(log, "..", "agent.1.log");
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const id = await idOf(log);
+    copy(priv(log), `${log}-folder`);
+    appendFileSync(log, "two\n");
+    await all(log, 2);
+    renameSync(log, older);
+    writeFileSync(log, "three\n");
+    await all(log, 3);
+    copy(`${log}-folder`, priv(log));
+    await all(log, 3);
+    await checks(id, older, log);
+  });
+  for (const wrong of [false, true]) {
+    it(`where the highest number is the newest file${wrong ? ", and an older copy of the log had been in place" : ""} (h2c)`, async () => {
+      const log = fresh();
+      writeFileSync(log, "one\n");
+      await run([log]);
+      const id = await idOf(log);
+      for (const [n, next] of [[1, "two\n"], [2, "three\n"]] as const) {
+        renameSync(log, `${log}.${n}`);
+        writeFileSync(log, next);
+        await all(log, n + 1);
+      }
+      for (const f of [log, `${log}.witness`]) copy(f, `${f}-old`);
+      copy(priv(log), `${log}-folder`);
+      appendFileSync(log, "four\n");
+      await all(log, 4);
+      copy(`${log}-folder`, priv(log));
+      if (wrong) {
+        renameSync(log, `${log}-right`);
+        copy(`${log}-old`, log);
+        copy(`${log}.witness-old`, `${log}.witness`);
+        appendFileSync(log, "wrong\n");
+        expect(await run([log])).toMatchObject({ code: 10, text: expect.stringMatching(/^FORKED/) });
+        renameSync(`${log}-right`, log);
+      }
+      await all(log, 4);
+      await checks(id, `${log}.1`, `${log}.2`, log);
+    });
+  }
+  it("the right log is back after an older copy, and the oldest file was deleted before that (h2d)", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const id = await idOf(log);
+    rotate(log, "two\n");
+    await all(log, 2);
+    rotate(log, "three\n");
+    await all(log, 3);
+    renameSync(`${log}.2`, `${log}-deleted`);
+    await all(log, 3);
+    for (const f of [log, `${log}.witness`]) copy(f, `${f}-old`);
+    copy(priv(log), `${log}-folder`);
+    appendFileSync(log, "four\n");
+    await all(log, 4);
+    renameSync(log, `${log}-right`);
+    copy(`${log}-old`, log);
+    copy(`${log}.witness-old`, `${log}.witness`);
+    copy(`${log}-folder`, priv(log));
+    appendFileSync(log, "wrong\n");
+    expect((await run([log])).code).toBe(10);
+    renameSync(`${log}-right`, log);
+    await all(log, 4);
+    renameSync(`${log}-deleted`, `${log}.2`);
+    await checks(id, `${log}.2`, `${log}.1`, log);
+  });
+});
+
+// Whatever the owner did to the old log, `successor` ends it where the witness last signed for it, signs nothing
+// more for it, and the new one says so: nothing confirms it.
+describe("successor over a log that doesn't fit its receipts", () => {
+  const ways: [string, (log: string) => void][] = [
+    ["an entry was changed", (log) => writeFileSync(log, readFileSync(log, "utf8").replace("three", "THREE"))],
+    ["an entry was removed", (log) => writeFileSync(log, readFileSync(log, "utf8").replace("two\n", ""))],
+    ["the last entries were cut off", (log) => writeFileSync(log, "one\ntwo\n")],
+    ["an entry was changed, and what is kept of them was deleted", (log) => (writeFileSync(log, "one\nTWO\nthree\nfour\n"), rmSync(join(priv(log), "agent.log", "leaves")))],
+    ["an entry was changed, and the log's notes were deleted", (log) => (writeFileSync(log, "one\nTWO\nthree\nfour\n"), rmSync(join(priv(log), "agent.log", "state.json")))],
+    ["another log was put in its place", (log) => writeFileSync(log, "a\nb\nc\nd\ne\n")],
+  ];
+  for (const [what, spoil] of ways) {
+    it(what, async () => {
+      const log = fresh();
+      const next = join(log, "..", "agent-2.log");
+      writeFileSync(log, "one\ntwo\n");
+      await run([log]);
+      appendFileSync(log, "three\nfour\n");
+      await all(log, 4);
+      const [id, before] = [await idOf(log), readFileSync(`${log}.witness`, "utf8")];
+      spoil(log);
+      const spoilt = readFileSync(log, "utf8");
+      for (const args of [[log], ["record", log, "x"], [log]]) expect((await run(args)).code).not.toBe(0);
+      const r = await run(["successor", log, next]);
+      expect(r).toMatchObject({ code: 5, text: expect.stringMatching(/NOT CLOSED: [^]*Its record ends with its last receipt, for 4 entries\.[^]*Nothing signed by the old log confirms that/) });
+      const newId = /New log ID: (\S+)/.exec(r.text)![1]!;
+      expect((await run(["record", next, "goes on"])).code).toBe(0);
+      // The new log is no better for it, alone or with the old one.
+      expect(await run(["check", next], [], { id: newId })).toMatchObject({ code: 5, text: expect.stringContaining("NOT CONFIRMED") });
+      expect([4, 10, 11]).toContain((await run(["check", next], [], { id: newId, before: log })).code);
+      expect([10, 11]).toContain((await run(["check", log], [], { id })).code);
+      // Nothing more under the old ID, now or later, and the log is as it was.
+      expect(await run([log])).toMatchObject({ code: 2, text: expect.stringMatching(/^CLOSED/) });
+      expect((await run(["record", log, "x"])).code).toBe(2);
+      expect(readFileSync(log, "utf8")).toBe(spoilt);
+      const [kid, sid] = id.split("/") as [string, string];
+      const list = (await (await fetch(`${w.url}/v1/witness/checkpoints?kid=${encodeURIComponent(kid)}&session_id=${encodeURIComponent(sid)}`)).json()) as { receipts: { count: string }[] };
+      expect(list.receipts.map((x) => x.count).sort()).toEqual(["2", "4"]);
+      expect(readFileSync(`${log}.witness`, "utf8").startsWith(before)).toBe(true);
+    });
+  }
+  it("run again it finds the same new log, and another one is as unconfirmed as the first", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    writeFileSync(log, "one\n");
+    const ids: string[] = [];
+    for (const next of [`${log}-b`, `${log}-b`, `${log}-c`]) {
+      const r = await run(["successor", log, next]);
+      expect(r).toMatchObject({ code: 5, text: expect.stringContaining("Nothing signed by the old log confirms that") });
+      ids.push(/New log ID: (\S+)/.exec(r.text)![1]!);
+      expect(await run(["check", next], [], { id: ids.at(-1)! })).toMatchObject({ code: 5, text: expect.stringContaining("NOT CONFIRMED") });
+    }
+    expect(ids[1]).toBe(ids[0]);
+  });
+});

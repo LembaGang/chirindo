@@ -95,7 +95,7 @@ export async function succeed(o: Succeed): Promise<number> {
       if (typeof done !== "string") ({ last, at, late } = done);
       else {
         unfit = done;
-        lock = await takeLock(dir, 1_000); // given back with the log that couldn't be opened
+        if (!ended || closed.entry > 0) lock = await takeLock(dir, 1_000); // given back with the log that couldn't be opened
         const own = loadIdentity(dir);
         ({ last, reason } = await lastSigned(o, own, new KnownWitness(own.witness, evidenceOf(old)?.handovers), done, claim));
         begin();

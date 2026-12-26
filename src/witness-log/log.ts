@@ -2393,7 +2393,7 @@ export function receiptFromDisk(dir: string, entry: number): ActionReceipt | nul
   if (!Number.isSafeInteger(entry) || entry < 1 || entry > size) throw new WitnessLogError(EXIT.usage, `This log has ${size} entries on record.`);
   const receipts = lastReceipts(dir, entry);
   const fork = receipts.find((x) => x["fork"] !== "false");
-  if (fork !== undefined) throw new Stuck(EXIT.changed, forked(countOf(fork)), basename(dir));
+  if (fork !== undefined) throw new Stuck(EXIT.changed, forked(countOf(fork)), join(dir, "..", "..", basename(dir)));
   const r = coveringReceipt(receipts, entry);
   if (r === undefined) return null;
   if (!placed(r, receipts) && !placed(r, lastReceipts(dir, Infinity))) throw readStopped(dir) ?? new WitnessLogError(EXIT.unreadable, `STOPPED: the witness's receipt for entry ${entry} names another receipt before it than the one held here. Run: chirindo witness <log>`);
