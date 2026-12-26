@@ -553,7 +553,7 @@ export class LogWriter {
           this.endFile(st);
         }
       }
-      yield* this.add(now);
+      yield* this.add(now.slice(this.segment.length));
     } else yield* this.afterGap(now, older, last);
     this.place.next = this.place.next.slice(0, this.unread.length + this.next.length);
     this.place.comparedAll = Date.now();
@@ -650,7 +650,11 @@ export class LogWriter {
     const lists = older.length > 0 ? [older] : [[], ...up.flatMap((l) => [l, [...l].reverse(), ...l.map((_, i) => l.slice(i))])];
     const tried = new Set<string>();
     let alone: LogTree | undefined;
-    for (const at of [...new Set([start, ...startsOf(this.place).reverse(), 0])]) {
+    // Where somebody names every older file, entry 1 is in the first of these.
+    const heads = [...new Set([start, ...startsOf(this.place).reverse(), 0])];
+    let fit: { right: HashList; to: number; read: ReadFile[] } | undefined;
+    for (const at of older.length > 0 ? heads.reverse() : heads) {
+      if (at > 0 && fit !== undefined && older.length > 0) break;
       for (const files of lists) {
         const all = new Entries(kept.slice(0, at).bytes);
         if (at > 0 && !(files[0] === undefined ? now : readable(files[0])).slice(0, 1).bytes.equals(kept.slice(at, at + 1).bytes)) continue;
@@ -674,17 +678,26 @@ export class LogWriter {
           if (files.length === 0 && at === 0) alone = t;
           continue;
         }
-        if (!may(right, Math.max(...receipts.map(countOf)))) return false;
-        yield* this.tree.replace(right);
-        this.standOn();
-        this.place = { ...this.place, start: to, read: [...read.filter((r) => r.to <= at), ...ended], next: [], comparedAll: Date.now() };
-        for (const r of more) this.takeIn(r);
-        this.settle();
-        return true;
+        // The receipts say nothing of what comes after them: in a log that repeats itself more can fit.
+        if (fit !== undefined && !fit.right.bytes.equals(right.bytes)) this.uncertain();
+        fit ??= { right, to, read: [...read.filter((r) => r.to <= at), ...ended] };
       }
+    }
+    if (fit !== undefined) {
+      if (!may(fit.right, Math.max(...receipts.map(countOf)))) return false;
+      yield* this.tree.replace(fit.right);
+      this.standOn();
+      this.place = { ...this.place, start: fit.to, read: fit.read, next: [], comparedAll: Date.now() };
+      for (const r of more) this.takeIn(r);
+      this.settle();
+      return true;
     }
     if (start === 0 && alone !== undefined) for (const r of this.receipts) this.fits(r, true, alone);
     throw new Stuck(EXIT.unreadable, `${quoted(join(this.dir, "leaves"))} is damaged. Run once with every older file of the log: --rotated <file>, oldest first.`, this.path);
+  }
+
+  private uncertain(): never {
+    throw new Stuck(EXIT.usage, `NOT DONE: what is kept here of ${quoted(this.path)} is damaged or older than the log, its files say the same more than once, and its receipts fit them in more than one way. Nothing was sent. Run once with every older file of the log: --rotated <file>, oldest first.`, this.path);
   }
 
   // Goes on where the last process stopped, when the same file still begins with exactly
