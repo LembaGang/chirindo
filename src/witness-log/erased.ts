@@ -8,7 +8,7 @@ import { HEADER_TYPE, READING_KEY_TYPE, SALT_LEVELS, SaltSource, checkReadingKey
 import { HEX32, allStrings, decimal, readLine, signatureHolds, thumbprint } from "./signed.js";
 import { pause } from "./limit.js";
 import { PREDECESSOR_TYPE, SUCCESSOR_TYPE } from "./successor.js";
-import { untag } from "./tree.js";
+import { HASH, untag } from "./tree.js";
 
 export const NOTICE_TYPE = "witness.erasure/1";
 // How many entries one notice names at most: about half of the longest entry.
@@ -41,10 +41,12 @@ export function readNotice(line: Buffer, logId: string): Erased[] | null {
   if (v === null || v["log_id"] !== logId || !Array.isArray(rows) || rows.length === 0 || rows.length > NOTICE_ENTRIES || !allStrings({ ...v, erased: "" })) return null;
   const out: Erased[] = [];
   const text = line.toString("utf8");
-  for (const x of rows as unknown[]) {
+  const leaves = Buffer.alloc(HASH * rows.length); // as in checkReadingKeyLine
+  for (const [i, x] of (rows as unknown[]).entries()) {
     const leaf = allStrings(x) ? untag(x["leaf_hash"]) : null;
     if (!allStrings(x) || leaf === null || !(decimal(x["entry"], EVERY) >= 1) || !(x["reason"] === undefined || REASON.test(x["reason"]))) return null;
-    out.push({ entry: Number(x["entry"]), leaf, ...(x["reason"] === undefined ? {} : { reason: x["reason"] }), line: text });
+    leaf.copy(leaves, HASH * i);
+    out.push({ entry: Number(x["entry"]), leaf: leaves.subarray(HASH * i, HASH * i + HASH), ...(x["reason"] === undefined ? {} : { reason: x["reason"] }), line: text });
   }
   return jcs(v) === text && signedBy(v, logId) ? out : null;
 }

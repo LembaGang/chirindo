@@ -230,10 +230,13 @@ export function checkReadingKeyLine(v: unknown, h: LogHeader): SaltNode[] {
   let next = decimal(rest["from"], ALL);
   const through = decimal(rest["through"], ALL);
   const out: SaltNode[] = [];
-  for (const k of keys) {
+  // In one piece of their own: each alone would keep the 8 KB that Node cut it from.
+  const bytes = Buffer.alloc(32 * keys.length);
+  for (const [i, k] of keys.entries()) {
     const entries = decimal(k["entries"], ALL);
     if (!(next >= 1) || decimal(k["from"], ALL) !== next || !(entries >= 1) || !Number.isInteger(Math.log2(entries)) || (next - 1) % entries !== 0 || !HEX32.test(k["key"] ?? "")) throw new Error("the reading key is malformed");
-    out.push({ from: next, entries, key: Buffer.from(k["key"]!, "hex") });
+    bytes.write(k["key"]!, 32 * i, "hex");
+    out.push({ from: next, entries, key: bytes.subarray(32 * i, 32 * i + 32) });
     next += entries;
   }
   if (next !== through + 1) throw new Error("the reading key is malformed");

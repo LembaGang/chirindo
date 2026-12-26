@@ -22,7 +22,7 @@ export class TooMuch extends WitnessLogError {
   }
 }
 
-const CHUNK = 1 << 18;
+const CHUNK = 1 << 15; // small, so that what a piece of it takes in memory is soon free again
 const MAX_UNPACKED = 1 << 30;
 // What they may have packed: as much, and room for what a packer adds. A hole in a file costs its
 // sender nothing.
@@ -345,14 +345,16 @@ export interface Joined extends FileEntries {
 
 // The end of a file that another one follows ends its last entry.
 export function joined(files: readonly FileEntries[]): Joined {
-  const hashes = new Entries();
+  // Of a single one no copy is needed.
+  const hashes = files.length === 1 ? files[0]!.hashes : new Entries();
   const out: Joined = { hashes, unfinished: Buffer.alloc(0), closing: [], seams: [], sure: 0 };
   files.forEach((f, i) => {
-    if (i > 0) out.seams.push(hashes.length);
-    out.sure = hashes.length + (f.certain ?? 0);
-    for (const c of f.closing) out.closing.push({ at: hashes.length + c.at, entry: c.entry });
+    const before = i === 0 ? 0 : hashes.length;
+    if (i > 0) out.seams.push(before);
+    out.sure = before + (f.certain ?? 0);
+    for (const c of f.closing) out.closing.push({ at: before + c.at, entry: c.entry });
     out.first ??= f.first;
-    hashes.append(f.hashes);
+    if (files.length > 1) hashes.append(f.hashes);
     const end = withoutCr(f.unfinished);
     if (i === files.length - 1) {
       Object.assign(out, { unfinished: f.unfinished, ...(f.fault === undefined ? {} : { fault: f.fault }) });
@@ -432,7 +434,7 @@ const beginsWithZero = (fd: number): boolean => chunksOf(fd, 0, 1).next().value?
 const STOPPED = "can't be unpacked. It begins with zeros: whatever wrote it was stopped halfway, or it was damaged since. Take it from a backup, or ask for the file again.";
 
 // The most entries that a packed file of fewer bytes is taken to hold where it is read at once.
-const MAX_ALIKE = 1 << 23;
+const MAX_ALIKE = 1 << 22;
 
 // What a packed file says, in one piece. It ends with how much that is: given room for as much, the
 // unpacker needn't put it together from smaller pieces, which takes as much memory again.
@@ -678,8 +680,11 @@ export function findEntry(paths: readonly string[], hash: Buffer): Buffer | null
     try {
       if (path.endsWith(".gz")) {
         const all = unpackedAtOnce(path);
-        for (let at = 0; at < all.length; at += CHUNK) {
-          const found = s.push(all.subarray(at, at + CHUNK)).find(is);
+        const { size } = statSync(path);
+        for (let at = 0, n = 0; at < all.length && (n <= MAX_ALIKE || n <= size); at += CHUNK) {
+          const some = s.push(all.subarray(at, at + CHUNK));
+          n += some.length;
+          const found = some.find(is);
           if (found !== undefined) return Buffer.from(found);
         }
         const found = s.end().find(is);
