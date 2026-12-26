@@ -6,7 +6,8 @@
 // and with all its files, or with a change that a receipt shows in those given, a dishonest one is no better
 // off for what lies beside it. SEEDS=<n> and FROM=<seed> for more.
 
-import { mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -115,24 +116,28 @@ describe("an older file of an honest log is missing among those given, and no ID
 
   it("rotated while its files are read: they are read again", async () => {
     const { dir, log, paths } = kept(cut(texts(1, 7), 3, 7), 2, [3, 7]);
-    let once = false;
-    // Between the two files that are read, the log is rotated, and its program goes on.
-    const { chunksOf: _ } = await import("../src/witness-log/files.js");
-    const more = `${jsonl(texts(1, 3))}`;
-    writeFileSync(paths[0]!, more);
-    w.hook = (p) => {
-      if (once || !p.endsWith("/keys")) return undefined;
-      once = true;
-      setImmediate(() => {
-        renameSync(join(dir, "agent.log.1"), join(dir, "agent.log.2"));
-        renameSync(log, join(dir, "agent.log.1"));
-        writeFileSync(log, jsonl(texts(8, 9)));
-      });
-      return undefined;
+    // Right before the second of the two files is opened, the log is rotated, and its program goes on.
+    const open = fs.openSync;
+    let reading = false;
+    w.hook = (p) => void (reading ||= p.endsWith("/keys"));
+    fs.openSync = (path, ...how) => {
+      if (reading && path === log) {
+        fs.openSync = open;
+        syncBuiltinESMExports();
+        renameSync(paths[0]!, join(dir, "agent.log.2"));
+        renameSync(log, paths[0]!);
+        writeFileSync(log, jsonl(texts(8, 11)));
+      }
+      return open(path, ...how);
     };
+    syncBuiltinESMExports();
     try {
-      expect((await run(["check", ...paths])).code).not.toBe(10);
+      const a = await run(["check", ...paths]);
+      expect(existsSync(join(dir, "agent.log.2"))).toBe(true);
+      expect(a, a.out).toMatchObject({ code: 11, first: "SHORTER: entries 4 to 7 are unchanged. Entries 1 to 3 are not in the files you gave. 4 entries after 7 NOT COVERED." });
     } finally {
+      fs.openSync = open;
+      syncBuiltinESMExports();
       w.hook = undefined;
     }
   });
