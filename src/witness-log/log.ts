@@ -949,7 +949,7 @@ export class LogWriter {
     const fresh = [...new Map(readings.flatMap((r) => r.fresh).map((f) => [f.path, f])).values()].sort(byAge);
     const names = fresh.map((f) => quoted(shown(f.path))).join(", ");
     const log = `chirindo witness ${inCommand(this.path)}`;
-    const command = (r: Reading): string | undefined => (beside.named(r.fresh.map((f) => f.path), readings) !== 0 ? undefined : `${log} ${r.fresh.map((f) => `--rotated ${inCommand(join(dirname(this.path), shown(f.path)))}`).join(" ")}`);
+    const command = (r: Reading): string | undefined => (r.unsorted === true ? `${log} --rotated <the oldest> --rotated <the next>, and so on. Nothing here shows whether the highest number is the oldest file or the newest, so look into them first` : beside.named(r.fresh.map((f) => f.path), readings) !== 0 ? undefined : `${log} ${r.fresh.map((f) => `--rotated ${inCommand(join(dirname(this.path), shown(f.path)))}`).join(" ")}`);
     // A packed one that stands beside its plain one goes with it, or it would be asked about next.
     const list = (files: readonly Rotated[]): string => files.flatMap((f) => [f.path, ...(existsSync(`${f.path}.gz`) ? [`${f.path}.gz`] : [])]).map((f) => quoted(shown(f))).join(", ");
     const head = `NOT DONE: the log was rotated more than once between two looks at it, or while nothing watched it, and it isn't certain which files belong to it: ${names}. A wrong one would spoil its record, so nothing was sent.`;

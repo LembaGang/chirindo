@@ -1,7 +1,7 @@
 // The review of 26 December: a changed entry that passed a check, an honest log that read CHANGED, and lines
 // that were lost without a word because of older files' names. Each of these gave such an answer then.
 
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -499,6 +499,24 @@ describe("a file that says nothing but what is on record is never offered as a n
       const r = await run([to], {}, rotated);
       if (r.code === 0) return expect(r.text).toContain("WITNESSED: 3 entries");
       expect(r.code).toBe(2);
+    }
+  });
+  it("numbered files that came after a deleted one are named oldest first, or in no order", async () => {
+    const at = (f: string, s: number): void => utimesSync(f, new Date(), new Date(Date.now() + (100 - s) * 1_000));
+    for (const [ages, order] of [[[40, 30, 20], ["2", "3", "4"]], [[20, 30, 40], ["4", "3", "2"]], [[30, 30, 30], null]] as const) {
+      const l = life();
+      l.add(2);
+      await run([l.log]);
+      await pause();
+      rmSync(l.log);
+      for (const [i, age] of ages.entries()) writeFileSync(`${l.log}.${i + 2}`, `{"file":${i + 2}}\n`), at(`${l.log}.${i + 2}`, age);
+      writeFileSync(l.log, '{"file":"now"}\n');
+      const r = await run([l.log]);
+      expect(r.code).toBe(2);
+      const printed = [...r.text.matchAll(/--rotated \S*agent\.log\.(\d)/g)].map((m) => m[1]);
+      expect(printed, r.text).toEqual(order ?? []);
+      if (order === null) expect(r.text).toContain("Nothing here shows whether the highest number is the oldest file or the newest");
+      else expect((await run([l.log], {}, order.map((n) => `${l.log}.${n}`))).text).toContain("WITNESSED: 6 entries");
     }
   });
 });

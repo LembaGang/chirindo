@@ -38,6 +38,7 @@ export interface Reading {
   files: Rotated[];
   byId: boolean; // the first one is known to be the file read last, whatever it says
   gone?: boolean; // the file read last isn't here any more, and the first one came after it
+  unsorted?: boolean; // nothing shows which of these is the oldest
 }
 
 // What a file holds that isn't on record.
@@ -373,7 +374,7 @@ export class Beside {
     const again = all.length === 1 && all[0]!.fresh.length === 0 && !this.atLast && this.current.length > 0;
     const guess = again && this.guessed(all[0]!) === "ask";
     if ((again || (all.length === 0 && !this.goesOn)) && last === undefined && this.on.since > 0n) {
-      for (const fresh of [...this.families.values()].map((up) => up.filter(came)).filter((l) => l.length > 0)) if (fresh.every(this.isNew) && (!again || guess || fresh.every((f) => this.entries(f)?.length === 0))) all.push({ fresh, files: fresh, byId: false, gone: true, left: this.explain(fresh).left, sure: false });
+      for (const fresh of [...this.families.values()].map((up) => up.filter(came)).filter((l) => l.length > 0)) if (fresh.every(this.isNew) && (!again || guess || fresh.every((f) => this.entries(f)?.length === 0))) all.push({ ...this.oldestFirst(fresh), byId: false, gone: true, left: this.explain(fresh).left, sure: false });
     }
     // One that stands right behind the file before the last, by its number, is the one read last. No other can be.
     const known = all.filter((r) => r.next);
@@ -411,6 +412,22 @@ export class Beside {
       if (before.length > 0) return before.some((f) => f.name.number === 0 || f.name.number === 1) ? undefined : "ask";
     } else if (this.follows(x)) return x.name.number < 0 && this.howSure(x) === "ask" ? "say" : undefined;
     return this.howSure(x);
+  }
+
+  // Which of these numbered files is the oldest: those on record already have the higher numbers or the lower ones, or
+  // their times say so. Most programs give the oldest the highest number, and some the newest.
+  private oldestFirst(files: Rotated[]): Pick<Reading, "fresh" | "files" | "unsorted"> {
+    const up = { fresh: files, files };
+    const down = { fresh: [...files].reverse(), files: [...files].reverse() };
+    const full = files.filter((f) => this.entries(f)?.length !== 0);
+    if (full.length < 2 || files[0]!.name.number < 0) return up;
+    const before = [...this.own].flatMap(([f, r]) => (lengthOf(r) > 0 && this.family(f) === this.family(files[0]!) ? [f.name.number] : []));
+    if (before.length > 0 && before.every((n) => files.every((f) => n > f.name.number))) return up;
+    if (before.length > 0 && before.every((n) => files.every((f) => n < f.name.number))) return down;
+    const timed = full.filter(keepsTime);
+    const fits = (l: readonly Rotated[]): boolean => l.every((f, i) => i === 0 || l[i - 1]!.mtime <= latest(f));
+    const [a, b] = [fits(timed), fits([...timed].reverse())];
+    return a && !b ? up : b && !a ? down : { ...up, unsorted: true };
   }
 
   // The files that these readings take for newer ones than the one read last, and that can be older ones, on record

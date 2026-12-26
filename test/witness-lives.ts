@@ -7,7 +7,7 @@
 import { appendFileSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { startReferenceWitness } from "../src/reference-witness/node.js";
 import { runWitnessCli } from "../src/witness-log/command.js";
@@ -241,6 +241,20 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
         if (parts.some((p) => p.path !== log && isHeld(p))) return;
         pass(6_000);
         continue;
+      }
+      // Named as on record already: moved away as told when it is so, and put back afterwards.
+      const again = /^NOT DONE: ((?:"[^"]+"(?:, )?)+) says? nothing but what is on record already/m.exec(r.text)?.[1];
+      if (again !== undefined) {
+        const those = [...again.matchAll(/"([^"]+)"/g)].map((m) => join(dirname(log), m[1]!));
+        if (those.every((f) => (parts.find((p) => f === p.path || f === `${p.path}.gz`)?.rec ?? 0) > 0)) {
+          did.push(`moved away ${those.map((f) => basename(f)).join()}`);
+          const aside = those.map((f) => [f, join(mkdtempSync(join(root, "m-")), basename(f))] as const);
+          for (const [f, to] of aside) renameSync(f, to);
+          const q = await run([log]);
+          for (const [f, to] of aside) renameSync(to, f);
+          if (q.code !== 0 && q.code !== 5 && !isOdd()) wrong(`moved away as told, it ends with ${q.code}`, q.text);
+          if (q.code === 0 || q.code === 5) continue;
+        }
       }
       const a = r.code === 2 ? trueAnswer(r.text) : undefined;
       if (a === undefined) {
