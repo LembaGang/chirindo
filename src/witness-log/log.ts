@@ -837,7 +837,7 @@ export class LogWriter {
     const names = files.sort(byAge).map((f) => quoted(this.shown(f.path)));
     const packed = files.filter((f) => beside.entries(f) === null).map((f) => quoted(this.shown(f.path)));
     if (packed.length > 0) throw new Stuck(EXIT.usage, `NOT DONE: ${packed.join(", ")} can't be read here, and the log's entries from number ${this.place.start + 1} on may be in it. Nothing was sent. Unpack it, or pack it with gzip, and run this again.`, this.path);
-    if (this.segment.length > 0 && !files.some((f) => beside.entries(f)!.sameUpTo(this.segment) > 0)) return;
+    if (this.segment.length > 0 && !beside.hasLast && !files.some((f) => beside.entries(f)!.sameUpTo(this.segment) > 0)) return;
     throw new Stuck(EXIT.usage, `NOT DONE: ${names.join(", ")} ${files.length === 1 ? "holds" : "hold"} lines that aren't on record, and nothing here shows where they belong. Nothing was sent. If ${files.length === 1 ? "it is" : "they are"} the log's, name every file that came after entry ${this.tree.size}, oldest first, each with --rotated. If not, move ${files.length === 1 ? "it" : "them"} to another folder and run this again.`, this.path);
   }
 

@@ -217,9 +217,21 @@ export class Beside {
     return this.on.since === 0n || !keepsTime(f) || (latest(f) >= BigInt(r.time) && (e.length > lengthOf(r) || f.mtime <= BigInt(r.time) + BESIDE));
   }
 
+  // Whether an unexplained file is a copy: of the file at the log's path while that is still the same one, or of one
+  // on record, by its time. In a copy of the log times say nothing: there only what nobody can have said again does.
+  private isCopy(f: Rotated, e: HashList, stays: boolean, exact: (r: ReadFile) => boolean, late: (r: ReadFile) => boolean): boolean {
+    const known = this.on.since > 0n;
+    const told = this.tells(e, { self: f, from: 1, rest: new HashList() });
+    if (this.atLast && stays && beginsWith(this.now.entries, e) && (told || (known && !this.parts.some(late)))) return true;
+    const maybeLast = this.last === undefined && !this.atLast && this.wasWritten(f);
+    const old = known ? latest(f) < this.on.since && !maybeLast : told;
+    return this.parts.some((r) => (known && exact(r)) || (old && e.length <= lengthOf(r) && this.isIn(e, r.from)));
+  }
+
   // What the files are of which nothing else tells it, by what they say, when these are taken in.
-  // `known`: the part on record, or null for a copy of what is.
-  explain(fresh: readonly Rotated[]): { known: Map<Rotated, ReadFile | null>; left: Left[] } {
+  // `older`: by their names, those were rotated before the one read last. `known`: the part on record, or null
+  // for a copy of what is.
+  explain(fresh: readonly Rotated[], older: readonly Rotated[] = []): { known: Map<Rotated, ReadFile | null>; left: Left[] } {
     const known = new Map<Rotated, ReadFile | null>();
     const held = new Set(this.held);
     const take = (f: Rotated, is: (r: ReadFile) => boolean): ReadFile | undefined => {
@@ -228,12 +240,11 @@ export class Beside {
       return r;
     };
     const more: Rotated[] = [];
-    const exact = (f: Rotated, r: ReadFile): boolean => this.entries(f)?.length === lengthOf(r) && this.canBe(f, r);
+    const exact = (f: Rotated, r: ReadFile): boolean => this.entries(f)?.length === lengthOf(r) && (this.canBe(f, r) || (older.includes(f) && this.begins(f, this.contents(r))));
     for (const f of this.open.filter((x) => !fresh.includes(x) && this.ours.has(this.family(x)))) {
       const e = this.entries(f);
       if (e !== null && take(f, (r) => exact(f, r)) !== undefined) continue;
-      // A copy: of one on record, or of the file at the log's path, which is still the same one.
-      if (e !== null && (this.parts.some((r) => exact(f, r) || (latest(f) < this.on.since && e.length <= lengthOf(r) && this.isIn(e, r.from) && !(this.last === undefined && !this.atLast && this.wasWritten(f)))) || (this.atLast && fresh.length === 0 && beginsWith(this.now.entries, e) && (this.tells(e, { self: f, rest: new HashList() }) || !this.parts.some((r) => !held.has(r) && this.canBe(f, r)))))) known.set(f, null);
+      if (e !== null && this.isCopy(f, e, fresh.length === 0, (r) => exact(f, r), (r) => !held.has(r) && this.canBe(f, r))) known.set(f, null);
       else more.push(f);
     }
     const left: Left[] = [];
@@ -260,6 +271,11 @@ export class Beside {
     return [...this.open, ...(this.last !== undefined && this.last.size > 0 && this.last.id !== this.on.file ? [this.last] : [])].filter((f) => this.ours.has(this.family(f)));
   }
 
+  // Whether the file read last is here, under an older file's name.
+  get hasLast(): boolean {
+    return this.last !== undefined && this.last.size > 0;
+  }
+
   // The ways in which the files go on from the record. None: nothing here does.
   readings(): Reading[] {
     const all: (Reading & { left: Left[]; sure: boolean })[] = [];
@@ -281,9 +297,9 @@ export class Beside {
           if (after.some((f) => this.own.has(f) && lengthOf(this.own.get(f)!) > 0) || fresh.slice(1).some((f) => f !== last && !this.isNew(f))) continue;
           if ([...this.open, ...(last !== undefined && last.size > 0 ? [last] : [])].some((f) => (f === last || this.on.next.includes(f.id)) && !fresh.includes(f))) continue;
           if (all.some((r) => r.fresh.length === fresh.length && r.fresh.every((f, k) => f === fresh[k]))) continue;
-          const { left } = this.explain(fresh);
           const older = files.slice(0, i);
-          all.push({ fresh, files: [x, ...after.filter((f) => fresh.includes(f) || (f.size === 0 && !this.own.has(f)))], byId: x === last, left, sure: (older.some((f) => this.held.has(this.own.get(f)!)) || x.name.number < 0 || files.length === 1) && left.every((l) => older.includes(l.file)) });
+          const { left } = this.explain(fresh, older);
+          all.push({ fresh, files: [x, ...after.filter((f) => fresh.includes(f) || (f.size === 0 && !this.own.has(f)))], byId: x === last, left, sure: (x === last || older.some((f) => this.held.has(this.own.get(f)!)) || x.name.number < 0 || files.length === 1) && left.every((l) => older.includes(l.file)) });
         }
       }
     }
@@ -400,10 +416,11 @@ export function leftOver(path: string): string[] {
   const older = all.find((f) => f.id === place.file);
   const files = all.filter((f) => f.ino !== now?.ino);
   const beside = new Beside({ ...place, path, size, since: BigInt(place.since), contents }, files, { id: place.file, time: 0n, entries: contents(place.start, size) });
+  const { known, left } = beside.explain([]);
   // Newer files wait for the one that is still being read.
-  const wait = now === undefined || fileId(now) !== place.file ? [...beside.strangers.filter((f) => older === undefined || later(f, older) || latest(f) >= BigInt(place.since)).map((f) => f.path), ...(now !== undefined && now.size > 0n ? [path] : [])] : [];
+  const wait = now === undefined || fileId(now) !== place.file ? [...beside.strangers.filter((f) => (known.get(f) ?? null) === null && (older === undefined || later(f, older) || latest(f) >= BigInt(place.since))).map((f) => f.path), ...(now !== undefined && now.size > 0n ? [path] : [])] : [];
   return [
-    ...beside.explain([]).left.filter((l) => !wait.includes(l.file.path)).map((l) => leftText(l, path)),
+    ...left.filter((l) => !wait.includes(l.file.path)).map((l) => leftText(l, path)),
     ...(wait.length > 0 ? [`NOT ALL: the entries in ${wait.map((f) => quoted(basename(f))).join(", ")} aren't on record yet: ${between(older === undefined ? undefined : statSync(older.path, { throwIfNoEntry: false }))}. Run this again then.`] : []),
   ];
 }
