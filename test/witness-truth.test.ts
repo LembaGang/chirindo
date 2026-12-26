@@ -418,7 +418,10 @@ describe("entries that contradict a receipt that the witness lists", () => {
         // Of a file that can't be read to its end only what comes before it is certain.
         const known = Math.min(lines.length, t.files.slice(0, broken).reduce((a, b) => a + b, 0));
         const b = judge(t, lines.slice(0, known), told, Math.min(known, through ?? Infinity));
-        if (b.contradicts) expect([10, 11], why).toContain(r.code);
+        // An erased entry can be announced in what is still read of that file.
+        const more = judge(t, lines.slice(0, known + t.files[broken]!), told, Math.min(known, through ?? Infinity));
+        if (b.contradicts && more.contradicts) expect([10, 11], why).toContain(r.code);
+        else if (b.contradicts) expect([0, 5, 7], why).not.toContain(r.code);
         else if (through === undefined) expect([0, 7], why).not.toContain(r.code);
         datesHold(t, lines, told, r, true);
         return;
