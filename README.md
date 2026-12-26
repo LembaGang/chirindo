@@ -383,8 +383,8 @@ receipt from a new place the program asks the witness for that ID, and sends not
 One log, one place. Several jobs may export the same table when its rows are numbered in
 the order they commit, as in the Postgres example, since they then write the same log.
 
-To move a log, move its folder with `mv`, or copy it with `cp -a` or `rsync -a`: the files' times stay, and
-where lines repeat they are what tells the files apart.
+To move a log, move its folder with `mv`, or copy it with `cp -a`. Where lines
+repeat, only the files' exact times tell them apart, and `cp -r` or a `tar` archive doesn't keep those.
 
 **Two keepers.** A witness is one company with one key, ours included. When a log matters, let two
 keepers that have nothing to do with each other vouch for it: then neither can be leaned on, fail or
