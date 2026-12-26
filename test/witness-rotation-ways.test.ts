@@ -159,7 +159,7 @@ describe("which of the files are the log's", () => {
     // The first one says only what is on record, and every ID but its own is known: it is the copy, and no question.
     expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 6 entries") });
     const id = (await run(["id", log])).text.trim();
-    expect((await run(["check", `${log}.3`, `${log}.2`, `${log}.1`, log, "--id", id])).text).toContain("6");
+    expect(await run(["check", `${log}.3`, `${log}.2`, `${log}.1`, log], { id })).toMatchObject({ code: 0, text: expect.stringMatching(/^UNCHANGED: .*6/) });
   });
   it("where the highest number is the newest and the log was empty when it was last seen, a file written since is asked about", async () => {
     const log = await start();
