@@ -500,7 +500,7 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
         : seam ? `CHANGED:${fitting} What is here as ${range(from, n)} is not what the witness saw by ${at}. A file of the log may be missing, or in the wrong place: first ask whether you have all the files. If you have, something there was changed, removed, added or moved${signedKey ? ", or the proof file doesn't belong to these entries" : ""}, and the owner has to explain it.`
         : `CHANGED:${fitting} Something in ${range(from, n)} was changed, removed, added or moved after ${at}.${signedKey ? " Or the proof file doesn't belong to these entries. Either way the owner has to explain it." : ""}`,
       more: [
-        ...(exact !== undefined && through < first && !seam ? ["The same shows when an older file of the log is missing, or was deleted. First ask whether you have all of the log's files. If you have, the owner has to explain it."] : []),
+        ...(exact === 1 && !seam ? ["The same shows when an older file of the log is missing, or was deleted. First ask whether you have all of the log's files. If you have, the owner has to explain it."] : []),
         ...(exact !== undefined && seam ? [`The first difference is at entry ${exact}.`] : []),
         `Whoever holds a receipt for ${from === n ? "that entry" : "one of those entries"}, with the entry in it, can show what it said: chirindo witness verify <receipt>.`,
         ...(through < first && exact === undefined && !seam ? ["The same shows when an older file of the log is missing or the files are out of order. If this is the log's newest file alone, made after its last receipt, nothing in it could be compared: ask for the older files first."] : []),
