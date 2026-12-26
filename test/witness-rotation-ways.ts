@@ -37,6 +37,9 @@ const setTime = (path: string, ns: bigint): void =>
   void execFileSync("touch", ["-d", `${new Date(Number(ns / 1_000_000_000n) * 1000).toISOString().slice(0, 19)}.${String(ns % 1_000_000_000n).padStart(9, "0")}Z`, path]);
 const CUT: Record<string, bigint> = { exact: 1n, us: 1_000n, ms: 1_000_000n, s: 1_000_000_000n, "2 s": 2_000_000_000n };
 const textOf = (f: string): string => (f.endsWith(".gz") ? gunzipSync(readFileSync(f)) : readFileSync(f)).toString("utf8");
+// On a Mac a file's birth time goes back with the time that it is given, so a file that was packed with a time in whole
+// seconds isn't known again: that is said, and what it says is true (test/witness-on-a-mac.test.ts).
+export const wholeSeconds = <T extends string>(cut: T): T => (process.platform === "darwin" && (cut === "s" || cut === "2 s") ? ("ms" as T) : cut);
 const countOf = (f: string): number => textOf(f).split(/\r?\n/).filter((l) => l !== "").length;
 
 export async function oneLog(seed: number, w: Seen, root: string): Promise<Told> {
@@ -52,7 +55,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
   const log = join(dir, "agent.log");
   const names = pick("number", "number", "date", "inside", "newest highest", "olddir");
   const pack = pick("no", "gzip", "gzip later", "gzip -k", "gzip -k later");
-  const cut = pick("exact", "exact", "us", "ms", "s", "2 s", "Node", "of the packing");
+  const cut = wholeSeconds(pick("exact", "exact", "us", "ms", "s", "2 s", "Node", "of the packing"));
   const create = rnd(3) > 0;
   const copies = rnd(12) === 0; // logrotate's `copy`: the log itself is never emptied
   const empties = !copies && rnd(12) === 0; // copied and emptied in place, with nothing written in between

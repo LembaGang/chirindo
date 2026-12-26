@@ -14,7 +14,7 @@ import { runWitnessCli } from "../src/witness-log/command.js";
 import { Entries } from "../src/witness-log/files.js";
 import { stateDirFor } from "../src/witness-log/state.js";
 import { keptContents } from "../src/witness-log/store.js";
-import { hurry, pass } from "./witness-rotation-ways.js";
+import { hurry, pass, wholeSeconds } from "./witness-rotation-ways.js";
 
 export type Witness = Pick<Awaited<ReturnType<typeof startReferenceWitness>>, "url" | "publicKeyHex" | "name">;
 
@@ -63,7 +63,7 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
   const away = mkdtempSync(join(root, "a-"));
   const names = pick("number", "number", "date", "inside", "newest highest", "olddir");
   const pack = pick("no", "no", "gzip", "gzip later", "gzip -k");
-  const cut = pick("exact", "exact", "ms", "s", "of the packing");
+  const cut = wholeSeconds(pick("exact", "exact", "ms", "s", "of the packing"));
   const repeats = pick("never", "never", "first line", "often", "always");
   const create = rnd(5) < 3;
   const life: Life = { seed, way: `${names}, ${pack}, time ${cut}, repeats ${repeats}, ${create ? "create" : "nocreate"}`, did: [], ended: null, wrong: null };

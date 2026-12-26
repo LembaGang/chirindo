@@ -1,9 +1,9 @@
 // A disk that is full for a moment, at each place where a log's own process writes: nothing
 // half written stays, and it goes on by itself once there is room.
 
-import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -210,7 +210,9 @@ it("as the lock is taken: says so, and leaves none that looks like another proce
 it("as the recovery key is written: there is no key of the log yet, and the next run makes both", async () => {
   const at = `${dir}.recovery.json`;
   writeFileSync(log, "one\n");
-  disk.full = (what, [to]) => what === "writeFileSync" && to === at;
+  // On a Mac the folder for passing files is a link, and the file is opened behind it.
+  const real = join(realpathSync(tmpdir()), basename(at));
+  disk.full = (what, [to]) => what === "writeFileSync" && (to === at || to === real);
   try {
     expect((await run([log], { "recovery-key": at })).text).toContain("ENOSPC");
     expect(existsSync(join(stateDirFor(log), "key.json"))).toBe(false);
