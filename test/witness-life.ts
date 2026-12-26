@@ -267,6 +267,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
       evidence: (l) => ["evidence", l.path],
     };
     let recording = 0;
+    let toldOfCopy = false;
     let paused = 0;
     const work = async (l: Log): Promise<void> => {
       for (let k = 1 + rnd(3); k > 0; k--) {
@@ -292,7 +293,8 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
           if (job === "record" && !r.killed) l.mine.set(args[2]!, r.text.includes("NOT RECORDED") ? 0 : 1);
           did.push(`${job} ${r.killed ? "killed" : `exit ${r.code}`}`);
           count(`${job}, ${trouble}: ${r.killed ? "killed" : r.code}`);
-          if (!r.killed && ![0, 2, 5, ...(trouble === "disk full" ? [3, 4] : [])].includes(r.code)) throw new Error(`${job}: ${r.code} ${r.text.slice(0, 900)}`);
+          if (how.copy) toldOfCopy ||= r.text.includes("If the log was copied and then emptied instead, lines are missing from its record now.");
+          if (!r.killed && ![0, 2, 5, ...(toldOfCopy ? [10, 11] : []), ...(trouble === "disk full" ? [3, 4] : [])].includes(r.code)) throw new Error(`${job}: ${r.code} ${r.text.slice(0, 900)}`);
         };
         await Promise.all([one(o), ...(trouble === "twice at once" ? [one(o)] : [])]);
         await sleep(rnd(300));
@@ -319,7 +321,7 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
     for (const l of logs) await l.stop();
 
     // With nothing else going on: what the answers say to run leads to a log that is all right.
-    const whole = async (l: Log): Promise<Ran> => {
+    const whole = async (l: Log): Promise<boolean> => {
       let r = await cli([l.path]);
       for (let i = 0; i < 14 && r.text.includes("nother process gets"); i++) await sleep(1_000), (r = await cli([l.path]));
       if (/it isn't certain which files belong to it|Run once with every older file/.test(r.text)) {
@@ -329,13 +331,31 @@ export async function oneLife(seed: number, t: Tools, root: string): Promise<str
         r = await cli([l.path, ...(longest?.[1]?.startsWith("/") === true ? longest : l.files().slice(0, -1).flatMap((f) => ["--rotated", f]))]);
       }
       if (r.code === 5 && r.text.includes("asked for many receipts in a short time")) fs.rmSync(join(stateDirFor(l.path), "pace.json")), (r = await cli([l.path]));
+      if (r.code !== 0 && how.copy) return stopped(l, r);
       if (r.code !== 0) throw new Error(`the last run: ${r.code} ${r.text.slice(0, 900)}`);
-      return r;
+      return true;
+    };
+    // Copying and emptying isn't supported (README), and a stop is an answer there. What is promised: it says so and
+    // sends nothing, what is on record is what the files say, and the way on that it prints works.
+    const stopped = async (l: Log, r: Ran): Promise<false> => {
+      count(`stopped after copying and emptying: ${r.code}`);
+      const said = r.text.slice(0, 900);
+      // A copy that was made while a run read the log: the run says what that can have been, and CHANGED from then on.
+      const told = [10, 11].includes(r.code) && toldOfCopy && /^(CHANGED|SHORTER): /m.test(r.text) && r.text.includes("Nothing more is sent");
+      if (!told && (r.code !== 2 || !r.text.startsWith("NOT DONE: ") || !/[Nn]othing was sent/.test(r.text))) throw new Error(`copied and emptied, and the stop doesn't say so: ${r.code} ${said}`);
+      const c = await cli(["check", ...l.files(), `--id=${l.id}`]);
+      if (![0, 5].includes(c.code)) throw new Error(`copied and emptied, stopped, and a check then: ${c.code} ${c.text.slice(0, 900)}\n${said}`);
+      if (!/chirindo witness successor \S+ <new log>/.test(r.text)) throw new Error(`copied and emptied, and no way on: ${said}`);
+      const next = join(dir, `on-${l.name}`);
+      const s = await cli(["successor", l.path, next]);
+      const on = await cli(["record", next, "x"]);
+      if (![0, 5].includes(s.code) || on.code !== 0) throw new Error(`copied and emptied, and the way on doesn't work: ${s.code} ${s.text.slice(0, 600)}\n${on.code} ${on.text.slice(0, 300)}`);
+      return false;
     };
     for (let pass = 0; pass < (rnd(6) === 0 ? 2 : 1); pass++) for (const l of logs) {
       if (pass === 1) await sh("cp", ["-a", `${join(backup, ".witness", l.name)}/.`, stateDirFor(l.path)]), did.push("older private folder");
       if (!fs.existsSync(l.path)) l.add(0), await l.closed();
-      await whole(l);
+      if (!(await whole(l))) return fs.rmSync(base, { recursive: true }), null;
       const c = await cli(["check", ...l.files(), `--id=${l.id}`]);
       if (c.code !== 0) throw new Error(`the last check: ${c.code} ${c.text.slice(0, 900)}`);
     }

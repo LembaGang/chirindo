@@ -1,8 +1,9 @@
 // 0 means that every line in every file of the log is on record, once. Each of these said 0, or ended the
 // log, over an honest one (review of 24 December, round 8). And what a dishonest owner gets from the way out.
 
-import { appendFileSync, closeSync, cpSync, existsSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import fs, { appendFileSync, closeSync, cpSync, existsSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -450,5 +451,123 @@ describe("successor over a log that doesn't fit its receipts", () => {
       expect(await run(["check", next], [], { id: ids.at(-1)! })).toMatchObject({ code: 5, text: expect.stringContaining("NOT CONFIRMED") });
     }
     expect(ids[1]).toBe(ids[0]);
+  });
+});
+
+// Round 9, 26 December: both of these stopped an honest log.
+describe("two agents' logs in one folder, agent.log and agent-1.log", () => {
+  // Both rotated once, without a new file; agent.log is looked at before its program writes again.
+  const pair = async (other: boolean): Promise<{ log: string; next: string; id: string }> => {
+    const log = fresh();
+    const next = log.replace(/agent\.log$/, "agent-1.log");
+    writeFileSync(log, "a1\n");
+    writeFileSync(next, "b1\n");
+    await run([log]);
+    if (other) await run([next]);
+    const id = await idOf(log);
+    rotate(log, null);
+    rotate(next, null);
+    expect((await run([log])).code).toBe(0);
+    writeFileSync(next, "b2\n");
+    if (other) await all(next, 2);
+    appendFileSync(log, "a2\n");
+    return { log, next, id };
+  };
+  it("each has a record of its own: neither stops, and nothing of the one goes on the other's record", async () => {
+    const { log, next, id } = await pair(true);
+    await all(log, 2);
+    expect((await run(["record", log, "x"])).code).toBe(0);
+    await checks(id, `${log}.1`, log);
+    await checks(await idOf(next), `${next}.1`, next);
+  });
+  it("the other has none yet: the stop names it, says first to give it one, and warns before the answer that stays", async () => {
+    const { log, next, id } = await pair(false);
+    const { code, text } = await run([log]);
+    expect(code).toBe(2);
+    const own = text.indexOf(`If "agent-1.log" is another log, such as another agent's, give it its own record first, and run this again after that: chirindo witness ${next}\n`);
+    const forGood = text.indexOf("What is named with --rotated goes on this record for good. A wrong file can't be taken off it again.");
+    expect(own).toBeGreaterThan(0);
+    expect(forGood).toBeGreaterThan(own);
+    expect(text.indexOf("--rotated ", forGood + 60)).toBeGreaterThan(forGood);
+    expect(text.slice(0, forGood)).not.toContain("--rotated");
+    expect((await run([next])).code).toBe(0);
+    await all(log, 2);
+    await checks(id, `${log}.1`, log);
+  });
+  it("the file read last is gone: it is named that the other's lines don't go on this record", async () => {
+    const log = fresh();
+    const next = log.replace(/agent\.log$/, "agent-1.log");
+    writeFileSync(log, "a1\n");
+    writeFileSync(next, "b1\n");
+    await run([log]);
+    await run([next]);
+    rotate(log, "a2\n");
+    rotate(log, "a3\n");
+    rmSync(`${log}.2`);
+    const r = await run([log]);
+    expect(r.code).toBe(2);
+    expect(r.text).toContain(`"agent-1.log" has a record of its own, so it was taken for another log. Nothing that it holds goes on this record.`);
+    expect(r.text).not.toMatch(/--rotated \S*agent-1\.log/);
+    await run([log], [`${log}.1`]);
+    await all(log, 3);
+  });
+  for (const seen of [false, true]) it(`an older file of the log itself, agent.1.log, that somebody made a record for is still asked about (${seen ? "a rotation was seen before" : "none was"})`, async () => {
+    const log = fresh();
+    const at = (n: number): string => log.replace(/agent\.log$/, `agent.${n}.log`);
+    const turn = (now: string): void => {
+      for (let i = 5; i > 0; i--) if (existsSync(at(i))) renameSync(at(i), at(i + 1));
+      renameSync(log, at(1));
+      writeFileSync(log, now);
+    };
+    writeFileSync(log, "one\n");
+    await run([log]);
+    const id = await idOf(log);
+    if (seen) turn("more\n"), expect((await run([log])).code).toBe(0);
+    turn("two\n");
+    turn("three\n");
+    expect((await run([at(1)])).code).toBe(0);
+    const { code, text } = await run([log]);
+    expect(code).toBe(2);
+    expect(text).toMatch(/--rotated \S*agent\.2\.log --rotated \S*agent\.1\.log/);
+    expect(text).not.toContain("give it its own record");
+    expect((await run([log], [at(2), at(1)])).code).toBe(0);
+    await checks(id, ...(seen ? [at(3)] : []), at(2), at(1), log);
+  });
+});
+
+describe("the log is rotated and packed at once while a run reads it", () => {
+  for (const more of ["", "last\n"]) it(`the next run goes on, and never says CHANGED (${more === "" ? "all of it was on record" : "it had a new line"})`, async () => {
+    const log = fresh();
+    writeFileSync(log, Array.from({ length: 300 }, (_, i) => `{"n":${i}}\n`).join(""));
+    await run([log]);
+    const id = await idOf(log);
+    appendFileSync(log, more);
+    const n = 300 + (more === "" ? 0 : 1);
+    pass(25 * 3_600_000); // the first run of a day compares the whole log
+    const { ino } = statSync(log);
+    const read = fs.readSync;
+    let turned = false;
+    fs.readSync = ((fd: number, ...rest: never[]) => {
+      const got = (read as (fd: number, ...r: never[]) => number)(fd, ...rest);
+      if (!turned && fs.fstatSync(fd).ino === ino) {
+        turned = true;
+        rotate(log);
+        execFileSync("gzip", ["-1", `${log}.1`]);
+      }
+      return got;
+    }) as typeof fs.readSync;
+    syncBuiltinESMExports();
+    let first: Awaited<ReturnType<typeof run>>;
+    try {
+      first = await run([log]);
+    } finally {
+      fs.readSync = read;
+      syncBuiltinESMExports();
+    }
+    expect(turned).toBe(true);
+    expect([0, 5]).toContain(first.code);
+    appendFileSync(log, "new\n");
+    await all(log, n + 1);
+    await checks(id, `${log}.1.gz`, log);
   });
 });

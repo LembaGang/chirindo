@@ -177,6 +177,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     const full = (f: string): boolean => forms(f).length === 0 || countOf(forms(f)[0]!) > 0; // naming an empty one changes nothing
     // The very files first, and then one that says the same.
     for (const alike of [false, true]) for (const l of text.split("\n")) {
+      if (l.includes(" is another log, such as another agent's")) continue; // never so here: all are this log's
       const command = /chirindo witness \S+(?: --rotated \S+)*$/.exec(/^NOT DONE/.test(l) ? (/once: (.*?)(?: If ".*)?$/.exec(l)?.[1] ?? "") : l)?.[0];
       if (command === undefined) continue;
       // What the line says has to be so, and not only what its command names.

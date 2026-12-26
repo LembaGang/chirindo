@@ -78,6 +78,7 @@ export const lengthOf = (r: ReadFile): number => r.to - r.from;
 
 export class Beside {
   readonly files: Rotated[]; // of those with names of one kind the newest first
+  readonly others: Rotated[]; // named like an older file, with a record of their own: other logs
   private readonly families = new Map<string, Rotated[]>(); // the same, oldest first
   private readonly read = new Map<string, Entries | null>();
   // Packed files beside the ones that they were made from, as `gzip -k` leaves them, or a packer that is
@@ -95,14 +96,21 @@ export class Beside {
   private readonly rest: HashList; // and what it says beyond them
   private readonly open: Rotated[]; // the other files that hold something
   private readonly ours: Set<string>;
+  private readonly kinds: Set<string>; // the names that rotation gave this log's files
 
   constructor(
     private readonly on: OnRecord,
-    files: readonly Rotated[],
+    around: readonly Rotated[],
     private readonly now: Newest,
   ) {
     this.parts = on.read.filter((r) => lengthOf(r) > 0);
     this.current = on.contents(on.start, on.size);
+    // agent-1.log beside agent.log, with a record of its own, is another agent's log, unless rotation gives
+    // this one's files such names: then somebody has made a record for an older file.
+    const isMine = (f: Rotated): boolean => f.id === on.file || f.id === now.id || on.read.some((r) => r.id === f.id) || (this.current.length > 0 && isAt(f.mtime, on.written) && this.begins(f, this.current)) || this.parts.some((r) => isAt(f.mtime, r.time) && this.begins(f, this.contents(r)));
+    this.kinds = new Set([...on.names, ...around.filter(isMine).map(this.family)]);
+    this.others = around.filter((f) => this.maybeOther(f) && hasState(stateDirFor(f.path)));
+    const files = around.filter((f) => !this.others.includes(f));
     this.goesOn = beginsWith(now.entries, this.current);
     this.rest = now.entries.slice(this.goesOn ? this.current.length : 0);
     this.atLast = this.goesOn && isOwn(now.id) && now.id === on.file;
@@ -150,6 +158,9 @@ export class Beside {
 
   // How a file's name was made, and in which folder beside the log.
   private family = (f: Rotated): string => `${relative(dirname(resolve(this.on.path)), dirname(f.path))}\n${f.name.how}`;
+
+  // Whether a file can be another agent's log, going by its name: agent-1.log beside agent.log.
+  maybeOther = (f: Rotated): boolean => !surelyOurs(f) && !f.path.endsWith(".gz") && !this.kinds.has(this.family(f));
 
   // Whether it came after the file read last, and so isn't on record, whatever it says: it was seen then. Or it was
   // made and written since and its name says so, unless it says what only one on record can: some programs give the
@@ -414,13 +425,16 @@ export class Beside {
   }
 
   // What is known of each file now, to be kept: nothing has to be found out again as long as it stays so.
-  settled(): Pick<Place, "read" | "apart" | "names"> {
+  settled(moved: boolean): Pick<Place, "read" | "apart" | "names"> {
     const { known } = this.explain([]);
     const read = new Map(this.on.read.map((r) => [r, r]));
     const apart = new Map(this.on.apart.map((a) => [a.id, a]));
     const more = (f: Rotated, than: number): boolean => (this.entries(f)?.length ?? than) > than;
     for (const [f, r] of [...this.own, ...known]) {
-      if (r === null) apart.set(f.id, setApart(f, this.entries(f)));
+      if (r === null) {
+        // The log was rotated while it was read: what came since is the older file by now, packed, as often as a copy.
+        if (!moved) apart.set(f.id, setApart(f, this.entries(f)));
+      }
       // One that holds more than what is on record of it is looked at again each time.
       else if (!unchanged(f, r)) read.set(r, { ...r, ...seenAs(f), ...(more(f, lengthOf(r)) ? { size: 0 } : {}) });
     }

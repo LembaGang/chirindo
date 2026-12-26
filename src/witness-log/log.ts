@@ -581,7 +581,8 @@ export class LogWriter {
     for (const r of this.receipts) this.fits(r, false);
     if (this.next.length === 0 && !this.behind) {
       const beside = this.beside(this.around(), this.segment);
-      Object.assign(this.place, beside.settled());
+      const at = statSync(this.path, { bigint: true, throwIfNoEntry: false });
+      Object.assign(this.place, beside.settled(at === undefined || fileId(at) !== this.id));
       this.strange = beside.explain([]).left.some((l) => l.after === 0);
     }
     this.save();
@@ -758,6 +759,9 @@ export class LogWriter {
     if (this.behind) return this.same(now) < seg.length ? this.differs(now) : yield* this.add(now.slice(seg.length));
     const beside = this.beside(this.around(), now);
     const readings = beside.readings();
+    // Said only where the file read last can't be told by its ID: elsewhere none of these can come after it.
+    const others = [this.id, ...beside.files.map((f) => f.id)].includes(this.place.file ?? "") ? [] : beside.others;
+    if (others.length > 0) this.onNotice(`${others.map((f) => quoted(basename(f.path))).join(", ")} ${others.length === 1 ? "has a record of its own, so it was" : "have records of their own, so they were"} taken for another log. Nothing that ${others.length === 1 ? "it holds" : "they hold"} goes on this record.`);
     if (older.length > 0) return yield* this.takeNamed(beside, older, readings, now, last);
     const [r, ...more] = readings;
     if (r === undefined) {
@@ -866,18 +870,22 @@ export class LogWriter {
     // A packed one that stands beside its plain one goes with it, or it would be asked about next.
     const list = (files: readonly Rotated[]): string => files.flatMap((f) => [f.path, ...(existsSync(`${f.path}.gz`) ? [`${f.path}.gz`] : [])]).map((f) => quoted(shown(f))).join(", ");
     const head = `NOT DONE: the log was rotated more than once between two looks at it, or while nothing watched it, and it isn't certain which files belong to it: ${names}. A wrong one would spoil its record, so nothing was sent.`;
+    // A name inside which a number stands can be another agent's log: agent-1.log beside agent.log.
+    const other = fresh.filter(beside.maybeOther);
+    const own = other.map((f) => `If ${quoted(shown(f.path))} is another log, such as another agent's, give it its own record first, and run this again after that: chirindo witness ${inCommand(join(dirname(this.path), shown(f.path)))}\n`).join("");
+    const forGood = "What is named with --rotated goes on this record for good. A wrong file can't be taken off it again.";
     const foreign = `If one of them isn't part of the log, move it to another folder, with its packed copy if it has one, and run this again.`;
     const only = readings.length === 1 ? command(readings[0]!) : undefined;
     if (only !== undefined) {
       const edited = !readings[0]!.byId && this.segment.length > 0 && this.looksEdited(now) ? ` If ${quoted(basename(this.path))} was changed instead, and ${names} is a copy from before, put that copy back in its place.` : "";
-      throw new Stuck(EXIT.usage, `${head} Name those that do, oldest first, once: ${only}${edited}\n${foreign}`, this.path);
+      throw new Stuck(EXIT.usage, own === "" ? `${head} Name those that do, oldest first, once: ${only}${edited}\n${foreign}` : `${head}\n${own}${forGood} If ${names} ${fresh.length === 1 ? "belongs" : "belong"} to this log: ${only}${edited}\n${foreign}`, this.path);
     }
     const lines = readings.map((r) => {
       if (r.fresh.length === 0) return `If nothing was rotated, and the log was only moved, copied or saved anew: move ${list(fresh)} to another folder, not one beside the log, and run: ${log}`;
       const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${(r.gone === true ? this.tree.size : this.place.start) + 1} on`;
       return `If ${those}: ${command(r) ?? "nothing here tells that from what is on record, so it can only go on in a new log."}`;
     });
-    throw new Stuck(EXIT.usage, `${head} Run once what is true. A wrong answer can't be taken back, so ask somebody who knows if you don't:\n${lines.join("\n")}\n${foreign}`, this.path);
+    throw new Stuck(EXIT.usage, `${head} Run once what is true. A wrong answer can't be taken back, so ask somebody who knows if you don't:\n${own}${own === "" ? "" : `${forGood}\n`}${lines.join("\n")}\n${foreign}`, this.path);
   }
 
   // The current file is an older one, and these came after it.

@@ -183,6 +183,7 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
       return from < 0 || (most >= from && most - before.reduce((a, p) => a + p.late, 0) <= from) ? [parts.slice(k)] : [];
     });
     for (const l of text.split("\n")) {
+      if (l.includes(" is another log, such as another agent's")) continue; // never so here: all are this log's
       const command = /chirindo witness \S+((?: --rotated \S+)*)(?= If |$)/.exec(l.startsWith("NOT DONE") ? (/once: (.*)$/.exec(l)?.[1] ?? "") : l)?.[1];
       if (command === undefined) continue;
       const rotated = command.split(" --rotated ").slice(1);
