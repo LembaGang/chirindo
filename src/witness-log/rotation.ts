@@ -436,8 +436,9 @@ export class Beside {
     return [...new Set(readings.flatMap(({ fresh, byId, gone }) => (byId || (gone !== true && this.current.length > 0) ? fresh.slice(1) : fresh)))].filter(this.canBeOnRecord);
   }
 
-  // Whether one can be the file that was read last, which isn't here under its own ID.
-  canBeLast = (f: Rotated): boolean => !this.atLast && this.lastSeen === undefined && this.begins(f, this.current);
+  // Whether one can be the file that was read last, which isn't here under its own ID. When that one was empty: whether
+  // its lines came before, so that they can have come again.
+  canBeLast = (f: Rotated): boolean => !this.atLast && this.lastSeen === undefined && (this.current.length > 0 ? this.begins(f, this.current) : !this.tells(this.entries(f)!, { self: f }));
 
   // Whether a file says nothing but what is on record, as one of the older files does, and neither its ID nor its time
   // shows that it is another one: a rename keeps the ID, and gzip the time.

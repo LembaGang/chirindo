@@ -246,6 +246,13 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
         r = await run([log]);
         continue;
       }
+      // A copy that somebody made of the log isn't the log's: it goes to another folder, as told.
+      if (a === null && /came since the last run and look/.test(r.out) && existsSync(`${log}.bak`)) {
+        did.push("moved the backup away");
+        renameSync(`${log}.bak`, join(mkdtempSync(join(root, "away-")), "agent.log.bak"));
+        r = await run([log]);
+        continue;
+      }
       if (a === null) {
         // Files that say the same, and the older ones deleted: only a new log goes on.
         const last = old[looked]; // the one that was read last

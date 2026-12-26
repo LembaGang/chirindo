@@ -703,8 +703,7 @@ describe("which files belong to a log, after a gap", () => {
         const away = again !== undefined ? [...again.matchAll(/"([^"]+)"/g)].map((m) => m[1]!) : turned ? undefined : /^If nothing was rotated, .*: move (.*) to another folder/m.exec(r.err)?.[1]!.split(", ").map((f) => JSON.parse(f) as string);
         if (r.code === 2) asked++, did.push("asked");
         // Only a new log goes on: the content says the same again and again, and every file has another ID now.
-        // Or that the file read last was empty, and an older one was packed and moved unseen.
-        if ((same || /can be older files, copied or packed anew/.test(r.err)) && /no answer is asked for/.test(r.err) && (did.includes("move") || did.includes("gzip"))) {
+        if (same && /no answer is asked for/.test(r.err) && (did.includes("move") || did.includes("gzip"))) {
           ended++;
           break;
         }
