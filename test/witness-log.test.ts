@@ -268,7 +268,24 @@ describe("a log kept in several files", () => {
     const r = await run([log]);
     expect(r.code).toBe(2);
     expect(r.err).toContain('the log was rotated to "archive-of-monday", and this command doesn\'t know names of that form');
-    expect((await run([log], { rotated: old })).out).toContain("WITNESSED: 7 entries");
+    // Named by hand it is refused as well: the next run couldn't tell its place. The printed command puts it right.
+    expect(await run([log], { rotated: old })).toMatchObject({ code: 2, err: expect.stringContaining("doesn't know names of that form") });
+    const [, from, to] = /^mv (\S+) (\S+)$/m.exec(r.err)!;
+    expect([from, dirname(to!)]).toEqual([old, dir]);
+    renameSync(from!, to!);
+    expect((await run([log])).out).toContain("WITNESSED: 7 entries");
+    expect((await run(["check", to!, log], { id })).code).toBe(0);
+  }));
+  it("takes a file in another folder by name, whatever it is called", quickly(async () => {
+    writeFileSync(log, lines(4));
+    await run([log]);
+    const id = await idOf();
+    const old = join(mkdtempSync(join(root, "archive-")), "of-monday");
+    renameSync(log, old);
+    writeFileSync(log, lines(3, 5));
+    expect((await run([log])).code).not.toBe(0);
+    const r = await run([log], { rotated: old });
+    expect(r.out, r.err).toContain("WITNESSED: 7 entries");
     expect((await run(["check", old, log], { id })).code).toBe(0);
   }));
   it("never takes an edited log for a rotated one, also with a backup beside it", async () => {
