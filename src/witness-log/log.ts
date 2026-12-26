@@ -239,7 +239,7 @@ export function makeAgain(path: string, last: Place, notice: (text: string) => v
   };
   if (existsSync(path)) return;
   if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) {
-    if (!hasState(stateDirFor(path))) throw new WitnessLogError(EXIT.usage, awayText(path)); // a name that was typed wrong
+    if (last.file === null) throw new WitnessLogError(EXIT.usage, awayText(path)); // nothing is known of it: perhaps a name typed wrong
     throw new Stuck(EXIT.usage, `${awayText(path)} If it was moved away or deleted, put it back and run this again.`, path);
   }
   makeLog(path);

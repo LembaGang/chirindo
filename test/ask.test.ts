@@ -113,6 +113,7 @@ describe("an answer that is too long", () => {
 });
 
 it("cut off, or rubbish: an error and no more", async () => {
-  expect(await getJson(`${url}/cut`, 5_000, 1000)).toMatchObject({ kind: "none", why: "the witness could not be reached" });
+  // Where the connection is to be closed, fetch can take what came before the cut for all of it.
+  expect(await getJson(`${url}/cut`, 5_000, 1000)).toMatchObject({ kind: "none", why: expect.stringMatching(/^the witness( could not be reached|'s answer was not JSON)$/) });
   expect(await getJson(`${url}/rubbish`, 5_000, 1000)).toMatchObject({ kind: "none", why: "the witness's answer was not JSON" });
 });

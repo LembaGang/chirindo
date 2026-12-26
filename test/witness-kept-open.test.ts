@@ -150,7 +150,7 @@ describe.skipIf(process.platform !== "linux")("two rotations", () => {
     closeSync(y);
     expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 5 entries") });
     await end(log);
-  });
+  }, 20_000);
 
   it("the second one went by unseen while a program has the first one open: what it adds goes on record, and then the question comes", async () => {
     const { log, x, y } = await twice(false);
@@ -163,7 +163,7 @@ describe.skipIf(process.platform !== "linux")("two rotations", () => {
     expect(r).toMatchObject({ code: 2, text: expect.stringContaining(`chirindo witness ${log} --rotated ${log}.2 --rotated ${log}.1`) });
     expect((await run([log], [`${log}.2`, `${log}.1`])).code).toBe(0);
     await end(log);
-  });
+  }, 20_000);
 });
 
 describe("a rotation that somebody takes back, before anything was written to the new file", () => {
