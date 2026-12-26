@@ -343,6 +343,7 @@ export class LogWriter {
   private next: { fd: number; ino: bigint; before: ReturnType<typeof fateOf>; at: number }[] = [];
   private unread: string[] = []; // files that came next and were packed before they could be read
   private behind = false; // the current file was an older one already when this began to read it
+  private strange = false; // files are there that nothing explains: they stay as new as they are now
   private saved = 0; // entries on record when that was noted last
   private grace = ROTATE_GRACE_MS; // how long a file must be quiet before the next one is read
   private grewAt = 0; // when something was last added to the current file
@@ -573,7 +574,11 @@ export class LogWriter {
   private settle(): void {
     this.place.file = this.id;
     for (const r of this.receipts) this.fits(r, false);
-    if (this.next.length === 0 && !this.behind) Object.assign(this.place, this.beside(this.around(), this.segment).settled());
+    if (this.next.length === 0 && !this.behind) {
+      const beside = this.beside(this.around(), this.segment);
+      Object.assign(this.place, beside.settled());
+      this.strange = beside.explain([]).left.some((l) => l.after === 0);
+    }
     this.save();
     if (this.next.length === 0 && !this.behind && this.wasLast(this.tree.size) !== undefined) throw new Reopen(LATE_NEXT);
   }
@@ -1464,7 +1469,7 @@ export class LogWriter {
     const { mtimeNs, nlink } = fstatSync(this.fd, { bigint: true });
     if (!own) this.place.written = undefined;
     else if (nlink > 0n) this.place.written = String(mtimeNs); // what is written to it once it is packed is in no file
-    writePlace(this.dir, this.identity, this.place, () => !this.behind && this.place.next.length === 0 && statSync(this.path, { bigint: true, throwIfNoEntry: false })?.ino === this.ino);
+    writePlace(this.dir, this.identity, this.place, () => !this.behind && !this.strange && this.place.next.length === 0 && statSync(this.path, { bigint: true, throwIfNoEntry: false })?.ino === this.ino);
     this.saved = size;
   }
 
