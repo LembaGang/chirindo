@@ -191,7 +191,7 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
       const rotated = command.split(" --rotated ").slice(1);
       const aside = names_(/: move (.*?) to another folder/.exec(l)?.[1]);
       const says = [...rotated, log].flatMap(linesOf).join("\n");
-      const goesOn = text.includes("Don't run that if") || l.startsWith("If nothing was rotated") || Number(/entries from number (\d+) on/.exec(l)?.[1] ?? Infinity) <= onRecord().length / 32;
+      const goesOn = text.includes("don't run") || l.startsWith("If nothing was rotated") || Number(/entries from number (\d+) on/.exec(l)?.[1] ?? Infinity) <= onRecord().length / 32;
       if (repeats !== "never" && goesOn && readLast !== undefined && !tails.some((t) => t[0] === readLast && t.flatMap((p) => linesOf(p.path)).join("\n") === says)) continue;
       const tail = tails.find((t) => t.flatMap((p) => linesOf(p.path)).join("\n") === says);
       if (tail !== undefined && !aside.some((f) => tail.some((p) => p.path === f && linesOf(f).length > 0 && !rotated.some((r) => textOf(r) === textOf(f))))) return { rotated, move: aside };

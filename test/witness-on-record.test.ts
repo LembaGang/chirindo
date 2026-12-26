@@ -603,7 +603,7 @@ describe("the file read last is deleted, and the first rotations went by unseen"
     rmSync(`${log}.2`);
     const { code, text } = await run([log]);
     expect(code).toBe(2);
-    expect(text).not.toContain("Don't run that");
+    expect(text).not.toContain("don't run");
     expect((await run([log], [`${log}.1`])).code).toBe(0);
     await all(log, 3);
   });
@@ -673,7 +673,7 @@ describe("a log that says the same line again and again, rotated while nothing w
   const gzip = (f: string): void => void execFileSync("gzip", ["-1", f]);
   const asks = async (log: string): Promise<string> => {
     const r = await run([log]);
-    expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/nothing was sent[^]*Don't run that if ".*" is a newer file[^]*only go on in a new log/) });
+    expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/nothing was sent[^]*If the file that was read last was deleted, and the next one only begins with the same lines?, don't run that: [^]*only go on in a new log/) });
     return r.text;
   };
 

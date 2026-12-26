@@ -885,17 +885,19 @@ export class LogWriter {
     const own = other.map((f) => `If ${quoted(shown(f.path))} is another log, such as another agent's, give it its own record first, and run this again after that: chirindo witness ${inCommand(join(dirname(this.path), shown(f.path)))}\n`).join("");
     const forGood = "What is named with --rotated goes on this record for good. A wrong file can't be taken off it again.";
     const foreign = `If one of them isn't part of the log, move it to another folder, with its packed copy if it has one, and run this again.`;
+    // Which file was read last may be known by nothing but how it begins.
+    const guess = readings.some((r) => beside.guessed(r) !== undefined) ? `If the file that was read last was deleted, and the next one only begins with the same ${this.segment.length === 1 ? "line" : "lines"}, don't run ${readings.length === 1 ? "that" : "any of these"}: ${this.segment.length === 1 ? "that line" : "those lines"} of the next one would be missing from the record. Then it can only go on in a new log.\n` : "";
     const only = readings.length === 1 ? command(readings[0]!) : undefined;
     if (only !== undefined) {
-      const edited = !readings[0]!.byId && this.segment.length > 0 && this.looksEdited(now) ? ` If ${quoted(basename(this.path))} was changed instead, and ${names} is a copy from before, put that copy back in its place.` : beside.guessed(readings[0]!) === "ask" ? `\nDon't run that if ${quoted(shown(fresh[0]!.path))} is a newer file, which only begins with the same lines, and the one that was read last was deleted. Its first ${this.segment.length === 1 ? "line" : `${this.segment.length} lines`} would be missing from the record. Then it can only go on in a new log.` : "";
-      throw new Stuck(EXIT.usage, own === "" ? `${head} Name those that do, oldest first, once: ${only}${edited}\n${foreign}` : `${head}\n${own}${forGood} If ${names} ${fresh.length === 1 ? "belongs" : "belong"} to this log: ${only}${edited}\n${foreign}`, this.path);
+      const edited = !readings[0]!.byId && this.segment.length > 0 && this.looksEdited(now) ? ` If ${quoted(basename(this.path))} was changed instead, and ${names} is a copy from before, put that copy back in its place.` : "";
+      throw new Stuck(EXIT.usage, own === "" ? `${head} Name those that do, oldest first, once: ${only}${edited}\n${guess}${foreign}` : `${head}\n${own}${forGood} If ${names} ${fresh.length === 1 ? "belongs" : "belong"} to this log: ${only}${edited}\n${guess}${foreign}`, this.path);
     }
     const lines = readings.map((r) => {
       if (r.fresh.length === 0) return `If nothing was rotated, and the log was only moved, copied or saved anew: move ${list(fresh)} to another folder, not one beside the log, and run: ${log}`;
       const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${(r.gone === true ? this.tree.size : this.place.start) + 1} on`;
       return `If ${those}: ${command(r) ?? "nothing here tells that from what is on record, so it can only go on in a new log."}`;
     });
-    throw new Stuck(EXIT.usage, `${head} Run once what is true. A wrong answer can't be taken back, so ask somebody who knows if you don't:\n${own}${own === "" ? "" : `${forGood}\n`}${lines.join("\n")}\n${foreign}`, this.path);
+    throw new Stuck(EXIT.usage, `${head} Run once what is true. A wrong answer can't be taken back, so ask somebody who knows if you don't:\n${own}${own === "" ? "" : `${forGood}\n`}${lines.join("\n")}\n${guess}${foreign}`, this.path);
   }
 
   // The current file is an older one, and these came after it.

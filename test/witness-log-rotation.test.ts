@@ -322,7 +322,7 @@ describe("rotation", () => {
     expect(w.rows.at(-1)!["count"]).toBe("1");
     // One alone can be the one that was read last, or came after it and begins the same.
     rmSync(log + ".2.gz");
-    expect((await run([log])).err).toContain('Don\'t run that if "agent.log.1.gz" is a newer file');
+    expect((await run([log])).err).toContain("don't run that: that line of the next one would be missing from the record");
     expect((await run([log], { rotated: log + ".1.gz" })).out).toContain("WITNESSED: 4 entries");
   });
   it("a log that was empty when it was last seen asks about a file that was written and rotated since", async () => {
