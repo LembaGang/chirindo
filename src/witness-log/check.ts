@@ -1185,9 +1185,11 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     };
     const sorted = new Map<boolean, Promise<Sorted>>();
     const allNoted = (first: number, { seams }: Joined): boolean => seams.every((s) => startsAt.has(first + s));
+    let asGiven: Joined | undefined; // all of them, as they were given
     // `plain`: whatever whoever checks wants to look at.
     const against: Against = async (given, { plain = false, noAnchor = plain, apart, told = erased } = {}) => {
       const all = joined(given);
+      if (given === files) asGiven = all;
       const paths = given.map((f) => f.path);
       const seams = new Set(all.seams);
       const isAt = (f: FileEntries, x: FileStart): boolean => (pause(64), beginsAt(givenOf({ erased }, f.hashes, false, salts!, logId), x) !== false);
@@ -1283,7 +1285,7 @@ async function checkOne(q: CheckRequest, visited: Set<string>, asked = false): P
     // takes the keys after the content. A packed file is written anew.
     const erasing = beside.read !== read || beside.erased.size > 0 || (attempt(() => runs[0]!.all.hashes.notices(1, logId).length) ?? 0) > 0;
     const moving = seen.found.some((f) => (f.exit === EXIT.changed && (erasing || states() !== was)) || (q.offline !== true && ((f.exit === EXIT.shorter && seen.facts.witnessed! > seen.facts.entries) || (f.exit === EXIT.readingKey && salts !== null))));
-    if (asked) q.onRead?.(joined(files));
+    if (asked) q.onRead?.(asGiven ?? joined(files));
     if (again || !(moving || files.some((f) => f.fault instanceof Broken))) break;
     await new Promise((r) => setTimeout(r, SETTLE_MS));
     if (states() === was) break;

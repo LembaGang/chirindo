@@ -481,7 +481,7 @@ on with all the others. Receipts are the same only when every member is: anybody
    time of both receipts. Whoever holds a receipt for one of these entries, with the entry in it, can still show what it said (section 3).
    Files of a rotated log that are missing, or that were named in another order, look the same. So before anything is called changed, the files are looked at one by
    one (section 9, "Several files"). When nothing noted explains it and the proof file knows of more files than were given, or another file begins where the entries stop fitting, name a missing file
-   first and ask whether all files are there, before anybody has to explain anything. The exit code stays 10.
+   first and ask whether all files are there, before anybody has to explain anything. The same goes when the owner's own folder has more files on record than were given, or when a file beside the log that wasn't given holds what is on record. The exit code stays 10.
 6. If the first receipt covers n entries, n > 1, say that they were first seen then and that earlier changes wouldn't show. Of the groups of two or more
    entries that one receipt was the first for, name the largest and the one that came longest after the receipt before it, each with that time: a change in
    between wouldn't show either.
@@ -511,13 +511,14 @@ worst one. The others follow. Any text from outside, such as a file name, an ent
 control characters and marks that reorder text shown as escapes, and cut at 200 characters. A list of entries ends after 1,000 ranges with how many there are in all; JSON has each. So does the reason in a notice. No file name stands in a command that is printed to be copied when a shell could take a character in it for more than text, or when one doesn't print:
 the tool then says which file to rename.
 
-**Limits.** So that a small file can't stop a check, each of these holds for everything together that was handed over for one check, the files of earlier logs too, however many orders are tried: 3,000,000 entries; 16 GB
+**Limits.** So that a small file can't stop a check, each of these holds for everything together that was handed over for one check, the files of earlier logs and those that are only found beside the log too, however many orders are tried: 3,000,000 entries; 16 GB
 of files; packed files that hold or unpack to more than 1 GB; 250,000 signatures, a line of this format's own kinds in a log counted as one; 64 MB of such lines in the logs and of erasure notices in proof files; proof files and reading keys of 256 MB, 1,000,000 lines, or 1,000 lines or receipts that can't
 be used; as much work as putting about 3,000,000 entries into a tree; and 5 minutes of computing, in which waiting for a witness or a disk doesn't count. And for one thing alone: an entry over 64 MB; a line of a proof file over 1 MB; a packed file that unpacks to more entries than 1,000,000 and one for each packed byte; a
 file in the log's private folder over 32 MB, but for the list of hashes; a receipt for one entry over 8 MB; a list from the witness that is longer than its newest count allows. An entry over 1 MB is never a line of this format's own, whatever it says. Only ordinary files are read, in the log's private folder too: a pipe or a device can keep a reader for ever.
-A check always ends: every loop over what was handed over looks at the time that was computed. When that is up, the answer is "not checked to the end", exit 4, and a change or missing entries that were found by then come first (exit 10 or 11). The other
+A check always ends: every loop over what was handed over looks at the time that was computed. When that is up, the answer is "not checked to the end", exit 4, and a change or missing entries that were found by then come first (exit 10 or 11). But several files that aren't known to be all of the log's in their order can still fit in another order, or each by itself: until that was
+looked at, and until it is known where the owner's own folder says that they begin, a contradiction is no more than named beside the exit 4. The other
 limits are such that an honest log within them stays far from it.
-Nothing is read or verified twice. What comes before the limit is compared; the rest is "not checked", exit 4, with the reason. The limits on files protect whoever checks a stranger's; only the checker's own user can lift them, and the owner's tool
+A file is read a piece at a time, and no more of it is kept than the hashes of its entries and the lines of this format's own kinds. One that is only found beside the log is read no further than it takes to tell which one it is. Nothing is read or verified twice. What comes before the limit is compared; the rest is "not checked", exit 4, with the reason. The limits on files protect whoever checks a stranger's; only the checker's own user can lift them, and the owner's tool
 says when a log is over one.
 
 **Exit codes** of `chirindo witness`, and of any tool that wants to be used in its place. When several apply, the first of 10, 11, 2, 4, 6,
@@ -658,7 +659,7 @@ together read CHANGED though nobody changed them. So a log should be rotated by 
 
 **Use.** The entries given can begin at entry 1, with nothing before it, or at each such line whose `first_leaf` equals the leaf of the first entry given at number
 `first`. These are the candidates. Without a key for that leaf the line stays one, when it leaves room for as many files as were given. For the owner, the own folder's record of the newest file is one more; and when an older file beside
-the log holds what is on record of the newest one, and the log itself begins with something else, the place right behind that file. When several files are given, in the order of their names, and they begin exactly at the numbers in these lines,
+the log holds what is on record of the newest one, isn't among those given, and none of these begins with the same entry, the place right behind that file and those that came between it and the first one given. When several files are given, in the order of their names, and they begin exactly at the numbers in these lines,
 at all of them and nowhere else, none with another entry than its line says, and none holds only what another one begins with, they are all of the log's files. Entry 1 is then the only candidate, unless a receipt fits what is here at another one, by
 more than erased entries. For each, start the tree from `before`, add the leaves
 of the entries given, and compare it with every receipt whose count is `first`-1 or more, in order, up to the first that doesn't fit. Each candidate is then one of three:

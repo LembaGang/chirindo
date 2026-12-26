@@ -187,6 +187,49 @@ describe("the hint after an answer for the newest file alone", () => {
   });
 });
 
+describe("files that only lie beside a log (h3)", () => {
+  // How much more memory the process has had at its most, in MB.
+  const more = async (act: () => Promise<void>): Promise<number> => {
+    const { maxRSS } = process.resourceUsage();
+    await act();
+    return (process.resourceUsage().maxRSS - maxRSS) / 1024;
+  };
+  const bomb = (dir: string, name: string): void => writeFileSync(join(dir, name), gzipSync(Buffer.alloc(60_000_000, "a\n"), { level: 1 }));
+
+  it("are read a piece at a time and no further than it takes, whatever they unpack to", async () => {
+    // Nothing in them is on record, or their first line is.
+    for (const first of ["one", "a"]) {
+      const { log, dir } = kept([[first, "two"]], 1, [1], { upTo: 1 });
+      for (const k of [1, 2, 3]) bomb(dir, `agent.log.${k}.gz`);
+      expect(await more(async () => {
+        const r = await run(["check", log]);
+        expect(r, r.out).toMatchObject({ code: 5, first: "UNCHANGED through entry 1 of 2. 1 entry NOT COVERED: nobody outside vouches for it." });
+        expect(r.err).not.toContain("All of it");
+      })).toBeLessThan(500);
+    }
+  }, 60_000);
+
+  it("count into the one limit for the whole check: then nothing is certain, and what was seen is named", async () => {
+    // Rotated, and the file that was on record says a million times more now, in no room.
+    const { log, dir, paths } = kept([["a"], ["b", "c"]], 1, [1]);
+    rmSync(paths[0]!);
+    bomb(dir, "agent.log.1.gz");
+    expect(await more(async () => {
+      const r = await run(["check", log]);
+      expect(r, r.out).toMatchObject({ code: 4, first: expect.stringMatching(/^NOT CHECKED: "[^"]*agent\.log\.1\.gz" unpacks to more than \d+ entries, too many for a file of its size\./) });
+      expect(r.out.split("\n")[1]).toMatch(/^As far as it was compared: CHANGED: /);
+    })).toBeLessThan(500);
+  }, 60_000);
+
+  it("the owner's own commands get by without them, too", async () => {
+    const { log, dir } = kept([["a", "two"]], 1, [2]);
+    for (const k of [1, 2]) bomb(dir, `agent.log.${k}.gz`);
+    expect(await more(async () => {
+      expect(await run(["evidence", log])).toMatchObject({ code: 0, err: expect.stringMatching(/"agent\.log\.2\.gz", "agent\.log\.1\.gz" may belong to it, too/) });
+    })).toBeLessThan(500);
+  }, 60_000);
+});
+
 // Whether an accusation says that a file may be missing.
 const asks = (out: string): boolean => /first ask whether you have all|^The same shows when an older file of the log is missing/m.test(out);
 

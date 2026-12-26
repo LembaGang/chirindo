@@ -167,7 +167,7 @@ exit codes of every command. When several apply, the first of 10, 11, 2, 4, 6, 3
 
 What was handed over with the log can make the answer worse, or name a cause, and not better. `check` asks Headless Oracle's witness, or the
 one that you name yourself, and never one that a file beside the log names. With `--id` the private folder isn't read at all. Names, entries and
-other text from outside stand in quotes. A file so large that a check would take very long (more than three million entries; a proof file over 256 MB, over a million lines or with a line over 1 MB; a log that unpacks to more than 1 GB; an entry over 64 MB; altogether more than 5 minutes of computing)
+other text from outside stand in quotes. A file so large that a check would take very long (more than three million entries; a proof file over 256 MB, over a million lines or with a line over 1 MB; a log that unpacks to more than 1 GB; an entry over 64 MB; altogether more than 5 minutes of computing; files that only lie beside the log count, too)
 is compared up to that limit and reads NOT CHECKED. If you expect it: `--no-limits`. `evidence` tells the log's owner when that is needed.
 
 `--json` gives the same as fields.
