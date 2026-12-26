@@ -136,10 +136,10 @@ export class Beside {
     for (const f of free()) if (!this.isNext(f)) hold(f, newest(this.parts, (r) => isThen(f, r)));
     asApart((f, a) => this.isApart(f, a));
     this.open = free().filter((f) => this.entries(f)?.length !== 0);
-    // Known by what it says, where that can't have been said again. What can be the file read last is left to readings().
+    // Known by what it says, where that can't have been said again. What can be the file read last, or a new one, is left to readings().
     for (const f of this.open.filter((x) => !this.isNext(x) && !this.maybeLast(x))) {
       const e = this.entries(f);
-      const r = e === null ? undefined : newest(this.parts, (x) => !this.held.has(x) && this.canBe(f, x) && this.tells(this.contents(x), { self: f, from: 1 }));
+      const r = e === null ? undefined : newest(this.parts, (x) => !this.held.has(x) && this.canBe(f, x) && (e.length === lengthOf(x) || on.since === 0n || !this.isNew(f)) && this.tells(this.contents(x), { self: f, from: 1 }));
       if (r !== undefined) hold(f, r), this.open.splice(this.open.indexOf(f), 1);
     }
     // A name inside which a number stands may be another log's, unless a file of this one has such a name.
@@ -372,17 +372,19 @@ export class Beside {
   // own file is gone, such as after a rotation that somebody took back with a copy. Null when it could also
   // be a new file that begins the same.
   cameBack(): ReadFile | null | undefined {
-    const { entries: now, time } = this.now;
+    const { entries: now, time, id } = this.now;
     if (this.current.length > 0 || now.length === 0) return undefined;
+    // The log was rotated since when the empty file after that one, or one that nothing is known of, is among the older ones.
+    const rotated = (this.lastSeen !== undefined && this.lastSeen.id !== id) || this.files.some((f) => !this.own.has(f) && !this.apart.has(f));
     for (const [i, r] of [...this.parts].reverse().entries()) {
       if (this.held.has(r) || this.open.some((f) => this.begins(f, this.contents(r)))) continue;
       const same = now.sameUpTo(this.contents(r));
       if (same < Math.min(now.length, lengthOf(r))) continue;
+      if (isAt(time, r.time) && same === lengthOf(r)) return r;
+      if (rotated) continue;
       // Programs begin each file with the same line.
-      if ((isAt(time, r.time) && same === lengthOf(r)) || this.tells(now.slice(0, same), { from: 1, rest: now.slice(same) })) return r;
-      // A file that nothing is known of shows that the log was rotated since, also when it holds nothing.
-      const rotated = this.files.some((f) => !this.own.has(f) && !this.apart.has(f));
-      if (i === 0 && same === lengthOf(r) && r === this.on.read.at(-1) && !rotated) return null;
+      if (this.tells(now.slice(0, same), { from: 1, rest: now.slice(same) })) return r;
+      if (i === 0 && same === lengthOf(r) && r === this.on.read.at(-1)) return null;
     }
     return undefined;
   }

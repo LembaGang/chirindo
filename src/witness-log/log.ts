@@ -1153,7 +1153,7 @@ export class LogWriter {
     const r = beside.cameBack();
     const part = r ?? newest(this.place.read, (x) => x.to > x.from)!;
     const rotated = statSync(this.path, { bigint: true, throwIfNoEntry: false })?.ino !== st.ino; // since then
-    if (r === undefined || (this.seen.has(part.id) && part.id !== fileId(st)) || this.asNew.has(fileId(st)) || (r === null && rotated)) return fresh;
+    if (r === undefined || (this.seen.has(part.id) && part.id !== fileId(st)) || this.asNew.has(fileId(st)) || rotated) return fresh;
     const says = `${quoted(rotatedFiles(this.path).find((f) => f.ino === st.ino)?.path ?? this.path)} begins with what is on record as ${part.to - part.from === 1 ? `entry ${part.to}` : `entries ${part.from + 1} to ${part.to}`}, and the file that held ${part.to - part.from === 1 ? "it" : "these"} isn't there any more`;
     if (r === null) throw new Stuck(EXIT.usage, `NOT DONE: ${says}. It can be that file again, or a new one that begins the same, and nothing here shows which. Nothing was sent. If you have the older file, put it back beside this one and run this again.`, this.path);
     const on = this.tree.contents(r.from);
