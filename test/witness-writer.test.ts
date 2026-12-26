@@ -266,10 +266,11 @@ describe("a log that gets no more receipts under its ID", () => {
       const r = await run([log], w);
       expect(r.err).toMatch(new RegExp(`^${first}: `));
       expect(r.err).toMatch(/leave the log as it is and go on in a new one that names it: .*\. Give the new ID to whoever has this one's\.\n$/);
-      const [, old] = /chirindo witness successor (\S+) <new log>/.exec(r.err)!;
+      const [, how, old] = /chirindo witness successor (--overtaken )?(\S+) <new log>/.exec(r.err)!;
+      expect(how !== undefined).toBe(first === "FORKED");
       expect(old).toBe(log);
       const next = join(dir, "agent-2.log");
-      expect(await run(["successor", old!, next], w)).toMatchObject({ code: 5, out: expect.stringMatching(/^NOT CLOSED: [^]*New log ID: /) });
+      expect(await run(["successor", old!, next], w, how === undefined ? {} : { overtaken: true })).toMatchObject({ code: 5, out: expect.stringMatching(how === undefined ? /^NOT CLOSED: [^]*New log ID: / : /^"[^"]*" ended at its entry 4, [^]*New log ID: /) });
       expect(readFileSync(log, "utf8")).toBe(spoilt);
       appendFileSync(next, "goes on\n");
       expect((await run([next], w)).code).toBe(0);
