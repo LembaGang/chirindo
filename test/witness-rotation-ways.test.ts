@@ -145,7 +145,7 @@ describe("which of the files are the log's", () => {
   const zip = (f: string): void => void execFileSync("gzip", [f]);
 
   const copyOut = (log: string, to: string): void => (copyFileSync(log, to), truncateSync(log));
-  it("an empty one that came last changes nothing: the one before it is asked about", async () => {
+  it("an empty one that came last changes nothing: the one before it goes on record", async () => {
     const log = await start("e1");
     appendFileSync(log, "e2\ne3\n");
     copyOut(log, `${log}.1`);
@@ -156,8 +156,10 @@ describe("which of the files are the log's", () => {
     copyOut(log, `${log}.1`);
     shift(log);
     writeFileSync(log, "e5\ne6\n");
-    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining("agent.log.2") });
-    expect((await run([log], {}, [`${log}.3`, `${log}.2`])).text).toContain("WITNESSED: 6 entries");
+    // The first one says only what is on record, and every ID but its own is known: it is the copy, and no question.
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 6 entries") });
+    const id = (await run(["id", log])).text.trim();
+    expect((await run(["check", `${log}.3`, `${log}.2`, `${log}.1`, log, "--id", id])).text).toContain("6");
   });
   it("where the highest number is the newest and the log was empty when it was last seen, a file written since is asked about", async () => {
     const log = await start();

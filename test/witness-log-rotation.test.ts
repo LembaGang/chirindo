@@ -373,10 +373,11 @@ describe("rotation", () => {
     appendFileSync(log, "more\n");
     // By times after the record the newest could be the file read last, with the oldest one deleted.
     for (let k = 1; k <= 3; k++) later(`${log}.${k}.gz`, k * 10);
-    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining("no answer is asked for") });
+    const stop = { code: 2, err: expect.stringMatching(/^NOT DONE: .*(no answer is asked for|nothing but what is on record already)/) };
+    expect(await run([log])).toMatchObject(stop);
     for (let k = 1; k <= 3; k++) later(`${log}.${k}.gz`, -k * 1_000);
     // Every file has another ID and another time than before, and says the same.
-    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringMatching(/^NOT DONE: .* no answer is asked for/) });
+    expect(await run([log])).toMatchObject(stop);
   });
   it("an entry changed in a file after it was rotated, before its receipt, is refused", async () => {
     writeFileSync(log, "one\ntwo\n");
@@ -698,10 +699,12 @@ describe("which files belong to a log, after a gap", () => {
         if (rnd(4) === 0) continue;
         let r = await run([log]);
         // Moved, with nothing rotated since the last look: that answer.
-        const away = turned ? undefined : /^If nothing was rotated, .*: move (.*) to another folder/m.exec(r.err)?.[1]!.split(", ").map((f) => JSON.parse(f) as string);
+        const again = /^NOT DONE: ((?:"[^"]+"(?:, )?)+) says? nothing but what is on record already/m.exec(r.err)?.[1];
+        const away = again !== undefined ? [...again.matchAll(/"([^"]+)"/g)].map((m) => m[1]!) : turned ? undefined : /^If nothing was rotated, .*: move (.*) to another folder/m.exec(r.err)?.[1]!.split(", ").map((f) => JSON.parse(f) as string);
         if (r.code === 2) asked++, did.push("asked");
         // Only a new log goes on: the content says the same again and again, and every file has another ID now.
-        if (same && /no answer is asked for/.test(r.err) && (did.includes("move") || did.includes("gzip"))) {
+        // Or that the file read last was empty, and an older one was packed and moved unseen.
+        if ((same || /can be older files, copied or packed anew/.test(r.err)) && /no answer is asked for/.test(r.err) && (did.includes("move") || did.includes("gzip"))) {
           ended++;
           break;
         }

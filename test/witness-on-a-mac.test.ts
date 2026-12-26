@@ -83,15 +83,13 @@ it("a packed file that kept its time is known again", async () => {
 
 it("one whose time was cut to an earlier whole second is asked about; moved away as told, all is on record once", async () => {
   const { log, packed, r } = await life((ms) => Math.floor(ms / 1000) * 1000 - 1000);
-  // It stops and asks, and nothing is on record that wasn't before.
-  expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: .*nothing was sent/) });
-  expect(r.text).toContain(`from number 3 on: chirindo witness ${log} --rotated ${log}.1\n`);
-  const next = await named([log], [`${log}.1`]);
-  expect(next).toMatchObject({ code: 5, text: expect.stringContaining("WITNESSED: 4 entries") });
-  expect(next.text).toContain(`"agent.log.2.gz" says what is on record as entries 1 to 2, of a file that isn't there, and has another time. If it is that file, move it to another folder: all of it is on record.`);
+  // It stops, and nothing is on record that wasn't before. No printed answer would put lines there twice.
+  expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: "agent\.log\.2\.gz" says nothing but what is on record already[^]*Nothing was sent[^]*move it to another folder/) });
+  expect(r.text).not.toContain("--rotated");
   // Not a folder beside the log: rotated files are looked for there too.
   const away = mkdtempSync(join(root, "away-"));
   renameSync(packed, join(away, "agent.log.2.gz"));
+  expect(await run(log)).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 4 entries") });
   appendFileSync(log, "five\n");
   expect(await run(log)).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 5 entries") });
   expect(existsSync(packed)).toBe(false);

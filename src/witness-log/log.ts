@@ -780,10 +780,10 @@ export class LogWriter {
       const deleted = this.place.file !== this.id && !this.looksEdited(now) && !beside.files.some((f) => f.id === this.place.file);
       this.differs(now, deleted ? `${ALL_DELETED(this.place.start + 1, this.tree.size)} ` : "");
     }
-    this.checkTwice(beside.twice(readings));
+    if (beside.isUnclear(readings)) this.unclear(readings.flatMap((r) => r.fresh));
+    this.checkTwice(beside, readings);
     if (more.length > 0) this.unsure(beside, readings, now);
     const guessed = beside.guessed(r);
-    if (guessed === "ask") this.unclear(r.fresh);
     const { copies } = beside;
     if (r.fresh.length === 0 && seg.length > 0 && copies.length > 0) this.onNotice(`${copies.map((f) => quoted(basename(f.path))).join(", ")} came since the last run and says what the log's newest file begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
     // So few lines can be what the program begins every file with. An export that is saved anew each time holds more.
@@ -861,7 +861,7 @@ export class LogWriter {
     if (known.length > 0 && n !== undefined) this.onNotice(`${known.map((f) => quoted(basename(f))).join(", ")} ${known.length === 1 ? "is" : "are"} on record already, and nothing was added from ${known.length === 1 ? "it" : "them"}.`);
     if (files.length > 0) for (const id of [...files.map((f) => f.id), this.id]) this.asNew.add(id);
     const all = agreed?.files.map((f) => f.path) ?? fresh;
-    this.checkTwice(beside.twice([{ fresh: all.flatMap((p) => beside.files.find((f) => f.path === p) ?? []), byId: false, ...(agreed?.gone === true ? { gone: true } : {}) }]));
+    this.checkTwice(beside, [{ fresh: all.flatMap((p) => beside.files.find((f) => f.path === p) ?? []), byId: false, ...(agreed?.gone === true ? { gone: true } : {}) }]);
     if (agreed?.gone !== true && this.segment.length > 0 && this.place.file !== this.id && (all.length === 0 ? beside.isUnclear(readings) : beside.isUnclearAs(all[0]!))) this.unclear([]);
     if (all.length > 0) return yield* this.goOnWith(all, now, last, agreed?.gone);
     if (this.same(now) < this.segment.length) this.differs(now);
@@ -924,11 +924,14 @@ export class LogWriter {
   private shown = (f: string): string => relative(dirname(resolve(this.path)), f);
 
   // Refuses when a file that would be taken for a new one can be on record already: its lines would stand there twice.
-  private checkTwice(files: readonly Rotated[]): void {
+  private checkTwice(beside: Beside, readings: Parameters<Beside["twice"]>[0]): void {
+    const files = beside.twice(readings);
     if (files.length === 0) return;
+    // Moved away with the older ones, the file that was read last would be missing.
+    if (files.some(beside.canBeLast)) this.unclear(files);
     const one = files.length === 1;
     const names = files.map((f) => quoted(this.shown(f.path))).join(", ");
-    throw new Stuck(EXIT.usage, `NOT DONE: ${names} ${one ? "says" : "say"} nothing but what is on record already, so nothing here shows whether ${one ? "it is one of those older files, copied or packed anew, or a newer one" : "they are those older files, copied or packed anew, or newer ones"}. Nothing was sent. If ${one ? "it is an older one" : "they are older ones"}, move ${one ? "it" : "them"} to another folder, not one beside the log, and run this again.`, this.path, "", `If ${one ? "it is a newer one" : "they are newer ones"}, only a new log goes on, one that names this one: chirindo witness successor ${inCommand(this.path)} <new log>. Give the new ID to whoever has this one's.`);
+    throw new Stuck(EXIT.usage, `NOT DONE: ${names} ${one ? "says" : "say"} nothing but what is on record already, so nothing here shows whether ${one ? "it is one of those older files, copied or packed anew, or a newer one" : "they are those older files, copied or packed anew, or newer ones"}. Nothing was sent. If ${one ? "it is an older one" : "they are older ones"}, move ${one ? "it" : "them"} to another folder, not one beside the log, and run this again. Keep ${one ? "it" : "them"} there: a check needs every file.`, this.path, "", `If ${one ? "it is a newer one" : "they are newer ones"}, only a new log goes on, one that names this one: chirindo witness successor ${inCommand(this.path)} <new log>. Give the new ID to whoever has this one's.`);
   }
 
   // The file read last may be gone, and what is here only begin like it. No answer is asked for: a natural one could
@@ -936,13 +939,12 @@ export class LogWriter {
   private unclear(files: readonly Rotated[]): never {
     const names = [...new Set(files.map((f) => f.path))];
     const n = this.segment.length;
-    const on = `This record ends with entry ${this.tree.size}, and what it holds can be checked as before. Go on in a new log that names it: chirindo witness successor ${inCommand(this.path)} <new log>. Give the new ID to whoever has this one's. Lines after entry ${this.tree.size} stay in the files that they are in, without a receipt: keep those. So that it doesn't happen again: let every entry differ, by a time or a number, as record does.`;
-    throw new Stuck(EXIT.usage, `NOT DONE: ${this.place.file === this.id ? "the log's file was emptied or cut, and nothing shows for certain which file holds what it said." : "the file that was read last isn't here under its own ID, and nothing shows whether it was packed or deleted."} What is here ${names.length === 0 ? "" : `(${names.map((f) => quoted(this.shown(f))).join(", ")}) `}begins with the same ${n === 1 ? "line" : `${n} lines`}, and so can a newer file. Going on could leave lines out of the record, or put them in twice, so nothing was sent, and no answer is asked for.`, this.path, "", on);
+    const on = `This record ends with entry ${this.tree.size}, and what it holds can be checked as before. Go on in a new log that names it: chirindo witness successor ${inCommand(this.path)} <new log>. Give the new ID to whoever has this one's. Lines after entry ${this.tree.size} stay in the files that they are in, without a receipt: keep those. So that it doesn't happen again: ${n === 0 ? "" : "let every entry differ, by a time or a number, as record does, and "}keep the files' times when you move or copy them (mv, cp -a).`;
+    throw new Stuck(EXIT.usage, `NOT DONE: ${this.place.file === this.id ? "the log's file was emptied or cut, and nothing shows for certain which file holds what it said." : "the file that was read last isn't here under its own ID, and nothing shows whether it was packed or deleted."} What is here ${names.length === 0 ? "" : `(${names.map((f) => quoted(this.shown(f))).join(", ")}) `}${n === 0 ? "can be older files, copied or packed anew, or newer ones" : `begins with the same ${n === 1 ? "line" : `${n} lines`}, and so can a newer file`}. Going on could leave lines out of the record, or put them in twice, so nothing was sent, and no answer is asked for.`, this.path, "", on);
   }
 
   // Asks whoever runs the log which of these is so. Each command brings about just what it is for.
   private unsure(beside: Beside, readings: readonly Reading[], now: Entries): never {
-    if (beside.isUnclear(readings)) this.unclear(readings.flatMap((r) => r.fresh));
     const { shown } = this;
     const fresh = [...new Map(readings.flatMap((r) => r.fresh).map((f) => [f.path, f])).values()].sort(byAge);
     const names = fresh.map((f) => quoted(shown(f.path))).join(", ");
