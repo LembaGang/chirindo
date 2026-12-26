@@ -7,6 +7,7 @@
 // was handed over, what the rest showed is said. Which witness is asked is up to whoever
 // checks, never to a file that came with the log.
 
+import { randomBytes } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { NoList, receiptPages, type WitnessReceipt } from "../witness.js";
@@ -429,7 +430,7 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
   // Entries before the first one given that count as missing.
   const from = Math.min(o.from ?? 1, first);
   const missing = first > from;
-  const older = missing ? ` ${Range(from, first - 1)} ${from === first - 1 ? "is" : "are"} not in the files you gave.` : "";
+  const older = missing ? ` ${Range(from, first - 1)} ${from === first - 1 ? "is" : "are"} not in the files you gave. ${orChanged(first - from)}` : "";
   const { told } = got.place;
   const where = told === undefined ? [] : [`The proof file says that the first entry given is number ${told.first}. Nothing signed shows that. If it is so, ${range(1, told.first - 1)} ${told.first === 2 ? "is" : "are"} in older files: ask for those.${changedIn(told, upTo) === undefined ? "" : ` But then something in ${changedIn(told, upTo)}.`}`];
   if (still.length > 0) facts.announcedNotErased = still;
@@ -503,7 +504,7 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
         ...(exact === 1 && !seam ? ["The same shows when an older file of the log is missing, or was deleted. First ask whether you have all of the log's files. If you have, the owner has to explain it."] : []),
         ...(exact !== undefined && seam ? [`The first difference is at entry ${exact}.`] : []),
         `Whoever holds a receipt for ${from === n ? "that entry" : "one of those entries"}, with the entry in it, can show what it said: chirindo witness verify <receipt>.`,
-        ...(through < first && exact === undefined && !seam ? ["The same shows when an older file of the log is missing or the files are out of order. If this is the log's newest file alone, made after its last receipt, nothing in it could be compared: ask for the older files first."] : []),
+        ...(exact === undefined && !seam ? ["The same shows when an older file of the log is missing or the files are out of order. If this is the log's newest file alone, made after its last receipt, nothing in it could be compared: ask for the older files first."] : []),
         ...(older === "" ? where : [older.trim()]),
         ...(instead.size > 0 ? [`${Spans([...instead])} ${instead.size === 1 ? "was" : "were"} erased by the log's owner, and the files given have something else there. Either they are older than that, or a line was put in its place.`] : []),
         ...(like.length > 0 ? [`${Spans(like)} ${like.length === 1 ? "looks like an erased one" : "look like erased ones"}, and neither the files given nor the proof file have a notice for ${like.length === 1 ? "it" : "them"}. If newer files of the log are missing here, ask for those, and for the proof file as it is now.`] : []),
@@ -582,7 +583,7 @@ async function compareLog(o: CheckInput, list: Listed, about: Seen): Promise<voi
   if (upTo < Math.max(top, end)) notes.push(`As --through ${upTo} asked, nothing after entry ${upTo} was looked at. The witness signed for ${top}.`);
   const apart = unreached({ hashes: o.entries, seams: o.seams ?? [] }, got.place.at);
   if (apart !== undefined) notes.push(`Nothing in ${quoted(o.names?.[(o.seams ?? []).lastIndexOf(apart - first) + 1])} was compared: no receipt reaches it.`);
-  if (first > 1 && !missing) notes.push(`${Range(1, first - 1)} ${first === 2 ? "is" : "are"} not in the files you gave. As --from ${o.from} asked, that doesn't count.`);
+  if (first > 1 && !missing) notes.push(`${Range(1, first - 1)} ${first === 2 ? "is" : "are"} not in the files you gave. ${orChanged(first - 1)} As --from ${o.from} asked, that doesn't count.`);
   const start = first === 1 ? firstSeenNote(all[0]!) : undefined;
   if (start !== undefined) notes.push(start);
   for (const g of new Set([widest, longest])) {
@@ -872,12 +873,16 @@ interface Compared {
   limited: boolean;
 }
 
+// Drawn anew by each process, so that nobody can have put it on record.
+const FITS_NOTHING = randomBytes(HASH);
+
 // Entries for partial.ts.
 function givenOf(o: Pick<CheckInput, "erased" | "seams">, longer: Entries, open: boolean, salts: SaltSource, logId: string): Given {
   // An erased entry's leaf is the one that its notice states. Where the owner's own records say
-  // that an entry was erased and the file has anything else, that can fit no receipt.
-  const other = (n: number, first: number): Buffer | undefined => (o.erased?.has(n) === true && salts.salt(n) === null ? longer.at(n - first) : undefined);
-  const leaf = (n: number, first: number): Buffer | undefined => (n < first || n >= first + longer.length ? undefined : (longer.erasedAt(n - first, first, logId, o.erased)?.leaf ?? other(n, first)));
+  // that an entry was erased and the file has anything else, that fits no receipt. Nothing that is made from
+  // what stands there may stand for that: an owner can choose it so that it fits.
+  const other = (n: number): Buffer | undefined => (o.erased?.has(n) === true && salts.salt(n) === null ? FITS_NOTHING : undefined);
+  const leaf = (n: number, first: number): Buffer | undefined => (n < first || n >= first + longer.length ? undefined : (longer.erasedAt(n - first, first, logId, o.erased)?.leaf ?? other(n)));
   const leaves = (first: number): LeafOf => ({
     get: (n) => {
       const l = leaf(n, first);
@@ -909,6 +914,9 @@ function compare(o: CheckInput, salts: SaltSource, receipts: readonly WitnessRec
     noKey: at.noKey, later: at.stops, openTail: open && !at.closed, leaves: given.leaves(at.first), limited: work.over,
   };
 }
+
+// Nothing signed tells older files that are missing from entries that were changed or taken out.
+const orChanged = (n: number): string => `If these are all of the log's files, ${n === 1 ? "it was" : "they were"} changed or taken out, and the owner has to explain it.`;
 
 // "entries 4 to 6 was changed, ... after <time>", when a receipt contradicts these entries there.
 function changedIn(r: Reading, through: number): string | undefined {
@@ -1418,9 +1426,9 @@ async function apart(files: readonly NamedFile[], { order, parts, copies, told }
   const fine = spots.filter((f) => f.coveredThrough >= f.first).map((f) => range(f.first, f.coveredThrough));
   const and = (x: readonly string[]): string => (x.length < 2 ? x.join("") : x.length > 12 ? `${x.slice(0, 12).join(", ")} and ${x.length - 12} more ranges` : `${x.slice(0, -1).join(", ")} and ${x.at(-1)!}`);
   const up = (x: string): string => x[0]!.toUpperCase() + x.slice(1);
-  const wrong = changedIn(place!.at, Infinity);
+  const wrong = changedIn(place!.at, Infinity) ?? (place!.doubt === undefined ? undefined : changedIn(place!.doubt, Infinity));
   const so = `${fine.length === 0 ? "" : ` ${up(and(fine))} ${fine.length === 1 && !fine[0]!.startsWith("entries") ? "is" : "are"} unchanged.`}${spots.some((f) => f.coveredThrough < f.entries) ? " What else is here can't be compared: no receipt is for just that." : ""}`;
-  const all = wrong === undefined ? "" : ` If ${gone.length > 0 ? "these are all of the log's files" : "they were given as they should be"}, something in ${wrong}.`;
+  const all = wrong === undefined && gone.length === 0 ? "" : ` If ${gone.length > 0 ? "these are all of the log's files" : "they were given as they should be"}, something in ${wrong ?? "them was changed, and the owner has to explain it"}.`;
   const rename = ` ${inOrder(order)}`;
   const more = copies.map((c) => `${quoted(basename(c.path))} holds nothing but what ${quoted(basename(c.of))} begins with. It looks like an older copy of the same file: leave it out.`);
   const first: Found = gone.length > 0
