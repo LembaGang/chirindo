@@ -186,6 +186,21 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     expect(asked).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}-20261202\n`) });
     expect(await run([log], [`${log}-20261202`])).toMatchObject({ code: 0, text: expect.stringMatching(/WITNESSED: 3 entries/) });
   });
+  it("an older file that says what is on record, with another time: both ways on are named, and neither says that it isn't on record", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    rotate(log, "three\n");
+    await all(log, 3);
+    await pause();
+    writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(`${log}.1`)));
+    rmSync(`${log}.1`);
+    await pause();
+    execFileSync("sh", ["-c", 'cp -p "$0" "$0~" && mv "$0~" "$0"', `${log}.1.gz`]);
+    expect(await run([log])).toMatchObject({ code: 5, text: expect.stringContaining('"agent.log.1.gz" says what is on record as entries 1 to 2, of a file that isn\'t there, and has another time. If it is that file, move it to another folder: all of it is on record. If these lines came again, move them from there to the end of "agent.log".') });
+    rmSync(`${log}.1.gz`);
+    await all(log, 3);
+  });
   it("a file that waits and was packed with its time cut to the second (s1)", async () => {
     const log = fresh();
     writeFileSync(log, "one\n");

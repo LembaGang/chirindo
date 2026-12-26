@@ -140,9 +140,22 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
     if (!may.includes(r.code)) wrong(`the honest log checks with ${r.code}`, r.text);
   };
 
+  const leave = (p: (typeof parts)[number]): void => {
+    const to = join(away, `${did.length}-${basename(p.path)}`);
+    renameSync(p.path, to);
+    if (p.twin !== undefined) rmSync(p.twin), (p.twin = undefined);
+    (p.path = to), (p.gone = true);
+  };
+
   // Lines that came too late, moved as the answer says. How many.
   const moveLate = (text: string): number => {
     let moved = 0;
+    for (const m of text.matchAll(/^(?:NOT DONE: )?"([^"]+)" says what is on record as .*? If it is that file, move it to another folder/gm)) {
+      const p = here().find((x) => basename(x.path) === m[1]) ?? wrong("a file is named that isn't there", text);
+      if (p.rec === linesOf(p.path).length) leave(p);
+      else put(log, [...linesOf(log), ...linesOf(p.path)]), put(p.path, []);
+      moved++;
+    }
     for (const m of text.matchAll(/^(?:NOT DONE: )?Lines were still written to "([^"]+)" .*?Move them(?:, all but the first (line|\d+ lines) of that file,)? from there|^(?:NOT DONE: )?"([^"]+)" holds (?:1 line|\d+ lines) that (?:isn't|aren't) on record(?:, behind the first (line|\d+ lines):)?/gm)) {
       const p = here().find((x) => basename(x.path) === (m[1] ?? m[3])) ?? wrong("a file is named that isn't there", text);
       const k = m[2] ?? m[4];
@@ -299,10 +312,7 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
         } else if (o === 14) {
           const p = old[0];
           if (p === undefined || old.length < 2 || isHeld(p) || p.rec < linesOf(p.path).length || p.rec === 0) continue;
-          const to = join(away, `${did.length}-${basename(p.path)}`);
-          renameSync(p.path, to);
-          if (p.twin !== undefined) rmSync(p.twin), (p.twin = undefined);
-          (p.path = to), (p.gone = true);
+          leave(p);
           did.push("the oldest is deleted");
           if (repeats !== "never") odd.add("oldest deleted");
         } else if (o === 15) {

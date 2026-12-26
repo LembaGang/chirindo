@@ -46,6 +46,7 @@ export interface Left {
   lines: number; // 0: it can't be read here
   after: number; // entries before them that are on record, or were set apart
   apart: boolean;
+  as?: ReadFile | undefined; // what is on record and says the same, of a file that isn't there
 }
 
 export const byAge = (a: Rotated, b: Rotated): number => (later(a, b) ? 1 : later(b, a) ? -1 : 0);
@@ -222,6 +223,12 @@ export class Beside {
   // Whether a file can be the one read last, going by the same.
   private wasWritten = (f: Rotated): boolean => this.current.length > 0 && this.begins(f, this.current) && (this.on.written === undefined || latest(f) >= BigInt(this.on.written));
 
+  // Before that, nothing can have been copied from the file read last.
+  private get began(): bigint {
+    const [born, written] = [bornAt(this.now.id), BigInt(this.on.written ?? 0)];
+    return born < written ? born : written;
+  }
+
   private maybeLast = (f: Rotated): boolean => this.last === undefined && !this.atLast && this.wasWritten(f);
 
   // Whether a file can be this part, going by what it says and by its time. In a copy of the private folder
@@ -237,7 +244,7 @@ export class Beside {
   private isCopy(f: Rotated, e: HashList, stays: boolean, exact: (r: ReadFile) => boolean, late: (r: ReadFile) => boolean): boolean {
     const known = this.on.since > 0n;
     const told = this.tells(e, { self: f, from: 1, rest: new HashList() });
-    if (this.atLast && stays && beginsWith(this.now.entries, e) && (told || (known && !this.parts.some(late)))) return true;
+    if (this.atLast && stays && beginsWith(this.now.entries, e) && (told || (known && latest(f) >= this.began && !this.parts.some(late)))) return true;
     const old = known ? latest(f) < this.on.since && !this.maybeLast(f) : told;
     return this.parts.some((r) => (known && exact(r)) || (old && e.length <= lengthOf(r) && this.isIn(e, r.from)));
   }
@@ -264,9 +271,11 @@ export class Beside {
     const left: Left[] = [];
     for (const f of more) {
       const e = this.entries(f);
-      const r = this.isNext(f) ? undefined : take(f, (x) => e === null || this.canBe(f, x));
+      const isNew = this.on.since > 0n && this.isNew(f); // then lines that could come again don't make it that part
+      const r = this.isNext(f) ? undefined : take(f, (x) => e === null || (this.canBe(f, x) && (!isNew || this.tells(this.contents(x), { self: f, from: 1 }))));
       const after = r === undefined ? 0 : lengthOf(r);
-      if (e !== null) left.push({ file: f, lines: e.length - after, after, apart: false });
+      const as = r !== undefined || e === null || this.isNext(f) ? undefined : newest(this.parts, (x) => !held.has(x) && e.length === lengthOf(x) && this.begins(f, this.contents(x)));
+      if (e !== null) left.push({ file: f, lines: e.length - after, after, apart: false, as });
       else if (r === undefined) left.push({ file: f, lines: 0, after: 0, apart: false });
     }
     for (const [f, after, apart] of [...[...this.own].map(([f, r]) => [f, lengthOf(r), false] as const), ...[...this.apart].map(([f, a]) => [f, a.entries, true] as const)]) {
@@ -416,11 +425,12 @@ export const lateText = (file: string, path: string, after?: number): string =>
   `Lines were still written to ${file} after the log had moved on. They have no receipts, and a check of all files reads CHANGED from there. Move them${after === undefined ? "" : `, all but the first ${after === 1 ? "line" : `${after} lines`} of that file,`} from there to the end of ${quoted(basename(path))}: then they get theirs. Make the program reopen its log at rotation.`;
 
 const lines = (n: number): string => (n === 1 ? "1 line" : `${n} lines`);
-function leftText({ file, lines: n, after, apart }: Left, path: string, was: boolean): string {
+function leftText({ file, lines: n, after, apart, as }: Left, path: string, was: boolean): string {
   const name = quoted(basename(file.path));
   const elsewhere = "If that file isn't part of the log, move it to another folder.";
   if (n === 0) return `${name} can't be read here, so nobody knows whether what it holds is on record. Unpack it, or pack it with gzip. ${elsewhere}`;
   if (after > 0 && !apart) return lateText(name, path, after);
+  if (as !== undefined) return `${name} says what is on record as ${n === 1 ? `entry ${as.to}` : `entries ${as.from + 1} to ${as.to}`}, of a file that isn't there, and has another time. If it is that file, move it to another folder: all of it is on record. If ${n === 1 ? "this line" : "these lines"} came again, move ${n === 1 ? "it" : "them"} from there to the end of ${quoted(basename(path))}.`;
   return `${name} holds ${lines(n)} that ${n === 1 ? "isn't" : "aren't"} on record${apart ? `, behind the first ${after === 1 ? "line" : lines(after)}: that file isn't part of the record, and ${n === 1 ? "this line came" : "these came"} since it began` : ""}.${was ? " It was on record with other lines: if it was changed since, put it back as it was." : ""} If ${n === 1 ? "it belongs" : "they belong"} to the log, move ${n === 1 ? "it" : "them"} from there to the end of ${quoted(basename(path))}. ${elsewhere}`;
 }
 
