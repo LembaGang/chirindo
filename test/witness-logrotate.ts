@@ -55,7 +55,7 @@ export async function rotated(s: Settings, w: { url: string; publicKeyHex: strin
   // The disk's clock: the tests set the one of this process forward.
   const second = (): number => (writeFileSync(join(base, "clock"), "."), Math.floor(statSync(join(base, "clock")).mtimeMs / 1000));
   const turn = (): void => {
-    if (s.names.startsWith("dateext")) while (second() <= turned) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); // its names are a second apart
+    if (s.names.startsWith("dateext")) do Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); while (second() <= turned || Number(execFileSync("date", ["+%s"])) <= turned); // its names are a second apart
     execFileSync(logrotate!, ["-f", "-s", join(base, "state"), conf], { env, stdio: "pipe" });
     // Its own clock can be a tick ahead of the disk's: its newest name counts too.
     turned = Math.max(second(), ...[dir, join(dir, "old")].flatMap((d) => readdirSync(d)).map((f) => Number(/-(\d{10})/.exec(f)?.[1] ?? 0)));
