@@ -38,6 +38,7 @@ export interface Reading {
   files: Rotated[];
   byId: boolean; // the first one is known to be the file read last, whatever it says
   gone?: boolean; // the file read last isn't here any more, and the first one came after it
+  unknown?: boolean; // and nothing but its name says that this one is the log's
 }
 
 // What a file holds that isn't on record.
@@ -353,11 +354,11 @@ export class Beside {
     // Deleted, before anybody saw the files that came after it.
     // One that came after it can be empty: then that is what tells of the rotation.
     const came = (f: Rotated): boolean => this.open.includes(f) || (this.now.id !== this.on.file && f.size === 0 && !this.own.has(f) && !this.apart.has(f) && bornAt(f.id) >= this.on.since);
-    if (all.length === 0 && !this.goesOn && last === undefined && this.on.since > 0n && this.files.some((f) => this.ours.has(this.family(f)) && came(f))) {
-      for (const [name, up] of this.families) {
-        const fresh = up.filter(came);
-        if (this.ours.has(name) && fresh.length > 0 && fresh.every(this.isNew)) all.push({ fresh, files: fresh, byId: false, gone: true, left: this.explain(fresh).left, sure: false });
-      }
+    if (all.length === 0 && !this.goesOn && last === undefined && this.on.since > 0n) {
+      const after = [...this.families].map(([name, up]) => ({ name, fresh: up.filter(came) })).filter(({ fresh }) => fresh.length > 0);
+      // Before any rotation was seen, a name inside which a number stands doesn't say whose file it is: then it is asked.
+      const ours = after.filter(({ name }) => this.ours.has(name));
+      for (const { fresh } of ours.length > 0 ? ours : after) if (fresh.every(this.isNew)) all.push({ fresh, files: fresh, byId: false, gone: true, unknown: ours.length === 0, left: this.explain(fresh).left, sure: false });
     }
     const clean = all.filter((r) => r.left.every((l) => l.after > 0));
     const some = clean.length > 0 ? clean : all.filter((r) => r.sure);

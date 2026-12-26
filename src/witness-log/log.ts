@@ -758,7 +758,8 @@ export class LogWriter {
     // The file that was read last, wherever it is by now: what came after it has its turn when nobody writes to this one.
     if (this.behind) return this.same(now) < seg.length ? this.differs(now) : yield* this.add(now.slice(seg.length));
     const beside = this.beside(this.around(), now);
-    const readings = beside.readings();
+    // A log that was edited isn't one that was rotated, because another one may stand beside it.
+    const readings = beside.readings().filter((r) => r.unknown !== true || !this.looksEdited(now));
     // Said only where the file read last can't be told by its ID: elsewhere none of these can come after it.
     const others = [this.id, ...beside.files.map((f) => f.id)].includes(this.place.file ?? "") ? [] : beside.others;
     if (others.length > 0) this.onNotice(`${others.map((f) => quoted(basename(f.path))).join(", ")} ${others.length === 1 ? "has a record of its own, so it was" : "have records of their own, so they were"} taken for another log. Nothing that ${others.length === 1 ? "it holds" : "they hold"} goes on this record.`);

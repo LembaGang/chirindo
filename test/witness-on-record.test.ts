@@ -538,6 +538,52 @@ describe("two agents' logs in one folder, agent.log and agent-1.log", () => {
   });
 });
 
+describe("the file read last is deleted, and the first rotations went by unseen", () => {
+  // Names like agent.1.log: before any rotation was seen, they don't say whose files these are.
+  const kinds = { "agent.1.log": (log: string, n: number) => log.replace(/agent\.log$/, `agent.${n}.log`), "agent.log.1": (log: string, n: number) => `${log}.${n}`, "agent-1.log": (log: string, n: number) => log.replace(/agent\.log$/, `agent-${n}.log`) };
+  for (const [name, at] of Object.entries(kinds)) for (const now of ["four\n", ""]) it(`${name}, ${now === "" ? "nothing in the log since" : "the log has a line"}: asked about, never CHANGED, and the answer works`, async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    const id = await idOf(log);
+    renameSync(log, at(log, 1));
+    writeFileSync(log, "three\n");
+    renameSync(at(log, 1), at(log, 2));
+    renameSync(log, at(log, 1));
+    writeFileSync(log, now);
+    rmSync(at(log, 2));
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: .*nothing was sent/) });
+    expect(r.text).toContain(`chirindo witness ${log} --rotated ${at(log, 1)}\n`);
+    expect((await run([log], [at(log, 1)])).code).toBe(0);
+    await all(log, now === "" ? 3 : 4);
+    const c = await run(["check", at(log, 1), log], [], { id });
+    expect(c).toMatchObject({ code: 11, text: expect.stringContaining("Entries 1 to 2 are not in the files you gave") });
+  });
+  it("a log that was edited still reads CHANGED when another agent's log, without a record, stands beside it", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\nthree\nfour\n");
+    await run([log]);
+    writeFileSync(log.replace(/agent\.log$/, "agent-1.log"), "of another agent\n");
+    rmSync(log);
+    writeFileSync(log, "one\nTWO\nthree\nfour\n");
+    expect(await run([log])).toMatchObject({ code: 10, text: expect.stringMatching(/^CHANGED: from entry 2 on/) });
+  });
+  it("one that was replaced is called CHANGED once the other log has its own record, as it was told to", async () => {
+    const log = fresh();
+    const other = log.replace(/agent\.log$/, "agent-1.log");
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    writeFileSync(other, "of another agent\n");
+    rmSync(log);
+    writeFileSync(log, "something else\n");
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 2, text: expect.stringContaining(`If "agent-1.log" is another log, such as another agent's, give it its own record first, and run this again after that: chirindo witness ${other}\n`) });
+    expect((await run([other])).code).toBe(0);
+    expect(await run([log])).toMatchObject({ code: 10, text: expect.stringMatching(/^CHANGED: from entry 1 on/m) });
+  });
+});
+
 describe("the log is rotated and packed at once while a run reads it", () => {
   for (const more of ["", "last\n"]) it(`the next run goes on, and never says CHANGED (${more === "" ? "all of it was on record" : "it had a new line"})`, async () => {
     const log = fresh();
