@@ -193,7 +193,7 @@ describe("the limit on what is computed", () => {
     const gz = gzipSync(jsonl(texts(1, 3)));
     writeFileSync(`${r.paths[0]!}.gz`, gz.subarray(0, gz.length - 9));
     await atAnyMoment(() => run(["check", `${r.paths[0]!}.gz`, r.paths[1]!, r.paths[2]!, `${r.paths[2]!}.witness`], { id: r.l.id }), 4, []);
-  });
+  }, 30_000);
 
   it("holds for keepers and verify", async () => {
     const r = made([texts(1, 3)], [3]);

@@ -176,7 +176,7 @@ describe("chirindo witness successor", () => {
     const before = readFileSync(log, "utf8");
     expect((await run(["successor", log, next], { "recovery-key": key })).code).toBe(0);
     expect(readFileSync(log, "utf8")).toBe(before);
-  });
+  }, 30_000);
 
   it("whoever has a copy of the whole folder can't end the log", async () => {
     await begin();

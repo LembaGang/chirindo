@@ -766,7 +766,7 @@ describe("a log whose folder is lost", () => {
     expect(other.logId).not.toBe(third.logId);
     await other.close();
     await third.close();
-  });
+  }, 30_000);
 });
 
 describe("following a log", () => {

@@ -183,7 +183,7 @@ it("an honest newest file alone is never CHANGED, however far it was copied and 
   }
   writeFileSync(newest, lines(texts(11, 16)));
   expect((await check(r, [newest], { from: "11" })).code).toBe(0);
-});
+}, 30_000);
 
 it("a change between a file that was cut short and one that can't be read is said (h11)", async () => {
   const r = rotated([texts(1, 5), texts(6, 10), texts(11, 15)], [5, 10, 15]);

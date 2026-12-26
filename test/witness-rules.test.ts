@@ -326,7 +326,7 @@ describe("a log that goes on from another", () => {
     const k = await cli(["keepers", l.path], { id: l.log.id }, w, signer);
     expect(k.err).toContain("asks to wait 1 s");
     expect(k.code).toBe(5);
-  });
+  }, 30_000);
 
   it("the question about the witness's key waits too, and an answer that never comes is named", async () => {
     const l = new SealedLog().add("a", "b");

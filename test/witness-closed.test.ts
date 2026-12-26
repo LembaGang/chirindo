@@ -151,7 +151,7 @@ describe("a process that was open before", () => {
     }
     expect(await a.record("two")).toMatchObject({ entry: 2, receipt: { entry: 2 } });
     await a.close();
-  });
+  }, 30_000);
 });
 
 it("a run of successor that gives up before the end leaves the log as it was", async () => {

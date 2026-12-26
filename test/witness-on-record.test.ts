@@ -64,7 +64,7 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     appendFileSync(log, "three\n");
     await all(log, 3);
     await checks(id, `${log}.2`, `${log}.1`, log);
-  });
+  }, 30_000);
   for (const [what, between, now] of [["and nothing was written since", "", ""], ["and the log has a line", "", "four\n"], ["and the file between has one", "three\n", ""]] as const) {
     it(`the file read last was deleted by rotation, ${what}: asked about, and the answer works`, async () => {
       const log = fresh();

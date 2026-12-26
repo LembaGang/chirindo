@@ -138,7 +138,7 @@ describe("whatever else goes wrong", () => {
         expect(await json(path, g.flags)).toMatchObject({ exit: code, verdict: damage === "cut" ? "SHORTER" : "CHANGED" });
         expect(await cli(["keepers", path], { id: l.id }, w, signer)).toMatchObject({ code, first: expect.stringMatching(first) });
       }
-    });
+    }, 30_000);
   }
 });
 

@@ -5,6 +5,8 @@ name: ci
 # step is deliberately a human, hand-on-keyboard action — never CI.
 on:
   push:
+    # This branch has an open pull request, whose own run tests the same commit joined with main. One run is enough.
+    branches-ignore: ["claude/witness-every-action-obvrc8"]
   pull_request:
 
 permissions:
