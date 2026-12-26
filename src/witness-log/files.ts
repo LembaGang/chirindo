@@ -755,7 +755,23 @@ function pathsOf(log: string): string[] {
   }
 }
 
-function readName(log: string, file: string): Name | null {
+// The names that a log's older files can have, all of them forms that sort by age whatever the day is: a
+// number behind the log's name or before its extension, or a date that begins with the year and has each part
+// at its full width, with a time behind it or not. README, "Rotation", has the list. A file of the log under
+// any other name is told (`strayFiles`), and never guessed about.
+const HOUR = "(?:[01]\\d|2[0-3])";
+const SIXTY = "[0-5]\\d";
+const DATED = new RegExp(`^[.-]20\\d\\d(-?)(?:0[1-9]|1[0-2])\\1(?:0[1-9]|[12]\\d|3[01])(?:[T_]?${HOUR}|[T_-]?${HOUR}([:-]?)${SIXTY}(?:\\2${SIXTY}(?:[._]\\d{3,9})?)?Z?|-\\d{10})?$`);
+const NUMBERED = /^\.\d{1,5}$/;
+export const FORMS = (log: string): string => {
+  const base = basename(log);
+  const ext = extname(base);
+  const stem = base.slice(0, base.length - ext.length);
+  return `${base}.1, ${base}-20261231, ${base}.2026-12-31${ext === "" ? "" : `, ${stem}.1${ext}, ${stem}-20261231${ext}, ${stem}-2026-12-31T23-59-59.123${ext}`}`;
+};
+
+// `any`: for whoever checks files that somebody gave: there a name only says what to try first.
+function readName(log: string, file: string, any = false): Name | null {
   const base = basename(log);
   const ext = extname(base);
   const stem = base.slice(0, base.length - ext.length);
@@ -765,7 +781,7 @@ function readName(log: string, file: string): Name | null {
   if (f.startsWith(base) && f.length > base.length) [how, mid] = ["behind", f.slice(base.length)];
   else if (ext !== "" && f.startsWith(stem) && f.endsWith(ext) && f.length > base.length) [how, mid] = ["inside", f.slice(stem.length, -ext.length)];
   else return null;
-  if (!/^[._-]\d[\dT:._-]*$/.test(mid)) return null;
+  if (!(any ? /^[._-]\d[\dT:._-]*$/.test(mid) : NUMBERED.test(mid) || DATED.test(mid))) return null;
   if (/^.\d{1,5}$/.test(mid)) return { how: how + mid[0], number: Number(mid.slice(1)), date: "" };
   return { how: how + mid.replace(/\d/g, "d"), number: -1, date: mid };
 }
@@ -788,7 +804,34 @@ export interface Rotated {
 // The files beside a log, and in the folders beside it (logrotate's `olddir`), whose names
 // rotation could have made.
 export function rotatedFiles(log: string): Rotated[] {
-  const out: Rotated[] = [];
+  return filesAround(log).filter((f): f is Rotated => f.name !== null);
+}
+
+// The others there: a file that was the log's can be one of them, under a name of a form that isn't known here.
+export type Stray = Omit<Rotated, "name">;
+export function strayFiles(log: string): Stray[] {
+  const own = new Set(pathsOf(log));
+  return filesAround(log, true).filter((f) => f.name === null && !own.has(f.path) && !lstatSync(f.path, { throwIfNoEntry: false })?.isSymbolicLink());
+}
+
+// Whether a stray's name says that it may be this log's: it has the log's name in it, and a year (or as many digits),
+// a number or anything, and isn't that of an older file of another log there.
+export function resembles(log: string, f: Stray, and: "year" | "number" | "any"): boolean {
+  const base = basename(log);
+  const ext = extname(base);
+  const stem = ext === "" ? base : base.slice(0, -ext.length);
+  const name = basename(f.path);
+  const plain = name.replace(COMPRESSED, "");
+  const rest = plain.replace(stem, "");
+  if (!plain.includes(stem) || name.endsWith(".witness")) return false;
+  if (and === "year" ? !/\d{4}/.test(rest) || !/^[\dTZ:._+-]*$/.test(rest.replace(ext, "")) : and === "number" && !/\d/.test(rest)) return false;
+  const dir = dirname(resolve(log));
+  const others = new Set([...readdirSync(dir), ...(existsSync(join(dir, ".witness")) ? readdirSync(join(dir, ".witness")) : [])]);
+  return ![...others].some((o) => o !== base && o !== name && readName(o, name) !== null);
+}
+
+function filesAround(log: string, strays = false): (Stray & { name: Name | null })[] {
+  const out: (Stray & { name: Name | null })[] = [];
   const lookIn = (log: string, dir: string, deeper: boolean): void => {
     let entries;
     try {
@@ -802,7 +845,9 @@ export function rotatedFiles(log: string): Rotated[] {
       // Not one with another log of that name.
       if (deeper && e.isDirectory() && !existsSync(join(path, ".witness", basename(log)))) lookIn(log, path, false);
       const name = readName(log, e.name);
-      if (name === null || out.some((f) => f.path === path)) continue;
+      const there = out.find((f) => f.path === path);
+      if (there !== undefined) there.name ??= name; // the log is a link, and has two names
+      if ((name === null && !strays) || there !== undefined) continue;
       const st = statSync(path, { bigint: true, throwIfNoEntry: false });
       if (st?.isFile() === true) out.push({ path, id: fileId(st), ino: st.ino, mtime: st.mtimeNs, size: Number(st.size), name });
     }
@@ -813,16 +858,16 @@ export function rotatedFiles(log: string): Rotated[] {
 
 // A log's older files by their names, oldest first, or null when those don't say it.
 export function byName(log: string, paths: readonly string[]): string[] | null {
-  const named = paths.map((path) => ({ path, name: readName(log, basename(path)) }));
+  const named = paths.map((path) => ({ path, name: readName(log, basename(path), true) }));
   if (new Set(named.map((f) => f.name?.how)).size > 1 || named[0]?.name == null) return null;
   return named.sort((a, b) => b.name!.number - a.name!.number || (a.name!.date < b.name!.date ? -1 : 1)).map((f) => f.path);
 }
 
 // Whether a name could be that of one of the log's older files.
-export const hasOlderName = (log: string, name: string): boolean => readName(log, name) !== null;
+export const hasOlderName = (log: string, name: string): boolean => readName(log, name, true) !== null;
 
 // Whether rotation would give the log's files this name.
-export const isRotatedName = (log: string, path: string): boolean => dirname(resolve(log)) === dirname(resolve(path)) && readName(log, basename(path))?.how.startsWith("behind") === true;
+export const isRotatedName = (log: string, path: string): boolean => dirname(resolve(log)) === dirname(resolve(path)) && readName(log, basename(path)) !== null;
 
 // Whether `a` was rotated later than `b`, by their names: agent.log.1 later than
 // agent.log.2, and the later date.
@@ -830,10 +875,8 @@ export function later(a: Rotated, b: Rotated): boolean {
   return a.name.how === b.name.how && (a.name.number >= 0 ? a.name.number < b.name.number : a.name.date > b.name.date);
 }
 
-// A name that begins with the log's whole name can hardly be another log's.
-export function surelyOurs(f: Rotated): boolean {
-  return f.name.how.startsWith("behind");
-}
+// Whether a name can be another log's just as well: agent.1.log beside agent.log.
+export const maybeOther = (f: Rotated): boolean => f.name.how.startsWith("inside") && !f.path.endsWith(".gz");
 
 // How a file that is still open lost its name: "rotated" to a name that rotation gives,
 // or to another folder; "gone" when it has none left; "renamed" when it was kept under

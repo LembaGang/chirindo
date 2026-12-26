@@ -133,7 +133,7 @@ describe("nothing handed over makes a verdict better", () => {
     const path = put(fresh(), "agent.log", "same\nCHANGED\nsame\nd\n", [...proofRows(l, rs), fileLine(l.tree, 3, "agent.log")]);
     const r = await check(path, { id: l.id });
     expect(r.code).toBe(11);
-    expect(r.first).toBe("SHORTER: entry 3 is unchanged. Entries 1 to 2 are not in the files you gave. 3 entries after 3 NOT COVERED.");
+    expect(r.first).toBe("SHORTER: entry 3 is unchanged. Entries 1 to 2 are not in the files you gave. If these are all of the log's files, those entries were changed or taken out, and the owner has to explain it. 3 entries after 3 NOT COVERED.");
   });
 
   it("an erasure that nothing announces is a change, also when the last keys were left out", async () => {

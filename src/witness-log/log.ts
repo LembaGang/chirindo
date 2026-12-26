@@ -17,7 +17,7 @@ import { buildCheckpointFromHead } from "../checkpoint.js";
 import { publicKeyFromPrivate } from "../vendor/recorder/index.js";
 import { NoList, WITNESS_POST_TIMEOUT_MS, fetchWitnessQuota, isWitnessAccountKey, receiptPages, witnessCheckpoint, type WitnessReceipt } from "../witness.js";
 import { clock, longAgo, sleep } from "./clock.js";
-import { COMPRESSED, Entries, EntrySplitter, chunksOf, findEntry, entriesOf, fateOf, fileId, later, rotatedFiles, readable, startsWith, surelyOurs, unknownKind, type Rotated } from "./files.js";
+import { COMPRESSED, Entries, FORMS, EntrySplitter, chunksOf, findEntry, entriesOf, fateOf, fileId, later, resembles, rotatedFiles, readable, startsWith, strayFiles, unknownKind, type Rotated, type Stray } from "./files.js";
 import { extendsIn, oneHistory, type History } from "./history.js";
 import { KnownWitness, noKey } from "./known.js";
 import { Beside, between, byAge, lateText, leftOver, newest, lengthOf, setApart, wrongWay, type Newest, type Reading } from "./rotation.js";
@@ -116,7 +116,7 @@ export const MAX_ENTRY = 1 << 20;
 
 export { EntrySplitter } from "./files.js";
 
-const BEGINS_THE_SAME = "The log's file isn't the one that was read last, and begins with the same lines, all of which it says more than once. It was taken for a copy of that one, such as after a move. If it is a new one, and the file before it was deleted, its first lines are missing from the record. Entries that differ, by a time or a number, avoid that.";
+const BEGINS_THE_SAME = "The log's file isn't the one that was read last, and begins with the same lines. It was taken for a copy of that one, such as after a move. If it is a new one, and the file before it was deleted, its first lines are missing from the record. Entries that differ, by a time or a number, avoid that.";
 
 // Whether `now` looks like the known entries edited: at least half of what it says, and at
 // least two things, were said before. Each counts once, since some lines repeat all day.
@@ -153,8 +153,8 @@ const PUT_BACK = "Put the log's files back as they were, and run this again.";
 
 // The log here can't be gone on with as it is. Its words end with the one way out that always works.
 export class Stuck extends WitnessLogError {
-  constructor(exit: number, readonly why: string, path: string, how = "") {
-    super(exit, `${why} If that can't be done, leave the log as it is and go on in a new one that names it: chirindo witness successor ${how}${inCommand(path)} <new log>. Give the new ID to whoever has this one's.`);
+  constructor(exit: number, readonly why: string, path: string, how = "", tail = "") {
+    super(exit, tail !== "" ? `${why} ${tail}` : `${why}${why.endsWith("\n") ? "" : " "}If that can't be done, leave the log as it is and go on in a new one that names it: chirindo witness successor ${how}${inCommand(path)} <new log>. Give the new ID to whoever has this one's.`);
   }
 }
 
@@ -204,7 +204,7 @@ export function needKey(dir: string, witness: WitnessOptions | undefined): void 
 }
 
 // The newest of a log's older files, going by their names.
-const newestOlder = (path: string): Rotated | undefined => rotatedFiles(path).filter(surelyOurs).sort(byAge).at(-1);
+const newestOlder = (path: string): Rotated | undefined => rotatedFiles(path).sort(byAge).at(-1);
 
 // Makes the log when it isn't there: like the file that it was before a rotation (`last`, when that
 // is known), or else for the user that its private folder belongs to. Its own program has to be able
@@ -243,7 +243,7 @@ export function makeAgain(path: string, last: Place, notice: (text: string) => v
     return want.length > 0 && atOnce(startsWith(f.path, want, (e) => e)) !== null;
   };
   if (existsSync(path)) return;
-  if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) {
+  if (!rotatedFiles(path).some((f) => f.id === last.file || saysTheLast(f))) {
     if (last.file === null && lastReceipts(stateDirFor(path), 1).length === 0) throw new WitnessLogError(EXIT.usage, awayText(path)); // nothing is known of it: perhaps a name typed wrong
     throw new Stuck(EXIT.usage, `${awayText(path)} If it was moved away or deleted, put it back and run this again.`, path);
   }
@@ -551,6 +551,8 @@ export class LogWriter {
         const missed = others.filter((f) => named.some((n) => later(f, n)) && readable(f.path).length > 0);
         if (missed.length > 0) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${missed.map((f) => quoted(basename(f.path))).join(", ")} came in between, going by ${missed.length === 1 ? "its name, and wasn't" : "their names, and weren't"} named. Give every older file, oldest first. If ${missed.length === 1 ? "it isn't part of the log, move it" : "they aren't part of the log, move them"} to another folder first. Nothing was sent.`);
         if (others.length > 0) this.onNotice(`${others.map((f) => quoted(basename(f.path))).join(", ")} ${others.length === 1 ? "isn't" : "aren't"} part of this record: it begins with ${quoted(basename(older[0] ?? this.path))}. An older file can only be taken in now, before the first receipt, with --rotated.`);
+        const strays = strayFiles(this.path).filter((f) => resembles(this.path, f, "year") && !hasState(stateDirFor(f.path)));
+        if (strays.length > 0) this.onNotice(`${strays.map((f) => quoted(this.shown(f.path))).join(", ")} ${strays.length === 1 ? "looks" : "look"} like an older file of this log, under a name of a form that this command doesn't know. If the log is rotated to such names, this command will stop at the next rotation. Names that it knows: ${FORMS(this.path)}.`);
         yield* this.tree.replace(new HashList()); // nothing vouched for what a stopped process left
         this.place = { ...this.place, start: 0, read: [], apart: others.map((f) => setApart(f, this.entriesOr(f.path))) };
         this.settled(older);
@@ -764,23 +766,30 @@ export class LogWriter {
     if (this.behind) return this.same(now) < seg.length ? this.differs(now) : yield* this.add(now.slice(seg.length));
     const beside = this.beside(this.around(), now);
     const readings = beside.readings();
-    // Said only where the file read last can't be told by its ID: elsewhere none of these can come after it.
-    const others = [this.id, ...beside.files.map((f) => f.id)].includes(this.place.file ?? "") ? [] : beside.others;
+    this.checkNames(beside, now, readings.length === 0 || readings.some((r) => r.gone === true || (r.fresh.length === 0 && beside.guessed(r) === "ask")));
+    // Those that can be the log's own: files that came since, and all of them when the one read last can't be told by its ID.
+    const found = [this.id, ...beside.files.map((f) => f.id)].includes(this.place.file ?? "");
+    const others = beside.isStill ? [] : beside.others.filter((f) => !found || beside.cameSince(f));
     if (others.length > 0) this.onNotice(`${others.map((f) => quoted(basename(f.path))).join(", ")} ${others.length === 1 ? "has a record of its own, so it was" : "have records of their own, so they were"} taken for another log. Nothing that ${others.length === 1 ? "it holds" : "they hold"} goes on this record.`);
     if (older.length > 0) return yield* this.takeNamed(beside, older, readings, now, last);
     const [r, ...more] = readings;
     if (r === undefined) {
       this.unexplained(beside);
+      const last = beside.theLast;
+      if (last !== undefined && this.place.file !== this.id) throw new Stuck(EXIT.usage, `NOT DONE: ${quoted(this.shown(last.path))} is the file that was read last, and nothing here shows how the log goes on from it. Nothing was sent. Name it and every file that came after it, oldest first, each with --rotated.`, this.path);
       const deleted = this.place.file !== this.id && !this.looksEdited(now) && !beside.files.some((f) => f.id === this.place.file);
       this.differs(now, deleted ? `${ALL_DELETED(this.place.start + 1, this.tree.size)} ` : "");
     }
+    this.checkTwice(beside.twice(readings));
     if (more.length > 0) this.unsure(beside, readings, now);
+    const guessed = beside.guessed(r);
+    if (guessed === "ask") this.unclear(r.fresh);
     const { copies } = beside;
     if (r.fresh.length === 0 && seg.length > 0 && copies.length > 0) this.onNotice(`${copies.map((f) => quoted(basename(f.path))).join(", ")} came since the last run and says what the log's newest file begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
-    const guessed = beside.guessed(r);
-    if (r.fresh.length === 0 && guessed === "ask") this.onNotice(BEGINS_THE_SAME);
+    // So few lines can be what the program begins every file with. An export that is saved anew each time holds more.
+    if (r.fresh.length === 0 && guessed === "say" && seg.length <= 50) this.onNotice(BEGINS_THE_SAME);
     if (r.fresh.length === 0) return yield* this.add(now.slice(seg.length));
-    if (r.gone === true || guessed === "ask" || (!r.byId && (seg.length === 0 || this.looksEdited(now)))) this.unsure(beside, readings, now);
+    if (r.gone === true || (!r.byId && !beside.follows(r.fresh[0]!) && (seg.length === 0 || this.looksEdited(now)))) this.unsure(beside, readings, now);
     // Those that came between were seen, or packed since: as many as aren't there any more.
     const strange = r.fresh.slice(1).filter((f) => !this.place.next.includes(f.id));
     if (strange.length > this.packed(beside.files).length || strange.some((f) => !f.path.endsWith(".gz"))) this.unsure(beside, readings, now);
@@ -817,6 +826,8 @@ export class LogWriter {
       const id = `${st!.dev} ${st!.ino}`;
       if (fileId(st!) === this.id) refuse(`${quoted(f)} is the log's current file. --rotated takes the older ones.`);
       if (seen.has(id)) refuse(`${quoted(f)} was named twice.`);
+      const own = stateDirFor(f);
+      if (hasState(own) && readPlace(own).file === fileId(st!)) refuse(`${quoted(f)} has a record of its own, so it isn't taken for an older file of this log. If that record was made by mistake, move ${quoted(own)} and ${quoted(`${f}.witness`)} to another folder first.`);
       seen.add(id);
     }
   }
@@ -845,13 +856,13 @@ export class LogWriter {
     if (n === null) throw new Stuck(EXIT.usage, `NOT DONE: ${paths.map((f) => quoted(basename(f))).join(", ")}: what ${paths.length === 1 ? "it says" : "they say"} is on record in part, and it isn't certain which of it is new. Nothing was sent. Name every file that the log has had, from entry 1 on, oldest first, also one that isn't beside it any more.`, this.path);
     const files = fresh.map((f) => beside.files.find((g) => g.path === f)).filter((f) => f !== undefined);
     const left = agreed !== undefined ? [] : beside.leftOut(files).filter((f) => !named.includes(f.path));
-    // A name inside which a number stands may be another log's: then who names the others says so.
-    for (const f of left.filter((x) => !surelyOurs(x))) this.place.apart.push(setApart(f, beside.entries(f)));
-    if (left.some(surelyOurs)) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${left.map((f) => quoted(basename(f.path))).join(", ")} came in between and ${left.length === 1 ? "wasn't" : "weren't"} named. Give every older file, oldest first. If ${left.length === 1 ? "it isn't" : "they aren't"} part of the log, move ${left.length === 1 ? "it" : "them"} to another folder first. Nothing was sent.`);
+    if (left.length > 0) throw new WitnessLogError(EXIT.usage, `NOT DONE: ${left.map((f) => quoted(basename(f.path))).join(", ")} came in between and ${left.length === 1 ? "wasn't" : "weren't"} named. Give every older file, oldest first. If ${left.length === 1 ? "it isn't" : "they aren't"} part of the log, move ${left.length === 1 ? "it" : "them"} to another folder first. Nothing was sent.`);
     const known = named.filter((f) => (own.includes(f) ? beside.entries({ path: f })!.length === lengthOf(beside.recordOf(f)!) : paths.indexOf(f) < (n ?? 0)));
     if (known.length > 0 && n !== undefined) this.onNotice(`${known.map((f) => quoted(basename(f))).join(", ")} ${known.length === 1 ? "is" : "are"} on record already, and nothing was added from ${known.length === 1 ? "it" : "them"}.`);
     if (files.length > 0) for (const id of [...files.map((f) => f.id), this.id]) this.asNew.add(id);
     const all = agreed?.files.map((f) => f.path) ?? fresh;
+    this.checkTwice(beside.twice([{ fresh: all.flatMap((p) => beside.files.find((f) => f.path === p) ?? []), byId: false, ...(agreed?.gone === true ? { gone: true } : {}) }]));
+    if (agreed?.gone !== true && this.segment.length > 0 && this.place.file !== this.id && (all.length === 0 ? beside.isUnclear(readings) : beside.isUnclearAs(all[0]!))) this.unclear([]);
     if (all.length > 0) return yield* this.goOnWith(all, now, last, agreed?.gone);
     if (this.same(now) < this.segment.length) this.differs(now);
     yield* this.add(now.slice(this.segment.length));
@@ -864,14 +875,74 @@ export class LogWriter {
     const names = files.sort(byAge).map((f) => quoted(this.shown(f.path)));
     const packed = files.filter((f) => beside.entries(f) === null).map((f) => quoted(this.shown(f.path)));
     if (packed.length > 0) throw new Stuck(EXIT.usage, `NOT DONE: ${packed.join(", ")} can't be read here, and the log's entries from number ${this.place.start + 1} on may be in it. Nothing was sent. Unpack it, or pack it with gzip, and run this again.`, this.path);
-    if (this.segment.length > 0 && !beside.hasLast && !files.some((f) => beside.entries(f)!.sameUpTo(this.segment) > 0)) return;
-    throw new Stuck(EXIT.usage, `NOT DONE: ${names.join(", ")} ${files.length === 1 ? "holds" : "hold"} lines that aren't on record, and nothing here shows where they belong. Nothing was sent. If ${files.length === 1 ? "it is" : "they are"} the log's, name every file that came after entry ${this.tree.size}, oldest first, each with --rotated. If not, move ${files.length === 1 ? "it" : "them"} to another folder and run this again.`, this.path);
+    // The file read last can be gone, and these came after it.
+    const since = (f: Rotated): boolean => this.place.file !== this.id && beside.cameSince(f);
+    if (this.segment.length > 0 && !beside.hasLast && !files.some((f) => since(f) || beside.entries(f)!.sameUpTo(this.segment) > 0)) return;
+    const own = files.filter(beside.maybeOther).map((f) => ` If ${quoted(this.shown(f.path))} is another log, such as another agent's, give it its own record first, and run this again after that: chirindo witness ${inCommand(join(dirname(this.path), this.shown(f.path)))}\n`).join("");
+    throw new Stuck(EXIT.usage, `NOT DONE: ${names.join(", ")} ${files.length === 1 ? "holds" : "hold"} lines that aren't on record, and nothing here shows where they belong. Nothing was sent.${own === "" ? " " : own}If ${files.length === 1 ? "it is" : "they are"} the log's, name every file that came after entry ${this.tree.size}, oldest first, each with --rotated. If not, move ${files.length === 1 ? "it" : "them"} to another folder and run this again.`, this.path);
+  }
+
+  // Refuses to go on when the log was rotated to a name of a form that isn't known here, before anything of the
+  // next file goes on record: whatever came in between could be missed. Also when a file with a record of its
+  // own could be the log's.
+  private checkNames(beside: Beside, now: Entries, lost: boolean): void {
+    if (beside.isStill) return;
+    const { file, since, apart } = this.place;
+    const own = (which: readonly Rotated[], another: (one: boolean, f: readonly Rotated[]) => string): void => {
+      const files = which.filter((f) => !apart.some((a) => a.id === f.id));
+      if (files.length === 0) return;
+      const one = files.length === 1;
+      const records = files.map((f) => `${quoted(this.shown(stateDirFor(f.path)))} and ${quoted(`${this.shown(f.path)}.witness`)}`).join(", ");
+      throw new Stuck(EXIT.usage, `NOT DONE: ${files.map((f) => quoted(this.shown(f.path))).join(", ")} ${one ? "has a record of its own, and may be an older file" : "have records of their own, and may be older files"} of this log, too. Nothing was sent. If ${one ? "it is this log's, and that record was made by mistake, move" : "they are this log's, and those records were made by mistake, move"} ${records} to another folder, and run this again. ${another(one, files)}`, this.path);
+    };
+    own(beside.disputed, (one) => `If ${one ? "it is another log, move it" : "they are other logs, move them"} to another folder: this log's rotation gives its own files such names, and would write over ${one ? "it" : "them"}.`);
+    own(beside.stale, (one, files) => `If ${one ? "it is another log, bring its record" : "they are other logs, bring their records"} up to date first, and run this again after that:\n${files.map((f) => `chirindo witness ${inCommand(join(dirname(this.path), this.shown(f.path)))}`).join("\n")}\n`);
+    this.refuseStrays(strayFiles(this.path).filter((f) => !hasState(stateDirFor(f.path)) || f.id === file), file, BigInt(since), lost && beside.lastSeen === undefined, now);
+  }
+
+  private refuseStrays(all: readonly Stray[], file: string | null, since: bigint, lost: boolean, now: Entries): void {
+    const isLast = (f: Stray): boolean => f.id === file && !f.id.endsWith(".0");
+    const was = all.find(isLast);
+    const isNew = (f: Stray): boolean => since === 0n || (f.id.endsWith(".0") ? f.mtime : BigInt(f.id.split(".")[1]!)) >= since || this.place.next.includes(f.id);
+    // One without a number, such as agent.log.old.gz, is known by how it begins.
+    const begins = (f: Stray): boolean => this.segment.length > 0 && readable(f.path).sameUpTo(this.segment) > 0;
+    const may = (f: Stray): boolean => (was === undefined && !lost ? resembles(this.path, f, "year") : resembles(this.path, f, "number") || (resembles(this.path, f, "any") && begins(f)));
+    const strays = all.filter((f) => isLast(f) || (f.size > 0 && isNew(f) && may(f))).sort((a, b) => (a.mtime < b.mtime ? -1 : a.mtime > b.mtime ? 1 : 0));
+    if (strays.length === 0) return;
+    const names = strays.map((f) => quoted(this.shown(f.path)));
+    const edited = was !== undefined && this.segment.length > 0 && this.looksEdited(now) ? ` If the log was edited instead, and ${quoted(this.shown(was.path))} is what it was before, put that back in its place.` : "";
+    // Names that sort as the files' times do.
+    let at = 0;
+    const moves = strays.map((f) => {
+      at = Math.max(at + 1000, Math.floor(Number(f.mtime / 1_000_000_000n)) * 1000);
+      const to = `${basename(this.path)}-${new Date(at).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}${COMPRESSED.exec(f.path)?.[0] ?? ""}`;
+      return `mv ${inCommand(join(dirname(this.path), this.shown(f.path)))} ${inCommand(join(dirname(this.path), to))}`;
+    });
+    throw new Stuck(EXIT.usage, `NOT DONE: ${was === undefined ? `${names.join(", ")} came since the last run and ${names.length === 1 ? "looks" : "look"} like ${names.length === 1 ? "a file" : "files"} that the log was rotated to` : `the log was rotated to ${quoted(this.shown(was.path))}`}, and this command doesn't know names of that form: it couldn't tell which file came when. Nothing was sent.${edited} Names that it knows: ${FORMS(this.path)}. Make the rotation use one of these forms. Then give ${strays.length === 1 ? "this file" : "each of these files"} such a name, the later one the later date, and run this again:\n${moves.join("\n")}\nIf there are more files that came after the last run, rename those too. A file that isn't the log's goes to another folder.${was === undefined ? ` If ${names.length === 1 ? "it" : "one of them"} is another log, such as another agent's, give it its own record first, and run this again after that:\n${strays.map((f) => `chirindo witness ${inCommand(join(dirname(this.path), this.shown(f.path)))}`).join("\n")}\n` : ""}`, this.path);
   }
 
   private shown = (f: string): string => relative(dirname(resolve(this.path)), f);
 
+  // Refuses when a file that would be taken for a new one can be on record already: its lines would stand there twice.
+  private checkTwice(files: readonly Rotated[]): void {
+    if (files.length === 0) return;
+    const one = files.length === 1;
+    const names = files.map((f) => quoted(this.shown(f.path))).join(", ");
+    throw new Stuck(EXIT.usage, `NOT DONE: ${names} ${one ? "says" : "say"} nothing but what is on record already, so nothing here shows whether ${one ? "it is one of those older files, copied or packed anew, or a newer one" : "they are those older files, copied or packed anew, or newer ones"}. Nothing was sent. If ${one ? "it is an older one" : "they are older ones"}, move ${one ? "it" : "them"} to another folder, not one beside the log, and run this again.`, this.path, "", `If ${one ? "it is a newer one" : "they are newer ones"}, only a new log goes on, one that names this one: chirindo witness successor ${inCommand(this.path)} <new log>. Give the new ID to whoever has this one's.`);
+  }
+
+  // The file read last may be gone, and what is here only begin like it. No answer is asked for: a natural one could
+  // leave lines out, or put them on record twice.
+  private unclear(files: readonly Rotated[]): never {
+    const names = [...new Set(files.map((f) => f.path))];
+    const n = this.segment.length;
+    const on = `This record ends with entry ${this.tree.size}, and what it holds can be checked as before. Go on in a new log that names it: chirindo witness successor ${inCommand(this.path)} <new log>. Give the new ID to whoever has this one's. Lines after entry ${this.tree.size} stay in the files that they are in, without a receipt: keep those. So that it doesn't happen again: let every entry differ, by a time or a number, as record does.`;
+    throw new Stuck(EXIT.usage, `NOT DONE: ${this.place.file === this.id ? "the log's file was emptied or cut, and nothing shows for certain which file holds what it said." : "the file that was read last isn't here under its own ID, and nothing shows whether it was packed or deleted."} What is here ${names.length === 0 ? "" : `(${names.map((f) => quoted(this.shown(f))).join(", ")}) `}begins with the same ${n === 1 ? "line" : `${n} lines`}, and so can a newer file. Going on could leave lines out of the record, or put them in twice, so nothing was sent, and no answer is asked for.`, this.path, "", on);
+  }
+
   // Asks whoever runs the log which of these is so. Each command brings about just what it is for.
   private unsure(beside: Beside, readings: readonly Reading[], now: Entries): never {
+    if (beside.isUnclear(readings)) this.unclear(readings.flatMap((r) => r.fresh));
     const { shown } = this;
     const fresh = [...new Map(readings.flatMap((r) => r.fresh).map((f) => [f.path, f])).values()].sort(byAge);
     const names = fresh.map((f) => quoted(shown(f.path))).join(", ");
@@ -880,7 +951,6 @@ export class LogWriter {
     // A packed one that stands beside its plain one goes with it, or it would be asked about next.
     const list = (files: readonly Rotated[]): string => files.flatMap((f) => [f.path, ...(existsSync(`${f.path}.gz`) ? [`${f.path}.gz`] : [])]).map((f) => quoted(shown(f))).join(", ");
     const head = `NOT DONE: the log was rotated more than once between two looks at it, or while nothing watched it, and it isn't certain which files belong to it: ${names}. A wrong one would spoil its record, so nothing was sent.`;
-    // A name inside which a number stands can be another agent's log: agent-1.log beside agent.log.
     const other = fresh.filter(beside.maybeOther);
     const own = other.map((f) => `If ${quoted(shown(f.path))} is another log, such as another agent's, give it its own record first, and run this again after that: chirindo witness ${inCommand(join(dirname(this.path), shown(f.path)))}\n`).join("");
     const forGood = "What is named with --rotated goes on this record for good. A wrong file can't be taken off it again.";
@@ -1460,6 +1530,7 @@ export class LogWriter {
     const { length } = this.place.read;
     // Saved anew under the same name, as an editor or `sed -i` does it.
     const saved = before !== "rotated" && this.segment.length > 0 && (this.same(now) === this.segment.length || this.looksEdited(now));
+    if (before === "renamed" && was.nlink > 0n && !saved) this.refuseStrays(strayFiles(this.path).filter((f) => f.ino === was.ino), own, 0n, false, now);
     if (more === null || strange.length > 0 || (saved && name === undefined)) yield* this.gap();
     else {
       yield* this.add(more, was);

@@ -143,7 +143,7 @@ describe("what a check says of erased entries", () => {
     rmSync(files[0]!);
     files[0] += ".gz";
     expect(await auditor(o, files)).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what 3 of 12 entries said (entries 2, 5, 9). The other 9 entries up to entry 12 are what the witness saw." });
-    expect(await auditor(o, files.slice(1))).toMatchObject({ code: 11, first: "SHORTER: entries 5 to 12 are unchanged, but for entries 5, 9, which the log's owner erased. Entries 1 to 4 are not in the files you gave.", out: expect.stringContaining("\nApart from that: ERASED: the log's owner removed what 2 of 8 entries said (entries 5, 9). The other 6 entries up to entry 12 are what the witness saw.\n") });
+    expect(await auditor(o, files.slice(1))).toMatchObject({ code: 11, first: "SHORTER: entries 5 to 12 are unchanged, but for entries 5, 9, which the log's owner erased. Entries 1 to 4 are not in the files you gave. If these are all of the log's files, those entries were changed or taken out, and the owner has to explain it.", out: expect.stringContaining("\nApart from that: ERASED: the log's owner removed what 2 of 8 entries said (entries 5, 9). The other 6 entries up to entry 12 are what the witness saw.\n") });
     expect(await auditor(o, files.slice(2))).toMatchObject({ code: 11, out: expect.stringContaining("removed what entry 9 said") });
     expect(await auditor(o, files.slice(1), { from: "5" })).toMatchObject({ code: 12, first: "ERASED: the log's owner removed what 2 of 8 entries said (entries 5, 9). The other 6 entries up to entry 12 are what the witness saw." });
     // An edit beside an erased entry shows in each of these views.

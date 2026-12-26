@@ -916,7 +916,7 @@ function compare(o: CheckInput, salts: SaltSource, receipts: readonly WitnessRec
 }
 
 // Nothing signed tells older files that are missing from entries that were changed or taken out.
-const orChanged = (n: number): string => `If these are all of the log's files, ${n === 1 ? "it was" : "they were"} changed or taken out, and the owner has to explain it.`;
+const orChanged = (n: number): string => `If these are all of the log's files, ${n === 1 ? "that entry was" : "those entries were"} changed or taken out, and the owner has to explain it.`;
 
 // "entries 4 to 6 was changed, ... after <time>", when a receipt contradicts these entries there.
 function changedIn(r: Reading, through: number): string | undefined {

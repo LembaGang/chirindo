@@ -266,8 +266,8 @@ describe("a log kept in several files", () => {
     renameSync(log, old);
     writeFileSync(log, lines(3, 5));
     const r = await run([log]);
-    expect(r.code).toBe(10);
-    expect(r.err).toContain("--rotated <the older file");
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('the log was rotated to "archive-of-monday", and this command doesn\'t know names of that form');
     expect((await run([log], { rotated: old })).out).toContain("WITNESSED: 7 entries");
     expect((await run(["check", old, log], { id })).code).toBe(0);
   }));

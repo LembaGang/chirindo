@@ -138,7 +138,7 @@ describe("values that are wrong, or that can't count here", () => {
       [[log, "--rotated", NOWHERE()], 2, /nosuchfile/],
       [[log, "--rotated", log], 2, /current file/],
       [[log, "--rotated", join(dir, "notes")], 2, /--rotated/],
-      [[log, "--rotated", `${other}`], 2, /--rotated/],
+      [[log, "--rotated", `${other}`], 2, /has a record of its own, so it isn.t taken for an older file/],
       [[log, "--id", OPEN], 4, /--id/],
       [[log, "--log-name", "x"], 2, /--log-name/],
       [[log, "--recovery-key", join(dir, "k1.json")], 2, /--recovery-key/],

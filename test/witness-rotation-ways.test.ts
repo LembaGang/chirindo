@@ -113,7 +113,7 @@ it.skipIf(process.platform === "darwin")("while watched, where the highest numbe
   expect((await run([log], {}, [`${log}.1.gz`, `${log}.2.gz`])).text).toContain("WITNESSED: 3 entries");
 });
 
-it("a file that goes on like an older one isn't taken for it, when that one is there as it was", async () => {
+it("a file that goes on like an older one isn't taken for it, when that one is there as it was: it is the one read last", async () => {
   const log = join(mkdtempSync(join(root, "t-")), "agent.log");
   writeFileSync(log, "ok\n");
   await run([log]);
@@ -125,7 +125,8 @@ it("a file that goes on like an older one isn't taken for it, when that one is t
   writeFileSync(`${log}.1.gz`, gzipSync("ok\nalive\nalive\n"));
   rmSync(log);
   writeFileSync(log, "ok\nalive\n");
-  expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining("agent.log.1.gz") });
+  // One, three and two lines: none twice, and none left out.
+  expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(/"agent\.log\.1\.gz" read to the end[^]*WITNESSED: 6 entries/) });
 });
 
 describe("which of the files are the log's", () => {
@@ -211,7 +212,7 @@ describe("which of the files are the log's", () => {
     log = join(to, "agent.log");
     expect(await run([log], {}, [`${log}.2`, `${log}.1`])).toMatchObject({ code: 2, text: expect.stringContaining("is on record in part, and it isn't certain which of it is new") });
   });
-  it("a log that was empty when it was last seen: what was written and packed since is asked about", async () => {
+  it("a log that was empty when it was last seen: what was written and packed since goes on record, since the file before it stands right beside it", async () => {
     const log = await start("e1");
     shift(log);
     writeFileSync(log, "");
@@ -221,8 +222,7 @@ describe("which of the files are the log's", () => {
     shift(log);
     zip(`${log}.1`);
     writeFileSync(log, "e3\n");
-    expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.1.gz`) });
-    expect((await run([log], {}, [`${log}.1.gz`])).text).toContain("WITNESSED: 3 entries");
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(/"agent\.log\.1\.gz" read to the end[^]*WITNESSED: 3 entries/) });
   });
   it("in a log that says one thing only, whose oldest file was deleted, the newer one is known by its time", async () => {
     const log = join(mkdtempSync(join(root, "t-")), "agent.log");

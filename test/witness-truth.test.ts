@@ -74,6 +74,8 @@ interface Truth {
   // The entries as they stand now, with those that were erased and announced.
   lines: string[];
   erased: Map<number, Erased>;
+  // Those that the proof file alone says are erased, with something else in their place.
+  hidden: Map<number, Erased>;
   // How many entries each older file holds.
   files: number[];
   closed: number | undefined;
@@ -107,7 +109,7 @@ function toldBy(t: Truth, rows: readonly (object | string)[]): Map<number, Buffe
 // A log as its owner's tools make it. `early`: this owner also announces what isn't erased.
 function live(d: Dice, first: string | undefined, dishonest: boolean): Truth {
   const l = new SealedLog();
-  const t: Truth = { l, rs: [], made: { notices: new Map(), unknown: new Map() }, lines: [], erased: new Map(), files: [], closed: undefined };
+  const t: Truth = { l, rs: [], made: { notices: new Map(), unknown: new Map() }, lines: [], erased: new Map(), hidden: new Map(), files: [], closed: undefined };
   const repeats = d.often(0.3);
   const add = (line: string): void => {
     l.add(line);
@@ -167,7 +169,7 @@ function judge(t: Truth, lines: readonly string[], told: ReadonlyMap<number, Buf
     const leaf = stated(i + 1);
     if (leaf !== undefined) erased.push(i + 1);
     if (t.made.unknown.get(line) === i + 1) later = Math.min(later, i + 1);
-    tree.add(leaf ?? sealedLeaf(t.l.salts.salt(i + 1)!, sha256(line)));
+    tree.add(leaf ?? sealedLeaf(t.l.salts.salt(i + 1)!, sha256(Buffer.from(line, "latin1"))));
   });
   const fits = (r: WitnessReceipt): boolean => Number(r["count"]) <= tree.size && tagged(tree.root(Number(r["count"]))) === r["last_entry_hash"];
   const top = Number(t.rs.at(-1)!["count"]);
@@ -191,7 +193,14 @@ function spoil(d: Dice, t: Truth): string[] {
     const i = d.below(out.length);
     const roll = d.next();
     if (out.length === 0) break;
-    if (roll < 0.3) out[i] = `${out[i]} changed`;
+    if (roll < 0.15) out[i] = `${out[i]} changed`;
+    else if (roll < 0.3) {
+      // The bytes that an entry's leaf is the hash of: whoever takes the hash of what stands there for a leaf finds the true one.
+      const x = i < t.l.tree.size ? Buffer.concat([Buffer.of(0), t.l.salts.salt(i + 1)!, sha256(Buffer.from(t.lines[i]!, "latin1"))]) : Buffer.of(10);
+      if (x.includes(10) || x.at(-1) === 13) continue;
+      out[i] = x.toString("latin1");
+      if (d.often(0.8)) t.hidden.set(i + 1, { entry: i + 1, leaf: t.l.tree.leaf(i), line: announce(t, [row(t, i + 1)]) });
+    }
     else if (roll < 0.4) out.splice(i, 1);
     else if (roll < 0.5) out.splice(i, 0, "put in");
     else if (roll < 0.6) out.push(...out.splice(i, 1));
@@ -274,17 +283,18 @@ function write(dir: string, t: Truth, lines: readonly string[], rows: readonly (
   ends.push(lines.slice(i));
   return ends.map((some, k) => {
     const name = k === ends.length - 1 ? "agent.log" : `agent.log.${ends.length - 1 - k}`;
-    const p = put(dir, name, some.map((x) => `${x}\n`).join(""), k === ends.length - 1 ? rows : undefined);
+    const p = put(dir, name, "", k === ends.length - 1 ? rows : undefined);
+    writeFileSync(p, some.map((x) => `${x}\n`).join(""), "latin1");
     if (k !== broken) return p;
     rmSync(p);
-    const gz = gzipSync(some.map((x) => `${x}\n`).join(""));
+    const gz = gzipSync(Buffer.from(some.map((x) => `${x}\n`).join(""), "latin1"));
     writeFileSync(`${p}.gz`, gz.subarray(0, Math.max(5, gz.length - 9)));
     return `${p}.gz`;
   });
 }
 
 const honestRows = (t: Truth): object[] => {
-  const rows = proofRows(t.l, t.rs, t.erased);
+  const rows = proofRows(t.l, t.rs, new Map([...t.erased, ...t.hidden]));
   let at = 0;
   for (const n of t.files) rows.push(fileLine(t.l.tree, (at += n) + 1, "agent.log"));
   return rows;
@@ -317,7 +327,7 @@ async function check(paths: string[], flags: Record<string, string | true>): Pro
 const startsOf = (t: Truth): number[] => t.files.map((_, i) => 1 + t.files.slice(0, i + 1).reduce((a, b) => a + b, 0));
 
 // The lines of the files, in the order that the check took them.
-const held = (r: Checked): string[] => r.order.flatMap((p) => readFileSync(p.replaceAll('"', ""), "utf8").split("\n").filter((x) => x !== ""));
+const held = (r: Checked): string[] => r.order.flatMap((p) => readFileSync(p.replaceAll('"', ""), "latin1").split("\n").filter((x) => x !== ""));
 
 // Every date that is given for an erasure is that of a receipt that covers the announcement,
 // and that these entries fit.

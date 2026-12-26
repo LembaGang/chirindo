@@ -147,7 +147,7 @@ it("the newest file alone, with a change before its first receipt, is CHANGED fo
   const l = new SealedLog().add("a", "b", "c", "d", "e");
   const rs = seen(l, [3, 5]);
   const rows = [fileLine(l.tree, 4, "agent.log")];
-  expect(await cli(["check", given(l, rs, "d\ne\n", rows)], { id: l.id }, w, signer)).toMatchObject({ code: 11, first: "SHORTER: entries 4 to 5 are unchanged. Entries 1 to 3 are not in the files you gave." });
+  expect(await cli(["check", given(l, rs, "d\ne\n", rows)], { id: l.id }, w, signer)).toMatchObject({ code: 11, first: "SHORTER: entries 4 to 5 are unchanged. Entries 1 to 3 are not in the files you gave. If these are all of the log's files, those entries were changed or taken out, and the owner has to explain it." });
   expect(await cli(["check", given(l, rs, "d\nE\n", rows)], { id: l.id }, w, signer)).toMatchObject({ code: 10 });
 });
 

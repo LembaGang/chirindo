@@ -83,7 +83,7 @@ describe("a rotated log", () => {
     expect(await run(["check", ...all], { id })).toMatchObject({ code: 0, first: "UNCHANGED: entries 1 to 6 are what the witness saw." });
     const r = await run(["check", ...all.slice(1)], { id, json: true });
     expect(JSON.parse(r.out)).toMatchObject({ verdict: "SHORTER", exit: 11, first: 3, entries: 6, coveredThrough: 6, witnessed: 6 });
-    expect(JSON.parse(r.out).text.split("\n")[0]).toBe("SHORTER: entries 3 to 6 are unchanged. Entries 1 to 2 are not in the files you gave.");
+    expect(JSON.parse(r.out).text.split("\n")[0]).toBe("SHORTER: entries 3 to 6 are unchanged. Entries 1 to 2 are not in the files you gave. If these are all of the log's files, those entries were changed or taken out, and the owner has to explain it.");
     expect((await run(["check", ...all.slice(1)], { id, from: "2" })).code).toBe(11);
     expect((await run(["check", ...all.slice(1)], { id, from: "3" })).first).toBe("UNCHANGED: entries 3 to 6 are what the witness saw.");
     for (const from of ["3", "5"]) expect((await run(["check", ...all.slice(1)], { id, from })).code).toBe(0);

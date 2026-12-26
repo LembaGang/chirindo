@@ -29,7 +29,7 @@ npx -y @headlessoracle/chirindo@0.8.0 witness record agent.log '{"refund":"R-104
 
 Exit 0: the entry has its receipt. Exit 5: it is in the log without one yet, so don't record it again; the next receipt covers it. A later `record` asks for that one, or a `--follow` that runs beside it. If neither comes, run `chirindo witness agent.log` a few minutes later. After 40 receipts in a short time that is the normal answer, and it comes at once.
 
-A log file that some program writes, one entry per line, gets receipts for as long as this runs:
+A log file that some program writes, one entry per line and each with a time or a number, gets receipts for as long as this runs (`record` adds a time by itself). When the file is rotated, rename it, and give the older files numbers or full dates, as `agent.log.1` or `agent.log-20261231`: under another form of name the command stops and says what to do. Never copy and empty it:
 
 ```
 npx -y @headlessoracle/chirindo@0.8.0 witness agent.log --follow

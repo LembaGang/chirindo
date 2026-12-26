@@ -648,10 +648,12 @@ At each rotation the owner's tool adds a line that lets a checker start in the m
 The complete subtrees over m entries have the sizes of the one-bits of m, largest first. For 500 entries they are 256, 128, 64, 32, 16 and 4, so
 `before` has 6 hashes. They equal the audit path of entry `first` in a tree of `first` entries, in reverse.
 
-**Which files belong to the log.** After a rotation that the owner's tool didn't watch, it takes a file for the log's next one, or leaves it out as one on record, only
+**Which files belong to the log.** The owner's tool knows older files by their names: a number, or a date that begins with the year and has every part in full, behind the log's name or before its ending
+(README, "Rotation"). By its ID it knows the file that was read last under any name: when that has another form, or a file that came since looks like one under such a name, it stops before anything of
+the next file goes on record. After a rotation that the owner's tool didn't watch, it takes a file for the log's next one, or leaves it out as one on record, only
 when the files at hand allow one reading: every file on record is there, or the one that was read last is, its entries are the recorded ones, and the others follow it in the order that their
 names or their times give. When two readings are possible, for example because a new file says exactly what an older one says, nothing is sent and the owner is asked,
-with one command for each reading. Entries that the log says more than once, such as a first line that every file has, don't show which file is the one that was read last. A file that the owner names and that is on record already changes nothing. A file and its packed copy beside it are one file. A
+with one command for each reading. Entries that the log says more than once, such as a first line that every file has, don't show which file is the one that was read last. When nothing else does, nothing is sent and no answer is asked for: only a new log goes on. A file that the owner names and that is on record already changes nothing. A file and its packed copy beside it are one file. A
 file's time can be cut to a millisecond, a second or two seconds, so times that close count as equal. A file whose time shows that it was written after the record was isn't
 taken for one on record without asking, also when the oldest files are gone.
 

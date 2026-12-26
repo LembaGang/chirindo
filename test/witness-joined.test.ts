@@ -319,7 +319,7 @@ describe("what `check` says", () => {
     add(2, 4);
     await run([log]);
     expect(await run(["check", log])).toMatchObject({
-      code: 11, first: "SHORTER: entries 4 to 5 are unchanged. Entries 1 to 3 are not in the files you gave.",
+      code: 11, first: "SHORTER: entries 4 to 5 are unchanged. Entries 1 to 3 are not in the files you gave. If these are all of the log's files, those entries were changed or taken out, and the owner has to explain it.",
       err: expect.stringMatching(/All of it: chirindo witness check .*agent\.log\.1 .*agent\.log /),
     });
     writeFileSync(log, readFileSync(log, "utf8").replace("5.00", "6.00"));

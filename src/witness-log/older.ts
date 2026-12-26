@@ -1,5 +1,5 @@
 import { relative } from "node:path";
-import { Counted, MAX_ENTRIES, TooMuch, later, rotatedFiles, someOf, surelyOurs, type Entries, type Rotated } from "./files.js";
+import { Counted, MAX_ENTRIES, TooMuch, later, rotatedFiles, someOf, type Entries, type Rotated } from "./files.js";
 import { pause } from "./limit.js";
 import { byAge } from "./rotation.js";
 import { TooLong, hasState, loadIdentity, readPlace, realPath, startsOf, stateDirFor, type Identity } from "./state.js";
@@ -134,11 +134,10 @@ export async function olderParts(path: string, how: Reading = { limits: false, a
   const missing = parts.filter((p, i) => p.to > p.from && !out.has(i)).length;
   // Those that came after the last one on record.
   const last = out.get(newest.to > newest.from ? parts.length : parts.length - 1)?.f;
-  const hows = new Set(found.map((x) => x.f.name.how));
   const apart = new Set(place.apart.map((r) => r.id));
   const others: string[] = [];
   for (const { f } of all) {
-    if (apart.has(f.id) || !(surelyOurs(f) || hows.has(f.name.how))) continue;
+    if (apart.has(f.id)) continue;
     if (last !== undefined && later(f, last)) found.push({ f, late: false });
     else others.push(f.path);
   }

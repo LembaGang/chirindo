@@ -231,9 +231,26 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
     for (let i = 0; r.code === 2 && !waits() && i < 3; i++) {
       told.asked++;
       const a = answer(r.out);
+      const again = /^NOT DONE: ((?:"[^"]+"(?:, )?)+) says? nothing but what is on record already/m.exec(r.out)?.[1];
+      if (a === null && again !== undefined) {
+        const those = [...again.matchAll(/"([^"]+)"/g)].map((m) => join(dir, m[1]!));
+        // A newer one that says the same: only a new log goes on.
+        if (repeats === "never" && !those.every((f) => old.slice(0, looked).map(plain).includes(plain(f)))) return `named as on record, and it isn't: ${r.out}`;
+        if (!those.every((f) => old.slice(0, looked).map(plain).includes(plain(f)))) return (told.ended = true), "ended";
+        did.push(`moved away: ${those.map((f) => basename(f)).join()}`);
+        for (const f of those) {
+          const to = join(mkdtempSync(join(root, "away-")), basename(f));
+          renameSync(f, to);
+          aside.push([to, f]);
+        }
+        r = await run([log]);
+        continue;
+      }
       if (a === null) {
         // Files that say the same, and the older ones deleted: only a new log goes on.
-        return gone > 0 && /can't be told apart .* this record can't go on/.test(r.out) ? ((told.ended = true), "ended") : `no true answer in: ${r.out}`;
+        const last = old[looked]; // the one that was read last
+        const there = last !== undefined && existsSync(plain(last)); // under its own ID
+        return repeats !== "never" && !there && /and no answer is asked for/.test(r.out) ? ((told.ended = true), "ended") : `no true answer in: ${r.out}`;
       }
       did.push(`asked, answered ${a.command.replaceAll(dir, "").replace("chirindo witness ", "")}${a.away.length > 0 ? ` without ${a.away.map((f) => basename(f)).join()}` : ""}`);
       for (const f of a.away) {

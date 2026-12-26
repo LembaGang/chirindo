@@ -422,7 +422,7 @@ describe("what is said", () => {
     writeFileSync(`${r.paths[2]!}.witness`, jsonl([...proofRows(r.l, w.rows as WitnessReceipt[]), fileLine(r.l.tree, 6, "agent.log")]));
     const [, b, c] = r.paths as [string, string, string];
     const a = await run(["check", b, c], { id: r.l.id });
-    expect(a).toMatchObject({ code: 11, first: "SHORTER: entries 6 to 9 are unchanged. Entries 1 to 5 are not in the files you gave. 2 entries after 9 NOT COVERED." });
+    expect(a).toMatchObject({ code: 11, first: "SHORTER: entries 6 to 9 are unchanged. Entries 1 to 5 are not in the files you gave. If these are all of the log's files, those entries were changed or taken out, and the owner has to explain it. 2 entries after 9 NOT COVERED." });
     expect(a.out).not.toContain("oldest first, so:");
     expect(await run(["check", b, c], { id: r.l.id, from: "6" })).toMatchObject({ code: 5 });
     const back = await run(["check", c, b], { id: r.l.id });

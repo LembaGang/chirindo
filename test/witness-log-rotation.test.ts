@@ -199,7 +199,7 @@ describe("rotation", () => {
       const l = await open(); // sed -i.bak, emacs
       renameSync(log, join(dir, backup));
       writeFileSync(log, "one\nTWO\nthree\nfour\n");
-      expect(() => l.readNew(0)).toThrow(/CHANGED: from entry 2/);
+      expect(() => l.readNew(0)).toThrow(/^NOT DONE: the log was rotated to "agent\.log(\.bak|~)", .* If the log was edited instead, and "agent\.log(\.bak|~)" is what it was before, put that back in its place\./);
       l.close();
       renameSync(join(dir, backup), log);
     }
@@ -298,18 +298,22 @@ describe("rotation", () => {
     writeFileSync(log, "a\nb\n");
     await run([log]);
     const id = (await run(["id", log])).out.trim();
-    // Numbered inside the name, so agent-2.log may be another agent's.
-    renameSync(log, join(dir, "agent-1.log"));
-    writeFileSync(join(dir, "agent-2.log"), "x\n");
-    later(join(dir, "agent-2.log"), 50);
+    // Numbered inside the name, so agent.2.log may be another agent's.
+    renameSync(log, join(dir, "agent.1.log"));
+    writeFileSync(join(dir, "agent.2.log"), "x\n");
+    later(join(dir, "agent.2.log"), 50);
     writeFileSync(log, "c\n");
     const r = await run([log]);
     expect(r).toMatchObject({ code: 2, out: "" });
-    expect(r.err).toMatch(/^NOT DONE: the log was rotated .* while nothing watched it, and it isn't certain which files belong to it: "agent-2\.log", "agent-1\.log"\./);
-    expect(r.err).toContain(`--rotated ${join(dir, "agent-1.log")}`);
+    expect(r.err).toMatch(/^NOT DONE: the log was rotated .* while nothing watched it, and it isn't certain which files belong to it: "agent\.2\.log", "agent\.1\.log"\./);
+    expect(r.err).toContain(`--rotated ${join(dir, "agent.1.log")}`);
     expect(w.rows.length).toBe(before + 1);
-    expect((await run([log], {}, [join(dir, "agent-1.log")])).out).toContain("WITNESSED: 3 entries");
-    expect((await run(["check", join(dir, "agent-1.log"), log], { id })).code).toBe(0);
+    // By its ID the first one is the log's, so its rotation would write over another log's agent.2.log.
+    expect(r.err).not.toContain("give it its own record");
+    expect((await run([log], {}, [join(dir, "agent.1.log")])).err).toMatch(/^NOT DONE: "agent\.2\.log" came in between and wasn't named\..* If it isn't part of the log, move it to another folder first\. Nothing was sent\./);
+    renameSync(join(dir, "agent.2.log"), join(mkdtempSync(join(root, "t-")), "agent.2.log"));
+    expect((await run([log])).out).toContain("WITNESSED: 3 entries");
+    expect((await run(["check", join(dir, "agent.1.log"), log], { id })).code).toBe(0);
   });
   it("after a gap two files that both begin like the log are both named", async () => {
     writeFileSync(log, "service started\n");
@@ -320,10 +324,10 @@ describe("rotation", () => {
     writeFileSync(log, "service started\ntuesday\n");
     expect((await run([log])).err).toContain('"agent.log.2.gz", "agent.log.1.gz"');
     expect(w.rows.at(-1)!["count"]).toBe("1");
-    // One alone can be the one that was read last, or came after it and begins the same.
+    // One alone can be the one that was read last, or came after it and begins the same: no answer is taken either.
     rmSync(log + ".2.gz");
-    expect((await run([log])).err).toContain("don't run that: that line of the next one would be missing from the record");
-    expect((await run([log], { rotated: log + ".1.gz" })).out).toContain("WITNESSED: 4 entries");
+    for (const rotated of [[], [log + ".1.gz"]]) expect(await run([log], {}, rotated)).toMatchObject({ code: 2, err: expect.stringMatching(/begins with the same line, and so can a newer file\..* no answer is asked for/) });
+    expect(w.rows.at(-1)!["count"]).toBe("1");
   });
   it("a log that was empty when it was last seen asks about a file that was written and rotated since", async () => {
     writeFileSync(log, "");
@@ -335,20 +339,20 @@ describe("rotation", () => {
     renameSync(`${log}.new`, log);
     expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining('which files belong to it: "agent.log.1".') });
   });
-  it("emptied in place beside two copies that begin like it: it asks which one it was", async () => {
+  it("emptied in place beside two copies that begin like it: no answer is asked for that could be the wrong one", async () => {
     writeFileSync(log, "a\nb\n");
     const l = await LogWriter.open({ path: log, witness: w.opts });
     try {
       writeFileSync(`${log}.1`, "a\nb\nc\n");
       writeFileSync(`${log}.2`, "a\nb\nd\n");
       writeFileSync(log, "");
-      expect(() => l.readNew(0)).toThrow(/isn't certain which files belong to it: "agent\.log\.\d", "agent\.log\.\d"\./);
+      expect(() => l.readNew(0)).toThrow(/^NOT DONE: the log's file was emptied or cut, and nothing shows for certain which file holds what it said\. .*"agent\.log\.\d", "agent\.log\.\d".* no answer is asked for/);
       expect(l.tree.size).toBe(2);
     } finally {
       l.close();
     }
   });
-  it("older files that are on record already are no question", async () => {
+  it("older files that are on record already, all of them made again: no answer is asked for that could be wrong", async () => {
     writeFileSync(log, "service started\n");
     const l = await open();
     for (let i = 0; i < 3; i++) {
@@ -369,9 +373,10 @@ describe("rotation", () => {
     appendFileSync(log, "more\n");
     // By times after the record the newest could be the file read last, with the oldest one deleted.
     for (let k = 1; k <= 3; k++) later(`${log}.${k}.gz`, k * 10);
-    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining(process.platform === "darwin" ? "If one of them isn't part of the log, move it to another folder" : "If nothing was rotated") });
+    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringContaining("no answer is asked for") });
     for (let k = 1; k <= 3; k++) later(`${log}.${k}.gz`, -k * 1_000);
-    expect((await run([log])).out).toContain("WITNESSED: 5 entries");
+    // Every file has another ID and another time than before, and says the same.
+    expect(await run([log])).toMatchObject({ code: 2, err: expect.stringMatching(/^NOT DONE: .* no answer is asked for/) });
   });
   it("an entry changed in a file after it was rotated, before its receipt, is refused", async () => {
     writeFileSync(log, "one\ntwo\n");
@@ -668,6 +673,7 @@ describe("which files belong to a log, after a gap", () => {
       return Math.floor((((t ^ (t >>> 14)) >>> 0) / 2 ** 32) * n);
     };
     let asked = 0;
+    let ended = 0;
     for (let q = 0; q < 60; q++) {
       dir = mkdtempSync(join(root, "t-"));
       log = join(dir, "agent.log");
@@ -694,10 +700,16 @@ describe("which files belong to a log, after a gap", () => {
         // Moved, with nothing rotated since the last look: that answer.
         const away = turned ? undefined : /^If nothing was rotated, .*: move (.*) to another folder/m.exec(r.err)?.[1]!.split(", ").map((f) => JSON.parse(f) as string);
         if (r.code === 2) asked++, did.push("asked");
+        // Only a new log goes on: the content says the same again and again, and every file has another ID now.
+        if (same && /no answer is asked for/.test(r.err) && (did.includes("move") || did.includes("gzip"))) {
+          ended++;
+          break;
+        }
         if (away !== undefined) {
-          for (const f of away) renameSync(join(dir, f), join(dir, `${f}.away`));
+          const to = mkdtempSync(join(root, "away-"));
+          for (const f of away) renameSync(join(dir, f), join(to, f));
           r = await run([log]);
-          for (const f of away) renameSync(join(dir, `${f}.away`), join(dir, f));
+          for (const f of away) renameSync(join(to, f), join(dir, f));
         } else if (r.code === 2) r = await run([log], {}, said(r.err)[0]);
         turned = false;
         expect(r, did.join("; ")).toMatchObject({ code: 0 });
@@ -706,5 +718,7 @@ describe("which files belong to a log, after a gap", () => {
       }
     }
     expect(asked).toBeGreaterThan(0);
+    expect(ended).toBeLessThan(15);
+    console.log(`of 60 logs ${ended} had to go on in a new one`);
   }, 60_000);
 });

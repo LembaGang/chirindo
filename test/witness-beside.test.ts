@@ -134,7 +134,7 @@ describe("an older file of an honest log is missing among those given, and no ID
     try {
       const a = await run(["check", ...paths]);
       expect(existsSync(join(dir, "agent.log.2"))).toBe(true);
-      expect(a, a.out).toMatchObject({ code: 11, first: "SHORTER: entries 4 to 7 are unchanged. Entries 1 to 3 are not in the files you gave. 4 entries after 7 NOT COVERED." });
+      expect(a, a.out).toMatchObject({ code: 11, first: "SHORTER: entries 4 to 7 are unchanged. Entries 1 to 3 are not in the files you gave. If these are all of the log's files, those entries were changed or taken out, and the owner has to explain it. 4 entries after 7 NOT COVERED." });
     } finally {
       fs.openSync = open;
       syncBuiltinESMExports();

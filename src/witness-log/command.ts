@@ -9,7 +9,7 @@ import { GATE_VERSION } from "../version.js";
 import { batchesAfter, checkBatches, keptStatements } from "./batches.js";
 import { compareWithBitcoin } from "./bitcoin.js";
 import { checkFiles, checkSilence, flagsFor, tooMuchFor, unusable, witnessNamed, type FilesResult } from "./check.js";
-import { Counted, EntrySplitter, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
+import { Counted, EntrySplitter, FORMS, TooMuch, entriesOf, piecesOf, readLog, readOrdinary, rotatedFiles } from "./files.js";
 import { checkKeepers } from "./keepers.js";
 import { KnownWitness, keyUnknown } from "./known.js";
 import { LogWriter, NOT_RECORDED, NotNow, ONCE_MS, POLL_MS, Pump, Reopen, TakenOver, awayText, entryLine, explain, makeLog, needKey, openWitnessedLog, receiptFromDisk, sentence, withEntry } from "./log.js";
@@ -62,10 +62,10 @@ export const WITNESS_USAGE = `chirindo witness: an outside, signed receipt for e
   chirindo witness batches [<log>]           whether the witness's own record, which it ties to Bitcoin, is one unbroken chain [--json]
   chirindo witness mcp <log>                 the same as tools an agent can call (MCP, stdio)
 
-A log is any file with one entry per line that is only added to. A database table works through an export: examples/witness-postgres.
+A log is any file with one entry per line that is only added to. Put a time or a number into each entry. A database table works through an export: examples/witness-postgres.
 Beside agent.log stands agent.log.witness, its proof file: receipts, Bitcoin proofs and what is needed to compare entries with them. Hand the two over together, with the log ID.
 The folder .witness/ beside the log is private: it holds the log's keys. Back it up. Nobody else should get it.
-Several programs may use one log at once. Rotated logs (rename, not copy and empty) carry on by themselves, or with --rotated <older file>, once for each, oldest first. When it isn't certain which files belong to the log, it asks.
+Several programs may use one log at once. Rotated logs (rename, not copy and empty) carry on by themselves when the older files are named like ${FORMS("agent.log")}, or packed with gzip as well. Under another form of name the command stops and says what to do. When it isn't certain which files belong to the log, it asks, and --rotated <older file> says it, once for each, oldest first. Keep the older files: a check needs them all.
 What is sent to the witness: a count, one hash, an id, a time, a public key and a signature; from the second receipt on also a few hashes that show that the log only grew; and, as with any request, your network address. Never the log. --bitcoin also asks two block explorers.
 With an Evidence plan, set its key in the environment: CHIRINDO_WITNESS_ACCOUNT_KEY=ho_live_... It goes only to Headless Oracle's address, or to a witness you name.
 What it can't show: an action, or a whole run, that was never logged. Compare the numbers with a second source, such as your payment provider's list or your scheduler's. Nor that an entry is true: its times and names are its writer's word.
