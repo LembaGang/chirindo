@@ -236,7 +236,7 @@ export function makeAgain(path: string, last: Place, notice: (text: string) => v
     return want.length > 0 && atOnce(startsWith(f.path, want, (e) => e)) !== null;
   };
   if (existsSync(path)) return;
-  if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) throw new Stuck(EXIT.usage, `${awayText(path)} If it was moved away or deleted, put it back and run this again.`, path);
+  if (!rotatedFiles(path).some((f) => surelyOurs(f) && (f.id === last.file || saysTheLast(f)))) throw last.file === null ? new WitnessLogError(EXIT.usage, awayText(path)) : new Stuck(EXIT.usage, `${awayText(path)} If it was moved away or deleted, put it back and run this again.`, path);
   makeLog(path);
   notice(`${quoted(path)} wasn't there: the log was rotated, and no new file had been made. An empty one was made, for the same user as the older one.`);
 }
@@ -763,7 +763,7 @@ export class LogWriter {
     const { copies } = beside;
     if (r.fresh.length === 0 && seg.length > 0 && copies.length > 0) this.onNotice(`${copies.map((f) => quoted(basename(f.path))).join(", ")} came since the last run and says what the log's newest file begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
     if (r.fresh.length === 0) return yield* this.add(now.slice(seg.length));
-    if (!r.byId && (seg.length === 0 || this.looksEdited(now))) this.unsure(beside, readings, now);
+    if (r.gone === true || (!r.byId && (seg.length === 0 || this.looksEdited(now)))) this.unsure(beside, readings, now);
     // Those that came between were seen, or packed since: as many as aren't there any more.
     const strange = r.fresh.slice(1).filter((f) => !this.place.next.includes(f.id));
     if (strange.length > this.packed(beside.files).length || strange.some((f) => !f.path.endsWith(".gz"))) this.unsure(beside, readings, now);
@@ -832,7 +832,7 @@ export class LogWriter {
     const known = named.filter((f) => (own.includes(f) ? beside.entries({ path: f })!.length === lengthOf(beside.recordOf(f)!) : paths.indexOf(f) < (n ?? 0)));
     if (known.length > 0 && n !== undefined) this.onNotice(`${known.map((f) => quoted(basename(f))).join(", ")} ${known.length === 1 ? "is" : "are"} on record already, and nothing was added from ${known.length === 1 ? "it" : "them"}.`);
     for (const f of files) this.asNew.add(f.id);
-    if (fresh.length > 0) return yield* this.goOnWith(fresh, now, last);
+    if (fresh.length > 0) return yield* this.goOnWith(fresh, now, last, agreed?.gone);
     if (this.same(now) < this.segment.length) this.differs(now);
     yield* this.add(now.slice(this.segment.length));
   }
@@ -868,7 +868,7 @@ export class LogWriter {
     }
     const lines = readings.map((r) => {
       if (r.fresh.length === 0) return `If nothing was rotated, and the log was only moved, copied or saved anew: move ${list(fresh)} to another folder, not one beside the log, and run: ${log}`;
-      const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${this.place.start + 1} on`;
+      const those = `${r.fresh.map((f) => quoted(shown(f.path))).join(", then ")} ${r.fresh.length === 1 ? "holds" : "hold"} the log's entries from number ${(r.gone === true ? this.tree.size : this.place.start) + 1} on`;
       return `If ${those}: ${command(r) ?? "nothing here tells that from what is on record, so it can only go on in a new log."}`;
     });
     throw new Stuck(EXIT.usage, `${head} Run once what is true. A wrong answer can't be taken back, so ask somebody who knows if you don't:\n${lines.join("\n")}\n${foreign}`, this.path);
@@ -891,7 +891,11 @@ export class LogWriter {
 
   // Takes in the rest of these files, the first of which was being read, and then the
   // current file as a new one. `last`: up to the first one that a program still has open, and stays there.
-  private *goOnWith(files: readonly string[], now: Entries, last: boolean): Work<void> {
+  private *goOnWith(files: readonly string[], now: Entries, last: boolean, gone = false): Work<void> {
+    if (gone) {
+      this.place.read.push({ id: this.place.file!, time: this.place.written ?? "0", size: 0, from: this.place.start, to: this.tree.size });
+      this.place.start = this.tree.size;
+    }
     let left = this.segment.length;
     const here = this.id;
     const was = this.place.file;

@@ -155,6 +155,22 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
   });
 });
 
+it("the file read last was deleted before anybody looked: the ones after it are asked about, and go on record", async () => {
+  const log = fresh();
+  writeFileSync(log, "one\n");
+  await run([log]);
+  const id = await idOf(log);
+  await pause();
+  rotate(log, "two\n");
+  rotate(log, "three\n");
+  renameSync(`${log}.2`, `${log}-deleted`);
+  const r = await run([log]);
+  expect(r).toMatchObject({ code: 2, text: expect.stringContaining(`once: chirindo witness ${log} --rotated ${log}.1`) });
+  expect((await run([log], [`${log}.1`])).text).toContain("WITNESSED: 3 entries");
+  renameSync(`${log}-deleted`, `${log}.2`);
+  await checks(id, `${log}.2`, `${log}.1`, log);
+});
+
 describe("the private folder comes back from a backup, and the log goes on", () => {
   it("also when the oldest file was deleted meanwhile (h2)", async () => {
     const log = fresh();

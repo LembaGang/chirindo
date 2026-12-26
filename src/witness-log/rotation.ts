@@ -37,6 +37,7 @@ export interface Reading {
   // on record.
   files: Rotated[];
   byId: boolean; // the first one is known to be the file read last, whatever it says
+  gone?: boolean; // the file read last isn't here any more, and the first one came after it
 }
 
 // What a file holds that isn't on record.
@@ -301,6 +302,13 @@ export class Beside {
           const { left } = this.explain(fresh, older);
           all.push({ fresh, files: [x, ...after.filter((f) => fresh.includes(f) || (f.size === 0 && !this.own.has(f)))], byId: x === last, left, sure: (x === last || older.some((f) => this.held.has(this.own.get(f)!)) || x.name.number < 0 || files.length === 1) && left.every((l) => older.includes(l.file)) });
         }
+      }
+    }
+    // Deleted, before anybody saw the files that came after it.
+    if (all.length === 0 && !this.goesOn && last === undefined && this.on.since > 0n && this.open.some((f) => this.ours.has(this.family(f)))) {
+      for (const [name, up] of this.families) {
+        const fresh = up.filter((f) => this.open.includes(f));
+        if (this.ours.has(name) && fresh.length > 0 && fresh.every(this.isNew)) all.push({ fresh, files: fresh, byId: false, gone: true, left: this.explain(fresh).left, sure: false });
       }
     }
     const clean = all.filter((r) => r.left.every((l) => l.after > 0));

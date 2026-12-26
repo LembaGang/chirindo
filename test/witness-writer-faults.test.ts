@@ -273,10 +273,11 @@ describe("rotated, and no new file made", () => {
     await run([log]);
     renameSync(log, `${log}.moved`);
     writeFileSync(`${log}.1`, "another\n");
-    for (const args of [[log], ["successor", log, `${log}-b`], ["evidence", log]]) {
+    for (const args of [[log], ["evidence", log]]) {
       expect(await run(args)).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: there is no file "[^"]*agent\.log"\. Nothing was sent\. "agent\.log\.1" is there\. If that is the log, rotated a moment ago, start the program that writes it, or make an empty file/) });
       expect(existsSync(log)).toBe(false);
     }
+    expect(await run(["successor", log, `${log}-b`])).toMatchObject({ code: 5, text: expect.stringMatching(/NOT CLOSED: .*What was wrong: NOT DONE: there is no file "[^"]*agent\.log"\.\n/) });
     expect(await run([fresh()])).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: there is no file "[^"]*agent\.log"\. Nothing was sent\.\n$/) });
   });
 });
