@@ -656,14 +656,16 @@ export class LogWriter {
     const lists = older.length > 0 ? [older] : [[], ...up.flatMap((l) => [l, [...l].reverse(), ...l.map((_, i) => l.slice(i))])];
     const tried = new Set<string>();
     let alone: LogTree | undefined;
-    // Where somebody names every older file, entry 1 is in the first of these.
-    const heads = [...new Set([start, ...startsOf(this.place).reverse(), 0])];
+    // Where somebody names every older file, entry 1 is in the first of these. And the file read last may be gone,
+    // with all that it said kept: then the receipts of what came after it have to show that.
+    const end = this.tree.size;
+    const heads = [...new Set([start, ...startsOf(this.place).reverse(), 0, ...(receipts.some((r) => countOf(r) > end) ? [end] : [])])];
     let fit: { right: HashList; to: number; read: ReadFile[] } | undefined;
-    for (const at of older.length > 0 ? heads.reverse() : heads) {
+    for (const at of older.length > 0 ? [0, ...heads.filter((h) => h > 0)] : heads) {
       if (at > 0 && fit !== undefined && older.length > 0) break;
       for (const files of lists) {
         const all = new Entries(kept.slice(0, at).bytes);
-        if (at > 0 && !(files[0] === undefined ? now : readable(files[0])).slice(0, 1).bytes.equals(kept.slice(at, at + 1).bytes)) continue;
+        if (at > 0 && at < end && !(files[0] === undefined ? now : readable(files[0])).slice(0, 1).bytes.equals(kept.slice(at, at + 1).bytes)) continue;
         const what = JSON.stringify([at, files]);
         if (tried.has(what)) continue;
         tried.add(what);
@@ -686,7 +688,7 @@ export class LogWriter {
         }
         // The receipts say nothing of what comes after them: in a log that repeats itself more can fit.
         if (fit !== undefined && !fit.right.bytes.equals(right.bytes)) this.uncertain();
-        fit ??= { right, to, read: [...read.filter((r) => r.to <= at), ...ended] };
+        fit ??= { right, to, read: [...read.filter((r) => r.to <= at), ...(at === end && end > start ? [{ id: this.place.file ?? "0.0", time: this.place.written ?? "0", size: 0, from: start, to: end }] : []), ...ended] };
       }
     }
     if (fit !== undefined) {
@@ -1142,7 +1144,7 @@ export class LogWriter {
     const beside = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== st.ino), fresh, st);
     const r = beside.cameBack();
     const part = r ?? newest(this.place.read, (x) => x.to > x.from)!;
-    if (r === undefined || this.seen.has(part.id) || (r === null && this.asNew.has(fileId(st)))) return fresh;
+    if (r === undefined || (this.seen.has(part.id) && part.id !== fileId(st)) || (r === null && this.asNew.has(fileId(st)))) return fresh;
     const says = `${quoted(rotatedFiles(this.path).find((f) => f.ino === st.ino)?.path ?? this.path)} begins with what is on record as ${part.to - part.from === 1 ? `entry ${part.to}` : `entries ${part.from + 1} to ${part.to}`}, and the file that held ${part.to - part.from === 1 ? "it" : "these"} isn't there any more`;
     if (r === null) throw new Stuck(EXIT.usage, `NOT DONE: ${says}. It can be that file again, or a new one that begins the same, and nothing here shows which. Nothing was sent. If you have the older file, put it back beside this one and run this again.`, this.path);
     const on = this.tree.contents(r.from);
