@@ -172,6 +172,8 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
     return moved;
   };
 
+  // Where lines repeat, an answer can say the right number of lines and still be false: which file was read last tells.
+  let readLast: Part | undefined;
   // The true one of the answers: the files that it names say just what the log says beyond what is on record.
   const trueAnswer = (text: string): { rotated: string[]; move: string[] } | undefined => {
     const from = Number(/entries from number (\d+) on/.exec(text)?.[1] ?? 0) - 1;
@@ -189,6 +191,8 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
       const rotated = command.split(" --rotated ").slice(1);
       const aside = names_(/: move (.*?) to another folder/.exec(l)?.[1]);
       const says = [...rotated, log].flatMap(linesOf).join("\n");
+      const goesOn = text.includes("Don't run that if") || l.startsWith("If nothing was rotated") || Number(/entries from number (\d+) on/.exec(l)?.[1] ?? Infinity) <= onRecord().length / 32;
+      if (repeats !== "never" && goesOn && readLast !== undefined && !tails.some((t) => t[0] === readLast && t.flatMap((p) => linesOf(p.path)).join("\n") === says)) continue;
       const tail = tails.find((t) => t.flatMap((p) => linesOf(p.path)).join("\n") === says);
       if (tail !== undefined && !aside.some((f) => tail.some((p) => p.path === f && linesOf(f).length > 0 && !rotated.some((r) => textOf(r) === textOf(f))))) return { rotated, move: aside };
     }
@@ -225,6 +229,7 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
       const all = hashes(truth());
       if (r.code === 0) {
         // Of a file that is gone nothing is left to compare it with.
+        readLast = now();
         if (kept.equals(all)) for (const p of parts) p.rec = linesOf(p.path).length;
         else if (odd.has("older private folder") && parts.some((p) => p.gone) && repeats !== "never") return void ((life.ended = "an older private folder, a file that is gone, and lines that repeat"), wrongEnd());
         else wrong(`0 was said, with ${kept.length / 32} entries on record and ${all.length / 32} lines in the files`, r.text);
@@ -358,6 +363,7 @@ export async function oneLife(seed: number, w: Witness, root: string): Promise<L
         ensure();
         const r = await run(["record", log, text]);
         did.push(`record ${r.code}`);
+        if (r.code === 0) readLast = now();
         if (truth().some((l) => l.includes(text.slice(1))) === /NOT RECORDED/.test(r.text)) wrong("what record says of the entry isn't so", r.text);
       }
     }

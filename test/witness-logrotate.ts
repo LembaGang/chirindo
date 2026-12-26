@@ -57,7 +57,8 @@ export async function rotated(s: Settings, w: { url: string; publicKeyHex: strin
   const turn = (): void => {
     if (s.names.startsWith("dateext")) while (second() <= turned) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); // its names are a second apart
     execFileSync(logrotate!, ["-f", "-s", join(base, "state"), conf], { env, stdio: "pipe" });
-    turned = second();
+    // Its own clock can be a tick ahead of the disk's: its newest name counts too.
+    turned = Math.max(second(), ...[dir, join(dir, "old")].flatMap((d) => readdirSync(d)).map((f) => Number(/-(\d{10})/.exec(f)?.[1] ?? 0)));
   };
   const older = (): string[] => {
     const at = existsSync(join(dir, "old")) && s.names === "olddir old" ? join(dir, "old") : dir;
