@@ -555,4 +555,24 @@ describe("a file that says nothing but what is on record is never offered as a n
       }
       expect((await run(["check", log], { id: await idOf(log) })).code).toBe(0);
     });
+  it("the file read last was deleted, and only an empty one with a name of another form came since: no change is said", async () => {
+    const l = life();
+    l.add(2);
+    await run([l.log]);
+    await pause();
+    rmSync(l.log);
+    writeFileSync(join(dirname(l.log), "agent-2.log"), "");
+    l.add(1);
+    expect(await run([l.log])).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: "agent-2\.log" came since the last run and looks like a file that the log was rotated to/) });
+  });
+  it("numbers are compared also where a line ends with CR and LF", async () => {
+    const l = life();
+    writeFileSync(l.log, '{"n":1}\r\n');
+    await run([l.log]);
+    await pause();
+    writeFileSync(`${l.log}.1.gz`, gzipSync(readFileSync(l.log)));
+    rmSync(l.log);
+    writeFileSync(l.log, '{"n":2}\n');
+    expect(await run([l.log])).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 2 entries") });
+  });
 });

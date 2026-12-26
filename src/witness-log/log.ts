@@ -778,6 +778,8 @@ export class LogWriter {
       this.unexplained(beside);
       const last = beside.theLast;
       if (last !== undefined && this.place.file !== this.id) throw new Stuck(EXIT.usage, `NOT DONE: ${quoted(this.shown(last.path))} is the file that was read last, and nothing here shows how the log goes on from it. Nothing was sent. Name it and every file that came after it, oldest first, each with --rotated.`, this.path);
+      // Nothing of that one is on record, so nothing can have been changed.
+      if (this.segment.length === 0) throw new Stuck(EXIT.usage, `NOT DONE: the file that was read last held no entry yet, and nothing here shows what came after it. Nothing was sent. Name every older file that holds entries from number ${this.tree.size + 1} on, oldest first, each with --rotated.`, this.path);
       const deleted = this.place.file !== this.id && !this.looksEdited(now) && !beside.files.some((f) => f.id === this.place.file);
       this.differs(now, deleted ? `${ALL_DELETED(this.place.start + 1, this.tree.size)} ` : "");
     }
@@ -911,7 +913,8 @@ export class LogWriter {
     // One without a number, such as agent.log.old.gz, is known by how it begins.
     const begins = (f: Stray): boolean => this.segment.length > 0 && readable(f.path).sameUpTo(this.segment) > 0;
     const may = (f: Stray): boolean => (was === undefined && !lost ? resembles(this.path, f, "year") : resembles(this.path, f, "number") || (resembles(this.path, f, "any") && begins(f)));
-    const strays = all.filter((f) => isLast(f) || (f.size > 0 && isNew(f) && may(f))).sort((a, b) => (a.mtime < b.mtime ? -1 : a.mtime > b.mtime ? 1 : 0));
+    // An empty one can show, too, that the log was rotated since, when the file read last is gone.
+    const strays = all.filter((f) => isLast(f) || ((f.size > 0 || lost) && isNew(f) && may(f))).sort((a, b) => (a.mtime < b.mtime ? -1 : a.mtime > b.mtime ? 1 : 0));
     if (strays.length === 0) return;
     const names = strays.map((f) => quoted(this.shown(f.path)));
     const edited = was !== undefined && this.segment.length > 0 && this.looksEdited(now) ? ` If the log was edited instead, and ${quoted(this.shown(was.path))} is what it was before, put that back in its place.` : "";

@@ -734,7 +734,7 @@ function firstPart(path: string): Buffer {
 // The first lines of a file as text, without empty ones. None of a file that can't be read.
 export function firstLines(path: string): string[] {
   try {
-    return firstPart(path).toString("latin1").split("\n").filter((l) => l.trim() !== "");
+    return firstPart(path).toString("latin1").split("\n").map((l) => l.trim()).filter((l) => l !== "");
   } catch {
     return [];
   }
