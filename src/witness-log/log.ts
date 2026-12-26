@@ -777,7 +777,7 @@ export class LogWriter {
     const { size } = this.tree;
     const now: Newest = { id: fileId(st), time: st.mtimeNs, entries };
     const own = rotatedFiles(this.path).find((f) => f.ino === st.ino);
-    return new Beside({ ...this.place, size, since: BigInt(this.place.since), contents: (from, to) => this.tree.contents(from, to) }, own === undefined ? files : [...files, own], now);
+    return new Beside({ ...this.place, path: this.path, size, since: BigInt(this.place.since), contents: (from, to) => this.tree.contents(from, to) }, own === undefined ? files : [...files, own], now);
   }
 
   // Refuses files with --rotated that can't be meant.
