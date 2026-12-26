@@ -217,7 +217,7 @@ export class Beside {
   // Whether nobody can have said this again: one of these entries, from number `from` on, stands no more than
   // `most` times in the record, in `rest` of the file at the log's path and in the others that nothing explains,
   // but for `self` and copies of that one.
-  private tells(e: HashList, { self, most = 1, from = 0, rest = this.rest }: { self?: Rotated; most?: number; from?: number; rest?: HashList } = {}): boolean {
+  private tells(e: HashList, { self, most = 1, from = 0, rest = this.rest }: { self?: Rotated; most?: number; from?: number; rest?: HashList | readonly HashList[] } = {}): boolean {
     const times = new Map<string, number>();
     for (let i = from; i < e.length; i++) times.set(e.at(i).toString("latin1"), 0);
     const count = (l: HashList): void => {
@@ -228,7 +228,7 @@ export class Beside {
       }
     };
     count(this.on.contents(0, this.on.size));
-    count(rest);
+    for (const l of [rest].flat() as readonly HashList[]) count(l);
     for (const f of this.open ?? this.files) if (f !== self && !this.own.has(f) && !beginsWith(this.now.entries, this.entries(f) ?? new HashList())) count(this.entries(f) ?? new HashList());
     return [...times.values()].some((n) => n <= most);
   }
@@ -354,11 +354,14 @@ export class Beside {
     // Deleted, before anybody saw the files that came after it.
     // One that came after it can be empty, packed too: then that is what tells of the rotation.
     const came = (f: Rotated): boolean => this.open.includes(f) || (this.now.id !== this.on.file && this.entries(f)?.length === 0 && !this.own.has(f) && !this.apart.has(f) && bornAt(f.id) >= this.on.since);
-    if (all.length === 0 && !this.goesOn && last === undefined && this.on.since > 0n) {
+    // The log can be a new one that begins the same. Empty files that came since show it, and else what it says must allow it.
+    const again = all.length === 1 && all[0]!.fresh.length === 0 && !this.atLast && this.current.length > 0;
+    const guess = again && this.guessed(all[0]!);
+    if ((again || (all.length === 0 && !this.goesOn)) && last === undefined && this.on.since > 0n) {
       const after = [...this.families].map(([name, up]) => ({ name, fresh: up.filter(came) })).filter(({ fresh }) => fresh.length > 0);
       // Before any rotation was seen, a name inside which a number stands doesn't say whose file it is: then it is asked.
       const ours = after.filter(({ name }) => this.ours.has(name));
-      for (const { fresh } of ours.length > 0 ? ours : after) if (fresh.every(this.isNew)) all.push({ fresh, files: fresh, byId: false, gone: true, unknown: ours.length === 0, left: this.explain(fresh).left, sure: false });
+      for (const { fresh } of ours.length > 0 ? ours : after) if (fresh.every(this.isNew) && (!again || guess || fresh.every((f) => this.entries(f)?.length === 0))) all.push({ fresh, files: fresh, byId: false, gone: true, unknown: ours.length === 0, left: this.explain(fresh).left, sure: false });
     }
     const clean = all.filter((r) => r.left.every((l) => l.after > 0));
     const some = clean.length > 0 ? clean : all.filter((r) => r.sure);
@@ -366,6 +369,19 @@ export class Beside {
     const says = (r: Reading): Buffer | undefined => (r.fresh.length === 1 ? this.entries(r.fresh[0]!)!.bytes : undefined);
     if (some.length > 1 && some.every((r) => says(r)?.equals(says(some[0]!) ?? Buffer.alloc(0)))) return [some.reduce((a, b) => (b.fresh[0]!.mtime > a.fresh[0]!.mtime ? b : a))];
     return some;
+  }
+
+  // Whether only entries that can have been said again tell that this reading goes on from the file read last: every
+  // one of them stands elsewhere too, and the file before it on record isn't there beside it. Then that file can be
+  // gone, and this one, which begins the same, came after it.
+  guessed({ fresh: [x], byId }: Reading): boolean {
+    if (byId || this.atLast || this.last !== undefined || this.current.length === 0 || this.on.since === 0n) return false;
+    const more = (e: HashList): HashList => e.slice(this.current.length);
+    if (this.tells(this.current, x === undefined ? { rest: more(this.now.entries) } : { self: x, rest: [this.now.entries, more(this.entries(x)!)] })) return false;
+    const before = (f: Rotated | undefined): boolean => f !== undefined && this.own.has(f) && lengthOf(this.own.get(f)!) > 0 && this.own.get(f)!.to === this.on.start;
+    if (x === undefined) return ![...this.own.keys()].some(before);
+    const up = this.families.get(this.family(x))!;
+    return ![up, [...up].reverse()].some((l) => before(l[l.indexOf(x) - 1]));
   }
 
   // How many of these files, which somebody named oldest first, are on record already, when `recordOf` says

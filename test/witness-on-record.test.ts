@@ -640,3 +640,81 @@ describe("the log is rotated and packed at once while a run reads it", () => {
     await checks(id, `${log}.1.gz`, log);
   });
 });
+
+describe("a log that says the same line again and again, rotated while nothing watched it", () => {
+  const OK = '{"event":"heartbeat"}\n';
+  const gzip = (f: string): void => void execFileSync("gzip", ["-1", f]);
+  const asks = async (log: string): Promise<string> => {
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/nothing was sent[^]*Don't run that if ".*" is a newer file[^]*only go on in a new log/) });
+    return r.text;
+  };
+
+  it("the file read last can be gone, and the next one begins the same: asked, and no line is passed over", async () => {
+    const log = fresh();
+    writeFileSync(log, OK.repeat(2));
+    await run([log]);
+    rotate(log, OK.repeat(3));
+    rotate(log, OK);
+    rmSync(`${log}.2`);
+    await asks(log);
+    const next = `${log.slice(0, -4)}-2.log`;
+    expect((await run(["successor", log, next])).code).toBe(5);
+    expect((await run(["record", next, "goes on"])).code).toBe(0);
+  });
+  it("it is there, packed, and got more lines: the printed answer works", async () => {
+    const log = fresh();
+    writeFileSync(log, OK.repeat(2));
+    await run([log]);
+    const id = await idOf(log);
+    appendFileSync(log, OK);
+    rotate(log, OK);
+    gzip(`${log}.1`);
+    expect(await asks(log)).toContain(`--rotated ${log}.1.gz`);
+    expect((await run([log], [`${log}.1.gz`])).code).toBe(0);
+    await all(log, 4);
+    await checks(id, `${log}.1.gz`, log);
+  });
+  it("the older file before it is there too: nothing is asked", async () => {
+    const log = fresh();
+    writeFileSync(log, OK);
+    await run([log]);
+    const id = await idOf(log);
+    rotate(log, OK.repeat(2));
+    expect((await run([log])).code).toBe(0);
+    appendFileSync(log, OK);
+    rotate(log, OK);
+    gzip(`${log}.1`);
+    await all(log, 5);
+    await checks(id, `${log}.2`, `${log}.1.gz`, log);
+  });
+  it("only empty files came between, and each file begins with the same line: asked, and the answer works", async () => {
+    const log = fresh();
+    writeFileSync(log, "service started\n");
+    await run([log]);
+    rotate(log);
+    rotate(log, "service started\none\n");
+    rmSync(`${log}.2`);
+    const { code, text } = await run([log]);
+    expect({ code, text }).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}.1`) });
+    expect((await run([log], [`${log}.1`])).code).toBe(0);
+    await all(log, 3);
+  });
+  it("no older file is there: it goes on, and says what that would mean for a new file", async () => {
+    const log = fresh();
+    writeFileSync(log, OK);
+    await run([log]);
+    rmSync(log);
+    writeFileSync(log, OK.repeat(2));
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(/begins with the same lines[^]*missing from the record/) });
+  });
+  it("one entry on record that nothing else says: nothing is asked", async () => {
+    const log = fresh();
+    writeFileSync(log, `${OK}one\n${OK}`);
+    await run([log]);
+    appendFileSync(log, OK);
+    rotate(log, OK);
+    gzip(`${log}.1`);
+    await all(log, 5);
+  });
+});
