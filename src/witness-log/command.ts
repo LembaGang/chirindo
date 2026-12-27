@@ -62,7 +62,7 @@ export const WITNESS_USAGE = `chirindo witness: an outside, signed receipt for e
   chirindo witness batches [<log>]           whether the witness's own record, which it ties to Bitcoin, is one unbroken chain [--json]
   chirindo witness mcp <log>                 the same as tools an agent can call (MCP, stdio)
 
-A log is any file with one entry per line that is only added to. Put a time or a number into each entry. A database table works through an export: examples/witness-postgres.
+A log is any file with one entry per line that is only added to. Put a time into each entry, or a number that never starts again. A database table works through an export: examples/witness-postgres.
 Beside agent.log stands agent.log.witness, its proof file: receipts, Bitcoin proofs and what is needed to compare entries with them. Hand the two over together, with the log ID.
 The folder .witness/ beside the log is private: it holds the log's keys. Back it up. Nobody else should get it.
 Several programs may use one log at once. Rotated logs (rename, not copy and empty) carry on by themselves when the older files are named like ${FORMS("agent.log")}, or packed with gzip as well. Under another form of name the command stops and says what to do. When it isn't certain which files belong to the log, it asks, and --rotated <older file> says it, once for each, oldest first. Keep the older files: a check needs them all.

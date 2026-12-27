@@ -117,7 +117,7 @@ export const MAX_ENTRY = 1 << 20;
 export { EntrySplitter } from "./files.js";
 
 const UNSORTED = "Nothing here shows whether the highest number is the oldest file or the newest, so look into them first.";
-const BEGINS_THE_SAME = "The log's file isn't the one that was read last, and begins with the same lines. It was taken for a copy of that one, such as after a move. If it is a new one, and the file before it was deleted, its first lines are missing from the record. Entries that differ, by a time or a number, avoid that.";
+const BEGINS_THE_SAME = "The log's file isn't the one that was read last, and begins with the same lines. It was taken for a copy of that one, such as after a move. If it is a new one, and the file before it was deleted, its first lines are missing from the record. A time in each entry, or a number that never starts again, avoids that.";
 
 // Whether `now` looks like the known entries edited: at least half of what it says, and at
 // least two things, were said before. Each counts once, since some lines repeat all day.
@@ -608,7 +608,7 @@ export class LogWriter {
       const at = statSync(this.path, { bigint: true, throwIfNoEntry: false });
       for (const { file, as } of beside.supposed) {
         const one = as.to - as.from === 1;
-        this.onNotice(`${quoted(this.shown(file.path))} was taken for the older file that is on record as ${one ? `entry ${as.to}` : `entries ${as.from + 1} to ${as.to}`}, because it begins with the same ${one ? "line" : `${as.to - as.from} lines`}. If that file was deleted instead, and this is a newer one that only begins with the same, ${one ? "its first line is" : "those lines are"} missing from the record. Entries that differ, by a time or a number, avoid that.`);
+        this.onNotice(`${quoted(this.shown(file.path))} was taken for the older file that is on record as ${one ? `entry ${as.to}` : `entries ${as.from + 1} to ${as.to}`}, because it begins with the same ${one ? "line" : `${as.to - as.from} lines`}. If that file was deleted instead, and this is a newer one that only begins with the same, ${one ? "its first line is" : "those lines are"} missing from the record. A time in each entry, or a number that never starts again, avoids that.`);
       }
       Object.assign(this.place, beside.settled(at === undefined || fileId(at) !== this.id));
       this.strange = beside.explain([]).left.some((l) => l.after === 0);
@@ -815,8 +815,9 @@ export class LogWriter {
     const guessed = beside.guessed(r);
     const { copies } = beside;
     if (r.fresh.length === 0 && seg.length > 0 && copies.length > 0) this.onNotice(`${copies.map((f) => quoted(basename(f.path))).join(", ")} came since the last run and says what the log's newest file begins with, so it was taken for a copy. If the log was copied and then emptied instead, lines are missing from its record now. Rotating by rename loses none.`);
-    // So few lines can be what the program begins every file with. An export that is saved anew each time holds more.
-    if (r.fresh.length === 0 && guessed === "say" && seg.length <= 50) this.onNotice(BEGINS_THE_SAME);
+    // So few lines can be what the program begins every file with, or such that say the same each time. An export that
+    // is saved anew each time holds more, and says more.
+    if (r.fresh.length === 0 && guessed === "say" && (seg.length <= 50 || beside.isDull)) this.onNotice(BEGINS_THE_SAME);
     if (r.fresh.length === 0) return yield* this.add(now.slice(seg.length));
     if (r.gone === true || (!r.byId && !beside.follows(r.fresh[0]!) && (seg.length === 0 || this.looksEdited(now)))) this.unsure(beside, readings, now);
     // Those that came between were seen, or packed since: as many as aren't there any more.
@@ -988,7 +989,7 @@ export class LogWriter {
   private unclear(files: readonly Rotated[]): never {
     const names = [...new Set(files.map((f) => f.path))];
     const n = this.segment.length;
-    const on = `This record ends with entry ${this.tree.size}, and what it holds can be checked as before. Go on in a new log that names it: chirindo witness successor ${inCommand(this.path)} <new log>. Give the new ID to whoever has this one's. Lines after entry ${this.tree.size} stay in the files that they are in, without a receipt: keep those. So that it doesn't happen again: ${n === 0 ? "" : "let every entry differ, by a time or a number, as record does, and "}keep the files' times when you move or copy them (mv, cp -a).`;
+    const on = `This record ends with entry ${this.tree.size}, and what it holds can be checked as before. Go on in a new log that names it: chirindo witness successor ${inCommand(this.path)} <new log>. Give the new ID to whoever has this one's. Lines after entry ${this.tree.size} stay in the files that they are in, without a receipt: keep those. So that it doesn't happen again: ${n === 0 ? "" : "let every entry differ, by a time, as record does, or by a number that never starts again, and "}keep the files' times when you move or copy them (mv, cp -a).`;
     throw new Stuck(EXIT.usage, `NOT DONE: ${this.place.file === this.id ? "the log's file was emptied or cut, and nothing shows for certain which file holds what it said." : "the file that was read last isn't here under its own ID, and nothing shows whether it was packed or deleted."} What is here ${names.length === 0 ? "" : `(${names.map((f) => quoted(this.shown(f))).join(", ")}) `}${n === 0 ? "can be older files, copied or packed anew, or newer ones" : `begins with the same ${n === 1 ? "line" : `${n} lines`}, and so can a newer file`}. Going on could leave lines out of the record, or put them in twice, so nothing was sent, and no answer is asked for.`, this.path, "", on);
   }
 

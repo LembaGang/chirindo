@@ -409,7 +409,7 @@ export class Beside {
     if (this.on.since === 0n && x === undefined) return this.howSure(x) === "ask" ? "say" : undefined;
     // Never rotated, as far as anybody saw: a log that is written out whole each time. What it holds is on record then,
     // also when somebody deleted the one before it.
-    if (x === undefined && this.on.start === 0 && this.on.read.length === 0 && this.files.length === 0) return this.tells(current, { rest: now.entries.slice(current.length) }) && !this.canComeAgain(x) ? undefined : "say";
+    if (x === undefined && this.on.start === 0 && this.on.read.length === 0 && this.files.length === 0) return this.tells(current, { rest: now.entries.slice(current.length) }) && this.isDated(this.on.path, current.length) ? undefined : "say";
     if (x === undefined) {
       const before = [...this.own.keys()].filter(this.isBefore);
       // A number shows that none came in between, or that one is missing. A date doesn't: there what the lines say decides.
@@ -455,19 +455,29 @@ export class Beside {
     return e !== null && e.length > 0 && this.parts.some((r) => this.begins(f, this.contents(r))) && !this.tells(e, { self: f, most: 0 });
   };
 
-  // Whether no line of the file read last, or of its first `length`, which this one begins with, has a time, or a
-  // number that others of its kind have otherwise. Such lines can come again word for word, also when they came just
-  // once until now. So can a few (`few`) with a number that starts again in each file: another file has the same one,
-  // or it is the line's place in its file.
-  private canComeAgain(x: Rotated | undefined, length = this.current.length, few = 10): boolean {
+  // Whether no line of the file read last, which this one begins with, has a time, or a number that others of its kind
+  // have otherwise. Such lines can come again word for word, also when they came just once until now. So can a few
+  // with a number that starts again in each file: another file has the same one, or it is the line's place in its file.
+  private canComeAgain(x: Rotated | undefined): boolean {
     const lines = firstLines(x?.path ?? this.on.path);
     const kind = (l: string): string => l.replace(/[0-9a-f]{8,}|\d+/gi, "#");
     const numbers = (l: string): string => (l.match(/\d+/g) ?? []).join(" ");
     const others = [this.on.path, ...this.files.map((f) => f.path)].filter((f) => f !== (x?.path ?? this.on.path)).flatMap(firstLines);
     const all = new Map<string, Set<string>>();
     for (const l of [...lines, ...others]) all.set(kind(l), (all.get(kind(l)) ?? new Set()).add(l));
-    const again = (l: string, i: number): boolean => length <= few && ((this.on.start > 0 && [String(i), String(i + 1)].includes(numbers(l))) || others.some((o) => o !== l && numbers(o) === numbers(l)));
+    const { length } = this.current;
+    const again = (l: string, i: number): boolean => length <= 10 && ((this.on.start > 0 && [String(i), String(i + 1)].includes(numbers(l))) || others.some((o) => o !== l && numbers(o) === numbers(l)));
     return !lines.slice(0, length).some((l, i) => /\d\d:\d\d|\d{10}/.test(l) || (all.get(kind(l))!.size > 1 && !again(l, i)));
+  }
+
+  // Whether most of the first `n` lines of a file have a date and a time, or a long number where another has another one.
+  // Nothing less shows that they can't come again: a count can start again in each file, a time of day each day, and
+  // the date of a program's build stands in the line that it begins every file with.
+  private isDated(path: string, n: number): boolean {
+    const lines = firstLines(path).slice(0, n);
+    const long = (l: string): string[] => l.match(/\d{10,}/g) ?? [];
+    const dated = lines.filter((l) => /\d{4}-\d\d-\d\d.\d\d:\d\d/.test(l) || (long(l).length > 0 && lines.some((o) => long(o).some((x) => !l.includes(x)))));
+    return 2 * dated.length > lines.length;
   }
 
   private howSure(x: Rotated | undefined): "ask" | "say" {
@@ -478,6 +488,11 @@ export class Beside {
     if (this.canComeAgain(x)) return "ask";
     const alike = [...this.parts.map(this.contents), ...(x === undefined ? [] : [now.entries]), ...this.open.filter((f) => f !== x).map((f) => this.entries(f) ?? new HashList())].filter((e) => e.sameUpTo(current) > 0);
     return alike.length > 0 && alike.every((e) => e.sameUpTo(current) === Math.min(e.length, current.length)) ? "ask" : "say";
+  }
+
+  // Whether the file at the log's path begins with lines that say a few things again and again, but for their numbers.
+  get isDull(): boolean {
+    return new Set(firstLines(this.on.path).slice(0, this.current.length).map((l) => l.replace(/\d+/g, "#"))).size <= 10;
   }
 
   // Whether that can't be told, so that any answer could leave lines out or put them on record twice.
@@ -532,10 +547,10 @@ export class Beside {
   }
 
   // Which part of the record the file at the log's path is, when nothing of it is on record by its ID: one whose
-  // own file is gone, such as after a rotation that somebody took back with a copy. Only its time or its ID shows that: a line
-  // that came once so far can come again, as from a counter that starts anew in each file. So they are new ones when
-  // the last run saw this very file there, empty: what was read before it was moved away or deleted, as it is each
-  // day where older files go to an archive. With another file nothing shows which it is.
+  // own file is gone, such as after a rotation that somebody took back with a copy. Only its time or its ID shows
+  // that: a line that came once so far can come again, as from a counter that starts anew in each file. So they are
+  // new ones when the last run saw this very file there, empty: what was read before it was moved away or deleted, as
+  // it is each day where older files go to an archive. With another file nothing shows which it is.
   cameBack(): { part: ReadFile; lines: number; as: "itself" | "unsure" | "new" } | undefined {
     const { entries: now, time, id } = this.now;
     if (this.current.length > 0 || now.length === 0) return undefined;
@@ -556,12 +571,13 @@ export class Beside {
     return again === undefined ? undefined : { ...again, as: "new" };
   }
 
-  // The files that are taken for one on record only because they begin with the same lines, though such lines can
-  // come again: neither an ID nor a time shows it. In a copy of the private folder that is so for all of them.
+  // The files that are taken for one on record only because they begin with the same lines: neither an ID nor
+  // a time shows it, and nothing in the lines that they can't come again. In a copy of the private folder that is so
+  // for all of them.
   get supposed(): { file: Rotated; as: ReadFile }[] {
     if (this.on.since === 0n) return [];
     return [...this.own, ...this.explain([]).known].flatMap(([file, as]) =>
-      as === null || lengthOf(as) === 0 || file.id === as.id || isAt(file.mtime, as.time) || !this.isNew(file) || !this.canComeAgain(file, lengthOf(as), Infinity) ? [] : [{ file, as }],
+      as === null || lengthOf(as) === 0 || file.id === as.id || isAt(file.mtime, as.time) || !this.isNew(file) || this.isDated(file.path, lengthOf(as)) ? [] : [{ file, as }],
     );
   }
 

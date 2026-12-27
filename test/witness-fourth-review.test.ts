@@ -932,7 +932,32 @@ describe("a counter that starts at 1 in every file, after days on which the agen
     expect(held(log)).toBe(7);
   });
 
-  it("packed without its time, with a rotation that nobody saw: it says what it was taken for", async () => {
+  it("the older file goes to an archive before a run saw that the log was rotated: it says what it took the new one for", async () => {
+    const cases: [string, (i: number) => string, number, boolean][] = [
+      ["steps", (i) => `{"step":${i},"action":"poll"}`, 2, true],
+      ["steps beside another number", (i) => `step ${i} of 90: ok`, 2, true],
+      ["many steps", (i) => `{"step":${i},"action":"poll"}`, 80, true],
+      ["one line with long numbers", () => "agent up, account 4471200345, build 1734567890", 1, true],
+      ["percent", (i) => `backup ${25 * i}%`, 2, true],
+      ["steps behind the date of a build", (i) => (i === 1 ? "agent 1.2, built 2026-12-01 10:00" : `step ${i}`), 3, true],
+      ["dates: saved anew, by an editor", (i) => `2026-12-27T08:00:0${i}Z ok`, 2, false],
+    ];
+    for (const [what, line, n, says] of cases) {
+      const log = fresh();
+      const some = (k: number): string[] => Array.from({ length: k }, (_, i) => line(i + 1));
+      put(log, some(n));
+      expect((await run([log])).code, what).toBe(0);
+      rmSync(log);
+      put(`${log}~`, some(n + 1));
+      renameSync(`${log}~`, log);
+      const r = await run([log]);
+      expect(r.code, what).toBe(0);
+      expect(r.text.includes("its first lines are missing from the record"), what).toBe(says);
+      expect((await run([log])).text, what).not.toContain("missing from the record");
+    }
+  });
+
+  for (const [what, some] of [["steps", steps], ["percent", (n: number) => Array.from({ length: n }, (_, i) => `backup ${5 * i}%`)]] as const) it(`${what}: packed without its time, with a rotation that nobody saw: it says what it was taken for`, async () => {
     const log = fresh();
     const turn = (): void => {
       if (existsSync(`${log}.1.gz`)) renameSync(`${log}.1.gz`, `${log}.2.gz`);
@@ -940,14 +965,14 @@ describe("a counter that starts at 1 in every file, after days on which the agen
       rmSync(log);
       put(log, []);
     };
-    put(log, steps(7));
+    put(log, some(7));
     expect((await run([log])).code).toBe(0);
     await pause();
     turn();
     expect((await run([log])).code).toBe(0);
     await pause();
     turn();
-    put(log, steps(10));
+    put(log, some(10));
     await pause();
     turn();
     const r = await run([log]);
