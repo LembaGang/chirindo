@@ -95,3 +95,26 @@ it("one whose time was cut to an earlier whole second is asked about; moved away
   expect(existsSync(packed)).toBe(false);
   expect(await run("check", join(away, "agent.log.2.gz"), `${log}.1`, log)).toMatchObject({ code: 0, text: expect.stringMatching(/^UNCHANGED: entries 1 to 5 /) });
 });
+
+// Such a file is as old as the time that its packer gave it: older than the last run. That made an honest log read CHANGED.
+it.each(["agent-26-12-2026.log.gz", "agent.log.old.gz", "agent-1.log.gz"])("a rotation to %s, a name of another form, packed with its time: stops, and the printed way on works", async (name) => {
+  const log = join(mkdtempSync(join(root, "t-")), "agent.log");
+  writeFileSync(log, '{"n":101}\n{"n":102}\n');
+  expect((await run(log)).code).toBe(0);
+  const { mtimeMs } = statSync(log);
+  const packed = join(log, "..", name);
+  writeFileSync(packed, gzipSync(readFileSync(log)));
+  utimesSync(packed, new Date(), new Date(mtimeMs));
+  rmSync(log);
+  writeFileSync(log, '{"n":103}\n');
+  const r = await run(log);
+  expect(r).toMatchObject({ code: 2, text: expect.stringContaining("this command doesn't know names of that form") });
+  const [, from, to] = /^mv (\S+) (\S+)$/m.exec(r.text)!;
+  expect(from).toBe(packed);
+  renameSync(from!, to!);
+  const again = await run(log);
+  // With its time cut by the way, it is asked about once more; the one printed answer is right.
+  const done = again.code === 2 ? await named([log], [...again.text.matchAll(/--rotated (\S+)/g)].map((m) => m[1]!)) : again;
+  expect(done).toMatchObject({ code: 0, text: expect.stringContaining("WITNESSED: 3 entries") });
+  expect(await run("check", to!, log)).toMatchObject({ code: 0, text: expect.stringMatching(/^UNCHANGED: entries 1 to 3 /) });
+});

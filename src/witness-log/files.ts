@@ -844,10 +844,13 @@ export function resembles(log: string, f: Stray, and: "year" | "number" | "any")
 
 function filesAround(log: string, strays = false): (Stray & { name: Name | null })[] {
   const out: (Stray & { name: Name | null })[] = [];
+  const at = new Map<string, Stray & { name: Name | null }>(); // by its real place: a folder can be a link, too
   const lookIn = (log: string, dir: string, deeper: boolean): void => {
     let entries;
+    let real: string;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
+      real = realpathSync(dir);
     } catch {
       return; // not ours to read
     }
@@ -857,11 +860,14 @@ function filesAround(log: string, strays = false): (Stray & { name: Name | null 
       // Not one with another log of that name.
       if (deeper && e.isDirectory() && !existsSync(join(path, ".witness", basename(log)))) lookIn(log, path, false);
       const name = readName(log, e.name);
-      const there = out.find((f) => f.path === path);
+      const there = at.get(join(real, e.name));
       if (there !== undefined) there.name ??= name; // the log is a link, and has two names
       if ((name === null && !strays) || there !== undefined) continue;
       const st = statSync(path, { bigint: true, throwIfNoEntry: false });
-      if (st?.isFile() === true) out.push({ path, id: fileId(st), ino: st.ino, mtime: st.mtimeNs, size: Number(st.size), name });
+      if (st?.isFile() !== true) continue;
+      const f = { path, id: fileId(st), ino: st.ino, mtime: st.mtimeNs, size: Number(st.size), name };
+      out.push(f);
+      at.set(join(real, e.name), f);
     }
   };
   for (const p of pathsOf(log)) lookIn(p, dirname(p), true);

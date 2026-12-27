@@ -1,7 +1,7 @@
 // 0 means that every line in every file of the log is on record, once. Each of these said 0, or ended the
 // log, over an honest one (review of 24 December, round 8). And what a dishonest owner gets from the way out.
 
-import fs, { appendFileSync, closeSync, cpSync, existsSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import fs, { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -212,6 +212,13 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     await pause();
     execFileSync("sh", ["-c", 'cp -p "$0" "$0~" && mv "$0~" "$0"', `${log}-20261201.gz`]);
     const asked = await run([log]);
+    // On a Mac it is as old as its time says, so it can be the one on record or a newer one. Out of the way, as the answer says:
+    if (process.platform === "darwin") {
+      expect(asked).toMatchObject({ code: 2, text: expect.stringMatching(/"agent\.log-20261201\.gz" says nothing but what is on record already.*Nothing was sent\. If it is an older one, move it to another folder/) });
+      mkdirSync(join(log, "..", "moved"));
+      renameSync(`${log}-20261201.gz`, join(log, "..", "moved", "1.gz"));
+      return expect(await run([log])).toMatchObject({ code: 0, text: expect.stringMatching(/WITNESSED: 3 entries/) });
+    }
     expect(asked).toMatchObject({ code: 2, text: expect.stringContaining(`--rotated ${log}-20261202\n`) });
     expect(await run([log], [`${log}-20261202`])).toMatchObject({ code: 0, text: expect.stringMatching(/WITNESSED: 3 entries/) });
   });

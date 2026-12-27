@@ -289,9 +289,14 @@ it("a program that has the log open makes the next file like the last, for its u
   }
 });
 
-it.each([["agent.log", "to a file of the same name in another folder"], ["current.log", "to one of another name beside it"]])("a log that is a link, %s, %s: the older file is found where rotation puts it", async (name, where) => {
-  const real = fresh();
-  const log = where.includes("folder") ? fresh() : join(real, "..", name);
+it.each([["agent.log", "to a file of the same name in another folder"], ["current.log", "to one of another name beside it"], ["current.log", "to one of another name beside it, in a folder that is reached by a link"]])("a log that is a link, %s, %s: the older file is found where rotation puts it", async (name, where) => {
+  let real = fresh();
+  if (where.includes("reached")) {
+    const by = join(fresh(), "..", "link"); // as /var is on a Mac
+    symlinkSync(join(real, ".."), by);
+    real = join(by, "agent.log");
+  }
+  const log = where.includes("another folder") ? fresh() : join(real, "..", name);
   writeFileSync(real, "one\n");
   symlinkSync(real, log);
   await run([log]);

@@ -920,7 +920,8 @@ export class LogWriter {
     const begins = (f: Stray): boolean => this.segment.length > 0 && readable(f.path).sameUpTo(this.segment) > 0;
     const may = (f: Stray): boolean => (was === undefined && !lost ? resembles(this.path, f, "year") : resembles(this.path, f, "number") || (resembles(this.path, f, "any") && begins(f)));
     // An empty one can show, too, that the log was rotated since, when the file read last is gone.
-    const strays = all.filter((f) => isLast(f) || ((f.size > 0 || lost) && isNew(f) && may(f))).sort((a, b) => (a.mtime < b.mtime ? -1 : a.mtime > b.mtime ? 1 : 0));
+    // So can one that begins with what it said, however old it seems: on a Mac a packed file is as old as its time says.
+    const strays = all.filter((f) => isLast(f) || ((f.size > 0 || lost) && (isNew(f) || (lost && begins(f))) && may(f))).sort((a, b) => (a.mtime < b.mtime ? -1 : a.mtime > b.mtime ? 1 : 0));
     if (strays.length === 0) return;
     const names = strays.map((f) => quoted(this.shown(f.path)));
     const edited = was !== undefined && this.segment.length > 0 && this.looksEdited(now) ? ` If the log was edited instead, and ${quoted(this.shown(was.path))} is what it was before, put that back in its place.` : "";
