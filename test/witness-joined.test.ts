@@ -23,6 +23,12 @@ import { buildCheckpointFromHead } from "../src/checkpoint.js";
 import { publicKeyBase64Url } from "../src/vendor/recorder/index.js";
 import type { WitnessReceipt } from "../src/witness.js";
 
+// Whatever key src/witness-log/pins.ts holds, these tests have a version without one: with a
+// key, a command that names no witness would ask the real one.
+vi.mock("../src/witness-log/pins.js", async (original) => {
+  const pins = await original<typeof import("../src/witness-log/pins.js")>();
+  return { ...pins, HEADLESS_ORACLE: { ...pins.HEADLESS_ORACLE, keys: [], next: null } };
+});
 vi.setConfig({ testTimeout: 30_000 }); // the first run after a rotation waits for whoever still writes the older file
 const WIT = "witness.test";
 type Opts = { url: string; key: string; name: string; next?: string };

@@ -2,7 +2,8 @@
 // under the old one still count. Each attack of the design's review has a test.
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createPrivateKey } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -332,5 +333,35 @@ describe("what a release needs", () => {
       expect(no.stderr).toContain("inside a git repository");
     }
     expect(node(script)).toMatchObject({ status: 2, stdout: "" });
+  }, 30_000);
+
+  it("the next key goes onto two sticks at once, in the form that the service takes, or nothing is made", () => {
+    const script = join(ROOT, "scripts", "witness-next-key.mjs");
+    const [one, two] = [join(tmp, "one"), join(tmp, "two")];
+    const file = "witness-next-key.private.json";
+    const r = node(script, "--out", one, "--out", two);
+    expect(r).toMatchObject({ status: 0, stderr: "" });
+    const text = readFileSync(join(one, file), "utf8");
+    expect(readFileSync(join(two, file), "utf8")).toBe(text);
+    const doc = JSON.parse(text) as { public_key: string; private_key_hex: string; jwk: { d: string; x: string } };
+    expect(doc.private_key_hex).toMatch(/^[0-9a-f]{64}$/);
+    expect(Buffer.from(doc.jwk.d, "base64url").toString("hex")).toBe(doc.private_key_hex);
+    // A key made from those 64 characters alone has the public half that was pledged.
+    const made = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(doc.private_key_hex, "hex")]), format: "der", type: "pkcs8" });
+    expect(r.stdout).toBe(`${keyHash(keyHex(made))}\n`);
+    expect(r.stdout + r.stderr).not.toContain(doc.private_key_hex);
+
+    // One of the two is taken, or can't be used, or they are one: nothing is written anywhere.
+    const three = join(tmp, "three");
+    writeFileSync(join(tmp, "a file"), "");
+    for (const [a, b] of [[three, one], [one, three], [three, three], [three, join(tmp, "one", "..", "three")], [join(tmp, "a file", "x"), three]] as const) {
+      expect(node(script, "--out", a, "--out", b)).toMatchObject({ status: 2, stdout: "" });
+      expect(existsSync(join(three, file))).toBe(false);
+    }
+    // The second place fails only when it is written to: the first copy is named, to be deleted.
+    const late = node(script, "--out", three, "--out", join(tmp, "a file", "x"));
+    expect(late).toMatchObject({ status: 2, stdout: "" });
+    expect(late.stderr).toContain(`Delete ${JSON.stringify(join(three, file)).slice(1, -1)} and begin again`);
+    for (const bad of [["--out"], ["--out", one, "--out"], ["--out", "--out"], ["--out", one, "--out", two, "--out", three], ["--to", three]]) expect(node(script, ...bad)).toMatchObject({ status: 2, stdout: "" });
   }, 30_000);
 });

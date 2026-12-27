@@ -15,6 +15,12 @@ import { runWitnessMcp } from "../src/witness-log/mcp.js";
 import { proofFileFor } from "../src/witness-log/prooffile.js";
 import { stateDirFor } from "../src/witness-log/state.js";
 
+// Whatever key src/witness-log/pins.ts holds, these tests have a version without one: with a
+// key, a command that names no witness would ask the real one.
+vi.mock("../src/witness-log/pins.js", async (original) => {
+  const pins = await original<typeof import("../src/witness-log/pins.js")>();
+  return { ...pins, HEADLESS_ORACLE: { ...pins.HEADLESS_ORACLE, keys: [], next: null } };
+});
 vi.setConfig({ testTimeout: 30_000 }); // the first run after a rotation waits for whoever still writes the older file
 
 let root: string;

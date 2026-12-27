@@ -1,5 +1,10 @@
 import { defineConfig } from "vitest/config";
+import { onlyThisMachine } from "./scripts/only-this-machine.mjs";
 import { StallWatchdog } from "./scripts/stall-watchdog.mjs";
+
+// No test reaches another machine, Headless Oracle's live witness above all. Set here, so
+// that the workers and every program that a test starts have it.
+onlyThisMachine(process.env);
 
 // L-16. Everything else stays vitest's default (no include/exclude, pool or
 // timeout changes). Two additions so that a hang fails fast with its file
@@ -11,6 +16,7 @@ import { StallWatchdog } from "./scripts/stall-watchdog.mjs";
 //     so the bounds the watchdog relies on are visible here.
 export default defineConfig({
   test: {
+    globalSetup: ["./scripts/only-this-machine.mjs"],
     reporters: ["default", new StallWatchdog()],
     hookTimeout: 10_000,
     teardownTimeout: 10_000,
