@@ -130,6 +130,13 @@ function looksEdited(known: HashList, now: HashList): boolean {
   return kept >= 2 && kept * 2 >= says.size;
 }
 
+// Whether any entry of the one is in the other, too.
+function sharesOne(known: HashList, now: HashList): boolean {
+  const had = new Set(Array.from({ length: known.length }, (_, i) => known.at(i).toString("latin1")));
+  for (let i = 0; i < now.length; i++) if (had.has(now.at(i).toString("latin1"))) return true;
+  return false;
+}
+
 // Without a packed file whose plain twin is named too.
 function oneOfEach(older: readonly string[]): string[] {
   const plain = new Set(older.map((f) => resolve(f)));
@@ -935,7 +942,20 @@ export class LogWriter {
     const strays = all.filter((f) => isLast(f) || ((f.size > 0 || lost) && (isNew(f) || (lost && begins(f))) && may(f))).sort((a, b) => (a.mtime < b.mtime ? -1 : a.mtime > b.mtime ? 1 : 0));
     if (strays.length === 0) return;
     const names = strays.map((f) => quoted(this.shown(f.path)));
-    const edited = was !== undefined && this.segment.length > 0 && this.looksEdited(now) ? ` If the log was edited instead, and ${quoted(this.shown(was.path))} is what it was before, put that back in its place.` : "";
+    // Edited or copied, with a backup beside it, or rotated and its lines repeat: with a name that is known, those lines would go on record twice.
+    const same = strays.filter((f) => sharesOne(readable(f.path), now));
+    if (same.length > 0) {
+      const log = quoted(basename(this.path));
+      const nothing = "nothing here shows which. Nothing was sent, because lines could go on record twice.";
+      if (was !== undefined && same.includes(was)) {
+        const old = quoted(this.shown(was.path));
+        throw new Stuck(EXIT.usage, `NOT DONE: the file that was read last is ${old} now, and ${log} holds lines of it, too. So the log was edited, or copied, or it was rotated and its lines repeat: ${nothing} If it was edited or copied, and ${old} is what it was before, add the lines that came since to the end of ${old}, put that back in the place of ${log}, and run this again.`, this.path);
+      }
+      const like = same.map((f) => quoted(this.shown(f.path))).join(", ");
+      const one = same.length === 1;
+      throw new Stuck(EXIT.usage, `NOT DONE: ${like} came since the last run, and ${log} holds some of the same lines. So ${one ? "it is a copy or a backup, or a file" : "they are copies or backups, or files"} that the log was rotated to, and its lines repeat: ${nothing} If ${one ? "it is a copy or a backup, move it" : "they are copies or backups, move them"} to another folder, and run this again.`, this.path);
+    }
+    const edited = was !== undefined && now.length > 0 ? ` If the log was edited instead, and ${quoted(this.shown(was.path))} is what it was before, put that back in its place.` : "";
     // Names that sort as the files' times do.
     let at = 0;
     const moves = strays.map((f) => {

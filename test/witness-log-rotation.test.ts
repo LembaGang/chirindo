@@ -199,7 +199,7 @@ describe("rotation", () => {
       const l = await open(); // sed -i.bak, emacs
       renameSync(log, join(dir, backup));
       writeFileSync(log, "one\nTWO\nthree\nfour\n");
-      expect(() => l.readNew(0)).toThrow(/^NOT DONE: the log was rotated to "agent\.log(\.bak|~)", .* If the log was edited instead, and "agent\.log(\.bak|~)" is what it was before, put that back in its place\./);
+      expect(() => l.readNew(0)).toThrow(/^NOT DONE: the file that was read last is "agent\.log(\.bak|~)" now, and "agent\.log" holds lines of it, too\. .* put that back in the place of "agent\.log", and run this again\./);
       l.close();
       renameSync(join(dir, backup), log);
     }

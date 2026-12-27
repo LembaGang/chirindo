@@ -773,3 +773,72 @@ it("a process that runs on doesn't judge the log in the middle of such a rotatio
     l.close();
   }
 });
+
+describe("a log that was edited, or copied back, with its file under a backup's name: no rename is printed, and no line goes on record twice", () => {
+  const some = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => `{"n":${from + i}}`);
+  const cases: [string, string, string[], string[]][] = [
+    ["sed -i.bak", ".bak", some(1, 10), [...some(1, 2), '{"N":3}', ...some(4, 10)]],
+    ["vim, with a line deleted", "~", some(1, 10), [...some(1, 1), ...some(3, 10)]],
+    ["one of two lines", ".bak", some(1, 2), ['{"N":1}', ...some(2, 2)]],
+    ["copied back, and its lines repeat", ".old", ["ping", "ping"], ["ping", "ping"]],
+  ];
+  for (const [what, name, before, after] of cases)
+    it(what, async () => {
+      const log = fresh();
+      put(log, before);
+      expect((await run([log])).code).toBe(0);
+      renameSync(log, log + name);
+      put(log, [...after, "new"]);
+      const r = await run([log]);
+      expect(r).toMatchObject({ code: 2, text: expect.stringContaining(`the file that was read last is "agent.log${name}" now`) });
+      expect(r.text).not.toMatch(/^mv /m);
+      expect(statSync(join(stateDirFor(log), "leaves")).size / 32).toBe(before.length);
+      // What it says to do works.
+      appendFileSync(log + name, "new\n");
+      renameSync(log + name, log);
+      expect((await run([log])).text).toContain(`${before.length + 1} entries`);
+      expect((await run([log])).code).toBe(0);
+    });
+  for (const place of ["in place", "in a new file"])
+    it(`copied first, and then edited ${place}: the copy is moved away, and it reads CHANGED`, async () => {
+      const log = fresh();
+      put(log, some(1, 6));
+      expect((await run([log])).code).toBe(0);
+      writeFileSync(`${log}.bak`, readFileSync(log));
+      if (place !== "in place") rmSync(log);
+      put(log, [...some(1, 2), '{"N":3}', ...some(4, 7)]);
+      const r = await run([log]);
+      expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/"agent\.log\.bak" came since the last run, and "agent\.log" holds some of the same lines/) });
+      expect(r.text).not.toMatch(/^mv /m);
+      rmSync(`${log}.bak`);
+      expect((await run([log])).code).toBe(10);
+      expect(statSync(join(stateDirFor(log), "leaves")).size / 32).toBe(6);
+    });
+  it("edited before anything of the newest file was on record", async () => {
+    const log = fresh();
+    put(log, some(1, 3));
+    expect((await run([log])).code).toBe(0);
+    renameSync(log, `${log}.1`);
+    put(log, []);
+    expect((await run([log])).code).toBe(0);
+    put(`${log}~`, some(4, 7));
+    writeFileSync(log, readFileSync(`${log}~`));
+    rmSync(`${log}~`);
+    renameSync(log, `${log}.bak`);
+    put(log, [...some(4, 5), '{"N":6}', ...some(7, 7)]);
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 2, text: expect.stringContaining('the file that was read last is "agent.log.bak" now') });
+    expect(r.text).not.toMatch(/^mv /m);
+  });
+  it("rotated to such a name, with nothing of it in the new file: the rename is printed, and works", async () => {
+    const log = fresh();
+    put(log, some(1, 4));
+    expect((await run([log])).code).toBe(0);
+    renameSync(log, `${log}.old`);
+    put(log, some(5, 7));
+    const r = await run([log]);
+    const mv = /^mv (\S+) (\S+)$/m.exec(r.text)!;
+    renameSync(`${log}.old`, join(dirname(log), basename(mv[2]!)));
+    expect((await run([log])).text).toContain("7 entries");
+  });
+});
