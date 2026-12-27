@@ -1,4 +1,4 @@
-name: publish (staged, on demand)
+name: release
 
 # Puts a version on npm as a STAGED package, so a release no longer needs the
 # founder's laptop. Staged means that nobody can install it until the package's
@@ -6,14 +6,15 @@ name: publish (staged, on demand)
 # This workflow can't do that step: npm refuses it to a workflow's identity.
 #
 # It runs ONLY when started by hand, with the confirm box set to the word
-# "publish". Nothing here runs on push, merge, tag, pull request or schedule.
+# "release". Nothing here runs on push, merge, tag, pull request or schedule.
 #
 # There is no npm token anywhere. npm trusts this repository and this file name
 # (npm "trusted publishing", https://docs.npmjs.com/trusted-publishers). The
 # owner sets that up once, on npmjs.com: the package > Settings > Trusted
 # publishing > GitHub Actions, organization LembaGang, repository chirindo,
-# workflow publish.yml, environment npm, and no action beyond the default "npm
-# stage publish". The confirm word and the main check below are in this file, so
+# workflow release.yml. Staging is always allowed there. This file never uses
+# "npm publish", so that can be unticked once 0.8.0 is out (its own release.yml
+# used it). The confirm word and the main check below are in this file, so
 # somebody who can push a branch could leave them out. What stops that person is
 # the owner's approval on npmjs.com, and the environment "npm" in this
 # repository's settings once it allows only main and asks for a reviewer.
@@ -22,8 +23,9 @@ name: publish (staged, on demand)
 #   pack   builds and packs, and takes the package's SHA-256, before any test tool has
 #          run anywhere. Of what it installs it runs only the TypeScript compiler.
 #   test   gets that package, checks it file by file against a build of the same commit,
-#          installs it as a user would, and runs the test suite. A test tool that
-#          changed the package here would change a copy: the SHA-256 is the first job's.
+#          installs it as a user would, and runs the test suite, the conformance checks,
+#          the secret scan and the advisory check, as CI does. A test tool that changed
+#          the package here would change a copy: the SHA-256 is the first job's.
 #   stage  has the identity to publish and runs none of the repository's code: it takes
 #          the first job's package, checks its SHA-256, name and version and hands it
 #          to npm from an empty folder, unopened.
@@ -36,11 +38,11 @@ on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: 'Type the word publish to stage this version on npm'
+        description: 'Type the word release to stage this version on npm'
         required: true
         type: string
       version:
-        description: 'The version to stage, as in package.json on main (for example 0.8.0)'
+        description: 'The version to stage, as in package.json on main (for example 0.9.0)'
         required: true
         type: string
 
@@ -48,7 +50,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: npm-publish
+  group: npm-release
   cancel-in-progress: false
 
 jobs:
@@ -66,9 +68,9 @@ jobs:
           VERSION: ${{ inputs.version }}
           REF: ${{ github.ref }}
         run: |
-          [ "$CONFIRM" = "publish" ] || { echo "::error::Nothing staged: the confirm input must be the word publish."; exit 1; }
+          [ "$CONFIRM" = "release" ] || { echo "::error::Nothing staged: the confirm input must be the word release."; exit 1; }
           [ "$REF" = "refs/heads/main" ] || { echo "::error::Nothing staged: run this from main, not $REF."; exit 1; }
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Nothing staged: the version must look like 0.8.0."; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Nothing staged: the version must look like 0.9.0."; exit 1; }
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -116,10 +118,15 @@ jobs:
     name: Test that package
     needs: pack
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      # Same pin and digest as gitleaks.yml. Bump both files together.
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 0 # all of the history, for the secret scan
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -143,6 +150,97 @@ jobs:
           node scripts/release-gate.mjs --from-tarball "in/$FILE" --expect-version "$VERSION"
 
       - run: npm test
+
+      - name: Install conformance harness deps (from lockfile)
+        run: npm ci --ignore-scripts
+        working-directory: conformance/verify-harness
+
+      - name: Conformance — reference self-test (RFC 8785 Appendix B)
+        run: node ref-self-test.mjs
+        working-directory: conformance/verify-harness
+
+      - name: Conformance — vectors (three-way agreement + strict-ingest gate)
+        run: node check-vectors.mjs
+        working-directory: conformance/verify-harness
+
+      - name: Conformance — RFC 7638 thumbprint
+        run: node check-thumbprint.mjs
+        working-directory: conformance/verify-harness
+
+      - name: Conformance — chain structure (entry_hash convention)
+        run: node check-chain.mjs
+        working-directory: conformance/verify-harness
+
+      - name: Install gitleaks (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          SCRATCH="$(mktemp -d)"
+          curl -sSfL --retry 3 -o "$SCRATCH/$TARBALL" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${TARBALL}"
+          ( cd "$SCRATCH" && echo "${GITLEAKS_SHA256}  ${TARBALL}" | sha256sum -c - )
+          tar -xzf "$SCRATCH/$TARBALL" -C "$SCRATCH" gitleaks
+          install -m 0755 "$SCRATCH/gitleaks" "$RUNNER_TEMP/gitleaks"
+          "$RUNNER_TEMP/gitleaks" version
+
+      - name: gitleaks allowlist canary (bidirectional, as gitleaks.yml)
+        env:
+          CANARY_VALUE: "CANARY-SYNTHETIC-Xk7Qz3Vb9Rm2Tp5Lw8HnJ4dG6yC"
+        run: |
+          set -euo pipefail
+          GITLEAKS="$RUNNER_TEMP/gitleaks"
+          CONFIG="$PWD/.gitleaks.toml"
+          SCRATCH="$(mktemp -d)"
+          trap 'rm -rf "$SCRATCH"' EXIT
+          mkdir -p "$SCRATCH/conformance"
+          cp conformance/vectors-v1.json "$SCRATCH/conformance/vectors-v1.json"
+          set +e
+          count_findings() {
+            if [ ! -s "$1" ]; then echo "-1"; return 0; fi
+            grep -o '"RuleID"' "$1" | wc -l | tr -d ' '
+          }
+          "$GITLEAKS" dir "$SCRATCH" --config "$CONFIG" --redact --no-banner \
+            --exit-code 1 --report-format json --report-path "$SCRATCH/d1.json"
+          RC1=$?; N1="$(count_findings "$SCRATCH/d1.json")"
+          echo "direction 1: exit=$RC1 findings=$N1"
+          if [ "$RC1" -ne 0 ] || [ "$N1" != "0" ]; then
+            echo "::error::Allowlist canary direction 1 FAILED (exit=$RC1 findings=$N1)."
+            exit 1
+          fi
+          printf '\n{"key_thumbprint": "%s"}\n' "$CANARY_VALUE" \
+            >> "$SCRATCH/conformance/vectors-v1.json"
+          "$GITLEAKS" dir "$SCRATCH" --config "$CONFIG" --redact --no-banner \
+            --exit-code 1 --report-format json --report-path "$SCRATCH/d2.json"
+          RC2=$?; N2="$(count_findings "$SCRATCH/d2.json")"
+          echo "direction 2: exit=$RC2 findings=$N2"
+          if [ "$RC2" -ne 1 ] || [ "$N2" -lt 1 ]; then
+            echo "::error::Allowlist canary direction 2 FAILED (exit=$RC2 findings=$N2)."
+            exit 1
+          fi
+          echo "Allowlist canary OK."
+
+      - name: gitleaks full-history scan of the commit being released
+        run: |
+          set -euo pipefail
+          # Same binary, config and flags as gitleaks.yml, with one deliberate
+          # difference in scope: every commit reachable from the commit being
+          # released (all of main's history), not every branch (`--all`). An
+          # unmerged branch carries its own allowlist entries in its own
+          # .gitleaks.toml until it merges, so under main's config its values
+          # read as findings; that must turn the branch's own check and the
+          # weekly scan red, but must not block a release of main, which
+          # ships none of it. gitleaks.yml keeps scanning every branch.
+          "$RUNNER_TEMP/gitleaks" git . \
+            --log-opts="--full-history $GITHUB_SHA" \
+            --config .gitleaks.toml \
+            --redact \
+            --exit-code 1 \
+            --no-banner
+
+      - name: Runtime dependency gate (high+critical, --omit=dev, as audit.yml)
+        run: |
+          set -euo pipefail
+          npm audit --omit=dev --audit-level=high
 
   stage:
     name: Stage on npm

@@ -42,7 +42,7 @@ Two tools are in this package. Chirindo is Shona for "watchtower"; it is made by
 
 For any program that keeps a log of what it did: an agent that sends refunds, changes records or
 buys things. While the program runs, each entry normally gets a receipt signed by an outside witness within seconds, or within about
-three minutes when the log is busy. There are [daily limits](#running-it). Put a time into each entry, or a number that never starts again. If the log is rotated, use [one of the names for older files that the program knows](#rotation). Needs version 0.8.0 or later.
+three minutes when the log is busy. There are [daily limits](#running-it). Put a time into each entry, or a number that never starts again. If the log is rotated, use [one of the names for older files that the program knows](#rotation). Needs version 0.9.0 or later.
 
 ### Quick start
 

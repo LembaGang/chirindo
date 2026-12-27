@@ -302,8 +302,8 @@ describe("what a release needs", () => {
     expect(run(tmp)).toMatchObject({ status: 1, stderr: "Not ready to publish: dist/witness-log/pins.js (missing).\n" });
   }, 30_000);
 
-  it("the publish workflow runs it before it uploads the package, and the release gate runs it for a package to publish", () => {
-    const flow = readFileSync(join(ROOT, ".github", "workflows", "publish.yml"), "utf8");
+  it("the release workflow runs it before it uploads the package, and the release gate runs it for a package to publish", () => {
+    const flow = readFileSync(join(ROOT, ".github", "workflows", "release.yml"), "utf8");
     const check = flow.indexOf("run: node scripts/check-witness-pins.mjs");
     expect(check).toBeGreaterThan(flow.indexOf("run: npm run build"));
     expect(check).toBeLessThan(flow.indexOf("upload-artifact"));

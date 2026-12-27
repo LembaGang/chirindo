@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Refuses a release that pins no key for Headless Oracle's witness or pledges no next
-// one. The publish workflow runs it on the fresh build, before it packs.
+// one. The release workflow runs it on the fresh build.
 //
 //   npm run build && node scripts/check-witness-pins.mjs
 //

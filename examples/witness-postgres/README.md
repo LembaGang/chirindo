@@ -39,7 +39,7 @@ function that sets them. The list says the same to a session in another time zon
 Numbering your own table with a serial or identity column instead isn't enough: when two transactions overlap, row 6 can be visible before row 5, and
 the record would read as changed. `agent_log.sql` takes a lock for that until each transaction commits, so inserts wait for one another.
 
-The command needs version 0.8.0 or later.
+The command needs version 0.9.0 or later.
 
 For a receipt before the money moves, record the action from the service as well:
 `await log.record(action, { require: true })` (see "A receipt for every action" in the main README).

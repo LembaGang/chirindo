@@ -26,7 +26,7 @@ const place = (steps: string[], what: RegExp): number => {
   return found[0]!;
 };
 
-for (const [name, jobs] of [["publish.yml", ["pack", "test", "stage"]], ["publish-mcp-registry.yml", ["check", "registry"]]] as const) {
+for (const [name, jobs] of [["release.yml", ["pack", "test", "stage"]], ["publish-mcp-registry.yml", ["check", "registry"]]] as const) {
   describe(name, () => {
     const text = read(name);
     const job = (n: string): string => block(block(text, "jobs"), n, 2);
@@ -68,13 +68,13 @@ for (const [name, jobs] of [["publish.yml", ["pack", "test", "stage"]], ["publis
       expect(first).toContain("REF: ${{ github.ref }}");
       expect(first).toContain("CONFIRM: ${{ inputs.confirm }}");
       expect(first).toMatch(/^ +\[ "\$REF" = "refs\/heads\/main" \] \|\| \{ .*exit 1; \}$/m);
-      expect(first).toMatch(name === "publish.yml" ? /^ +\[ "\$CONFIRM" = "publish" \] \|\| \{ .*exit 1; \}$/m : /^ +\[ "\$CONFIRM" = "\$ACTION" \] \|\| \{ .*exit 1; \}$/m);
+      expect(first).toMatch(name === "release.yml" ? /^ +\[ "\$CONFIRM" = "release" \] \|\| \{ .*exit 1; \}$/m : /^ +\[ "\$CONFIRM" = "\$ACTION" \] \|\| \{ .*exit 1; \}$/m);
     });
   });
 }
 
-describe("publish.yml: the package that goes out", () => {
-  const jobs = block(read("publish.yml"), "jobs");
+describe("release.yml: the package that goes out", () => {
+  const jobs = block(read("release.yml"), "jobs");
   const [pack, test, stage] = ["pack", "test", "stage"].map((n) => block(jobs, n, 2)) as [string, string, string];
 
   it("is packed on a machine where nothing but the compiler has run", () => {
@@ -97,6 +97,11 @@ describe("publish.yml: the package that goes out", () => {
       expect(script.length).toBeGreaterThan(1);
     }
     expect(stepsOf(test).some((s) => s.startsWith("run: npm test"))).toBe(true);
+    // The secret scan reads the history, so it needs all of it; and CI's own pin.
+    expect(stepsOf(test)[0]).toContain("fetch-depth: 0");
+    for (const [pin] of read("gitleaks.yml").matchAll(/GITLEAKS_(VERSION|SHA256): .*/g)) expect(test).toContain(pin);
+    for (const gate of ["ref-self-test", "check-vectors", "check-thumbprint", "check-chain"]) expect(test).toContain(`run: node ${gate}.mjs`);
+    expect(test).toContain("npm audit --omit=dev --audit-level=high");
     expect(test).toMatch(/release-gate\.mjs --from-tarball "in\/\$FILE" --expect-version "\$VERSION"/);
   });
   it("is handed to npm by a job that has none of the repository's code, as a staged package", () => {
@@ -126,5 +131,5 @@ describe("publish-mcp-registry.yml: the program that has the identity", () => {
 });
 
 it("no other workflow can publish", () => {
-  for (const f of readdirSync(DIR)) if (!/^publish/.test(f)) expect(read(f), f).not.toMatch(/id-token: write|npm publish|stage publish|NPM_TOKEN|secrets\./);
+  for (const f of readdirSync(DIR)) if (f !== "release.yml" && f !== "publish-mcp-registry.yml") expect(read(f), f).not.toMatch(/id-token: write|npm publish|stage publish|NPM_TOKEN|secrets\./);
 });
