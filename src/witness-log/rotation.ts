@@ -455,18 +455,18 @@ export class Beside {
     return e !== null && e.length > 0 && this.parts.some((r) => this.begins(f, this.contents(r))) && !this.tells(e, { self: f, most: 0 });
   };
 
-  // Whether no line of the file read last, which this one begins with, has a time, or a number that others of its kind
-  // have otherwise. Such lines can come again word for word, also when they came just once until now. So can a few
-  // with a number that starts again in each file: another file has the same one, or it is the line's place in its file.
-  private canComeAgain(x: Rotated | undefined): boolean {
+  // Whether no line of the file read last, or of its first `length`, which this one begins with, has a time, or a
+  // number that others of its kind have otherwise. Such lines can come again word for word, also when they came just
+  // once until now. So can a few (`few`) with a number that starts again in each file: another file has the same one,
+  // or it is the line's place in its file.
+  private canComeAgain(x: Rotated | undefined, length = this.current.length, few = 10): boolean {
     const lines = firstLines(x?.path ?? this.on.path);
     const kind = (l: string): string => l.replace(/[0-9a-f]{8,}|\d+/gi, "#");
     const numbers = (l: string): string => (l.match(/\d+/g) ?? []).join(" ");
     const others = [this.on.path, ...this.files.map((f) => f.path)].filter((f) => f !== (x?.path ?? this.on.path)).flatMap(firstLines);
     const all = new Map<string, Set<string>>();
     for (const l of [...lines, ...others]) all.set(kind(l), (all.get(kind(l)) ?? new Set()).add(l));
-    const { length } = this.current;
-    const again = (l: string, i: number): boolean => length <= 10 && ((this.on.start > 0 && [String(i), String(i + 1)].includes(numbers(l))) || others.some((o) => o !== l && numbers(o) === numbers(l)));
+    const again = (l: string, i: number): boolean => length <= few && ((this.on.start > 0 && [String(i), String(i + 1)].includes(numbers(l))) || others.some((o) => o !== l && numbers(o) === numbers(l)));
     return !lines.slice(0, length).some((l, i) => /\d\d:\d\d|\d{10}/.test(l) || (all.get(kind(l))!.size > 1 && !again(l, i)));
   }
 
@@ -532,24 +532,37 @@ export class Beside {
   }
 
   // Which part of the record the file at the log's path is, when nothing of it is on record by its ID: one whose
-  // own file is gone, such as after a rotation that somebody took back with a copy. Null when it could also
-  // be a new file that begins the same.
-  cameBack(): ReadFile | null | undefined {
+  // own file is gone, such as after a rotation that somebody took back with a copy. Only its time or its ID shows that: a line
+  // that came once so far can come again, as from a counter that starts anew in each file. So they are new ones when
+  // the last run saw this very file there, empty: what was read before it was moved away or deleted, as it is each
+  // day where older files go to an archive. With another file nothing shows which it is.
+  cameBack(): { part: ReadFile; lines: number; as: "itself" | "unsure" | "new" } | undefined {
     const { entries: now, time, id } = this.now;
     if (this.current.length > 0 || now.length === 0) return undefined;
+    let again: { part: ReadFile; lines: number } | undefined;
     // The log was rotated since when the empty file after that one, or one that nothing is known of, is among the older ones.
     const rotated = (this.lastSeen !== undefined && this.lastSeen.id !== id) || this.files.some((f) => !this.own.has(f) && !this.apart.has(f));
     for (const [i, r] of [...this.parts].reverse().entries()) {
       if (this.held.has(r) || this.open.some((f) => this.begins(f, this.contents(r)))) continue;
       const same = now.sameUpTo(this.contents(r));
       if (same < Math.min(now.length, lengthOf(r))) continue;
-      if (isAt(time, r.time) && same === lengthOf(r)) return r;
+      if (same === lengthOf(r) && (isAt(time, r.time) || (isOwn(id) && id === r.id))) return { part: r, lines: same, as: "itself" };
       if (rotated) continue;
       // Programs begin each file with the same line.
-      if (this.tells(now.slice(0, same), { from: 1, rest: now.slice(same) })) return r;
-      if (i === 0 && same === lengthOf(r) && r === this.on.read.at(-1)) return null;
+      if (!this.tells(now.slice(0, same), { from: 1, rest: now.slice(same) }) && !(i === 0 && same === lengthOf(r) && r === this.on.read.at(-1))) continue;
+      if (id !== this.on.file) return { part: r, lines: same, as: "unsure" };
+      if (same === lengthOf(r)) again ??= { part: r, lines: same };
     }
-    return undefined;
+    return again === undefined ? undefined : { ...again, as: "new" };
+  }
+
+  // The files that are taken for one on record only because they begin with the same lines, though such lines can
+  // come again: neither an ID nor a time shows it. In a copy of the private folder that is so for all of them.
+  get supposed(): { file: Rotated; as: ReadFile }[] {
+    if (this.on.since === 0n) return [];
+    return [...this.own, ...this.explain([]).known].flatMap(([file, as]) =>
+      as === null || lengthOf(as) === 0 || file.id === as.id || isAt(file.mtime, as.time) || !this.isNew(file) || !this.canComeAgain(file, lengthOf(as), Infinity) ? [] : [{ file, as }],
+    );
   }
 
   // What is known of each file now, to be kept: nothing has to be found out again as long as it stays so.

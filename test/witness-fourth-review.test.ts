@@ -842,3 +842,116 @@ describe("a log that was edited, or copied back, with its file under a backup's 
     expect((await run([log])).text).toContain("7 entries");
   });
 });
+
+describe("a counter that starts at 1 in every file, after days on which the agent wrote nothing", () => {
+  const steps = (n: number): string[] => Array.from({ length: n }, (_, i) => `{"step":${i + 1},"action":"poll"}`);
+  const held = (log: string): number => statSync(join(stateDirFor(log), "leaves")).size / 32;
+  const rotate = (log: string, keep: number): void => {
+    rmSync(`${log}.${keep}`, { force: true });
+    for (let i = keep - 1; i > 0; i--) if (existsSync(`${log}.${i}`)) renameSync(`${log}.${i}`, `${log}.${i + 1}`);
+    renameSync(log, `${log}.1`);
+    put(log, []);
+  };
+  for (const keep of [1, 2, 3])
+    for (const quiet of [1, 2, 3, 4, 5])
+      it(`${keep} older ${keep === 1 ? "file" : "files"} kept, ${quiet} quiet ${quiet === 1 ? "day" : "days"}: every new line goes on record`, async () => {
+        for (const [first, next] of [[2, 3], [3, 3], [5, 2]] as const) {
+          const log = fresh();
+          put(log, steps(first));
+          expect((await run([log])).code).toBe(0);
+          for (let i = 0; i < quiet; i++) {
+            await pause(3);
+            rotate(log, keep);
+            expect((await run([log])).code).toBe(0);
+          }
+          put(log, steps(next));
+          const r = await run([log]);
+          expect(r.code).toBe(0);
+          expect(held(log)).toBe(first + next);
+          expect(r.text.includes("go on record as new ones")).toBe(quiet > keep && next >= first);
+          appendFileSync(log, `${steps(next + 1).at(-1)}\n`);
+          expect((await run([log])).code).toBe(0);
+          expect(held(log)).toBe(first + next + 1);
+        }
+      });
+
+  it("an older file that is put back over the log with a copy, after such a day: its lines aren't put on record twice without a word", async () => {
+    for (const keepsTime of [true, false]) {
+      const log = fresh();
+      put(log, steps(4));
+      expect((await run([log])).code).toBe(0);
+      const copy = join(dirname(log), "copy");
+      execFileSync("cp", ["-p", log, copy]);
+      for (let i = 0; i < 2; i++) {
+        await pause(3);
+        rotate(log, 1);
+        expect((await run([log])).code).toBe(0);
+      }
+      execFileSync("cp", [...(keepsTime ? ["-p"] : []), copy, log]);
+      const r = await run([log]);
+      expect(r).toMatchObject({ code: 0, text: expect.stringContaining(keepsTime ? "Nothing of it goes on record a second time" : "those lines are on record twice now") });
+      expect(held(log)).toBe(keepsTime ? 4 : 8);
+    }
+  });
+
+  it("each older file goes to an archive once it was read: every new line goes on record", async () => {
+    const log = fresh();
+    let all = 0;
+    for (const n of [2, 3, 5, 4, 4, 1]) {
+      put(log, steps(n));
+      all += n;
+      expect((await run([log])).code).toBe(0);
+      expect(held(log)).toBe(all);
+      await pause(3);
+      rotate(log, 1);
+      expect((await run([log])).code).toBe(0);
+      rmSync(`${log}.1`);
+    }
+  });
+
+  it("the same, with another new file since: nothing shows whether it is the older one again, and it stops", async () => {
+    const log = fresh();
+    put(log, steps(3));
+    expect((await run([log])).code).toBe(0);
+    rotate(log, 1);
+    expect((await run([log])).code).toBe(0);
+    const archived = readFileSync(`${log}.1`);
+    const { atime, mtime } = statSync(`${log}.1`);
+    rotate(log, 1);
+    rmSync(`${log}.1`);
+    rmSync(log);
+    for (const n of [2, 3, 4]) {
+      put(log, steps(n));
+      expect(await run([log])).toMatchObject({ code: 2, text: expect.stringMatching(/can be that file again, or a new one[^]*Nothing was sent[^]*chirindo witness successor/) });
+      expect(held(log)).toBe(3);
+    }
+    // What it says to do works.
+    writeFileSync(`${log}.1`, archived);
+    utimesSync(`${log}.1`, atime, mtime);
+    expect((await run([log])).code).toBe(0);
+    expect(held(log)).toBe(7);
+  });
+
+  it("packed without its time, with a rotation that nobody saw: it says what it was taken for", async () => {
+    const log = fresh();
+    const turn = (): void => {
+      if (existsSync(`${log}.1.gz`)) renameSync(`${log}.1.gz`, `${log}.2.gz`);
+      writeFileSync(`${log}.1.gz`, gzipSync(readFileSync(log)));
+      rmSync(log);
+      put(log, []);
+    };
+    put(log, steps(7));
+    expect((await run([log])).code).toBe(0);
+    await pause();
+    turn();
+    expect((await run([log])).code).toBe(0);
+    await pause();
+    turn();
+    put(log, steps(10));
+    await pause();
+    turn();
+    const r = await run([log]);
+    expect(held(log) < 17 ? r.text : "all of them").toMatch(/"agent\.log\.1\.gz" was taken for the older file that is on record as entries 1 to 7[^]*those lines are missing from the record|^all of them$/);
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.not.stringContaining("was taken for") });
+  });
+});

@@ -606,6 +606,10 @@ export class LogWriter {
     if (this.next.length === 0 && !this.behind) {
       const beside = this.beside(this.around(), this.segment);
       const at = statSync(this.path, { bigint: true, throwIfNoEntry: false });
+      for (const { file, as } of beside.supposed) {
+        const one = as.to - as.from === 1;
+        this.onNotice(`${quoted(this.shown(file.path))} was taken for the older file that is on record as ${one ? `entry ${as.to}` : `entries ${as.from + 1} to ${as.to}`}, because it begins with the same ${one ? "line" : `${as.to - as.from} lines`}. If that file was deleted instead, and this is a newer one that only begins with the same, ${one ? "its first line is" : "those lines are"} missing from the record. Entries that differ, by a time or a number, avoid that.`);
+      }
       Object.assign(this.place, beside.settled(at === undefined || fileId(at) !== this.id));
       this.strange = beside.explain([]).left.some((l) => l.after === 0);
     }
@@ -1290,12 +1294,17 @@ export class LogWriter {
   // own file is gone, such as after a rotation that somebody took back with a copy.
   private notAgain(fresh: Entries, st: BigIntStats): Entries {
     const beside = this.beside(rotatedFiles(this.path).filter((f) => f.ino !== st.ino), fresh, st);
-    const r = beside.cameBack();
-    const part = r ?? newest(this.place.read, (x) => x.to > x.from)!;
+    const back = beside.cameBack();
     const rotated = statSync(this.path, { bigint: true, throwIfNoEntry: false })?.ino !== st.ino; // since then
-    if (r === undefined || (this.seen.has(part.id) && part.id !== fileId(st)) || this.asNew.has(fileId(st)) || rotated) return fresh;
-    const says = `${quoted(rotatedFiles(this.path).find((f) => f.ino === st.ino)?.path ?? this.path)} begins with what is on record as ${part.to - part.from === 1 ? `entry ${part.to}` : `entries ${part.from + 1} to ${part.to}`}, and the file that held ${part.to - part.from === 1 ? "it" : "these"} isn't there any more`;
-    if (r === null) throw new Stuck(EXIT.usage, `NOT DONE: ${says}. It can be that file again, or a new one that begins the same, and nothing here shows which. Nothing was sent. If you have the older file, put it back beside this one and run this again.`, this.path);
+    if (back === undefined || (this.seen.has(back.part.id) && back.part.id !== fileId(st)) || this.asNew.has(fileId(st)) || rotated) return fresh;
+    const { part: r, lines } = back;
+    const one = lines === 1;
+    const says = `${quoted(rotatedFiles(this.path).find((f) => f.ino === st.ino)?.path ?? this.path)} begins with what is on record as ${one ? `entry ${r.from + 1}` : `entries ${r.from + 1} to ${r.from + lines}`}, and the file that held ${one ? "it" : "these"} isn't there any more`;
+    if (back.as === "new") {
+      this.onNotice(`${says}. The log was rotated and empty since, so its lines go on record as new ones. If you put that older file back instead, with a copy, ${one ? "that line is" : "those lines are"} on record twice now.`);
+      return fresh;
+    }
+    if (back.as === "unsure") throw new Stuck(EXIT.usage, `NOT DONE: ${says}. It can be that file again, or a new one that begins the same, and nothing here shows which. Nothing was sent. If you have the older file, put it back beside this one and run this again.`, this.path);
     const on = this.tree.contents(r.from);
     const same = fresh.sameUpTo(on);
     if (same < on.length) throw new Stuck(EXIT.usage, `NOT DONE: ${says}. The log has gone on since: entry ${r.from + same + 1} and later are on record too, and not in it. Nothing was sent. Put the log's newest file back in its place, and run this again.`, this.path);

@@ -134,6 +134,7 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     });
   }
   for (const how of ["cp", "sed"]) {
+    // Not supported: nothing tells such a file from a new one that begins the same. It isn't passed over without a word.
     it(`a rotation that is taken back as another file, with ${how} (h5)`, async () => {
       const log = fresh();
       writeFileSync(log, "one\ntwo\n");
@@ -143,11 +144,27 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
       await all(log, 2);
       if (how === "cp") execFileSync("sh", ["-c", 'cp -p "$0.1" "$0" && rm "$0.1"', log]);
       else renameSync(`${log}.1`, log), copy(log, `${log}~`), renameSync(`${log}~`, log);
-      appendFileSync(log, "three\n");
-      await all(log, 3);
-      await checks(id, log);
+      if (how === "cp") {
+        await all(log, 2);
+        appendFileSync(log, "three\n");
+        await all(log, 3);
+        await checks(id, log);
+      } else {
+        appendFileSync(log, "three\n");
+        expect(await run([log])).toMatchObject({ code: 2, text: expect.stringContaining("It can be that file again, or a new one that begins the same") });
+      }
     });
   }
+  it("a rotation that is taken back with cp, and written to before a run: it says what it does (h5)", async () => {
+    const log = fresh();
+    writeFileSync(log, "one\ntwo\n");
+    await run([log]);
+    rotate(log);
+    await all(log, 2);
+    execFileSync("sh", ["-c", 'cp -p "$0.1" "$0" && rm "$0.1"', log]);
+    appendFileSync(log, "three\n");
+    expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("If you put that older file back instead, with a copy, those lines are on record twice now") });
+  });
   it("a late line in an older file that is another one by now, beside its packed copy: only that line is named", async () => {
     const log = fresh();
     writeFileSync(log, "one\ntwo\n");
