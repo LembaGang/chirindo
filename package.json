@@ -17,6 +17,10 @@
   "bugs": {
     "url": "https://github.com/LembaGang/chirindo/issues"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LembaGang/chirindo.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=20"

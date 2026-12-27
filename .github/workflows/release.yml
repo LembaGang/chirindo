@@ -1,0 +1,302 @@
+name: release
+
+# Publishes @headlessoracle/chirindo to npm from GitHub, with no npm token
+# anywhere: npm trusted publishing (OIDC). GitHub mints a short-lived identity
+# token for THIS workflow file in THIS repository; npm exchanges it for a
+# one-off publish credential only because the package's settings on npmjs.com
+# name this repository and this file (release.yml). Nothing here reads a
+# secret, and there is no NPM_TOKEN to leak or rotate.
+#
+# Started only by a person: the one trigger is workflow_dispatch (the "Run
+# workflow" button, on github.com or the GitHub mobile app). No push, tag,
+# schedule or other workflow can start it. Two typed inputs stand between a
+# stray tap and a publish:
+#   confirm  must be exactly "release";
+#   version  must equal package.json's "version" on the commit being released,
+#            and must not already be on npm. Typing the version (rather than
+#            reading it silently) makes the person say which release they mean,
+#            so a forgotten bump, or a run on a stale commit, refuses instead of
+#            publishing something nobody intended.
+# The run also refuses any ref but main.
+#
+# The gates are the repo's own, run the way CI runs them: npm ci, build, the
+# full vitest suite, the conformance harness (ci.yml); the gitleaks allowlist
+# canary and full-history scan with the pinned, checksum-verified binary
+# (gitleaks.yml, scoped to the released commit's history; see that step); the
+# runtime advisory gate (audit.yml); then the repo's
+# pre-publish gate, scripts/release-gate.mjs, which installs the packed
+# tarball in a clean directory the way a consumer does. Any red step stops the
+# run before npm is touched.
+#
+# Provenance: npm attaches a signed provenance statement (which commit, which
+# workflow) automatically when a public package is published by trusted
+# publishing from a public repository. --provenance is passed as well so a run
+# that could not produce one fails rather than publishing without it.
+#
+# What it does NOT do: bump the version, edit CHANGELOG.md, push a git tag or
+# move a dist-tag. The job has `contents: read` only. The version bump lands
+# by a normal reviewed PR before the button is pressed; a tag, if wanted, is
+# made afterwards by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type the word release to publish to npm'
+        required: true
+        type: string
+      version:
+        description: 'The version to publish; must equal package.json on main (e.g. 0.8.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One release at a time; a second press waits rather than racing the first.
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+
+env:
+  # Same pin and digest as gitleaks.yml. Bump both files together.
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  # npm trusted publishing needs npm CLI >= 11.5.1 on Node >= 22.14.0
+  # (docs.npmjs.com/trusted-publishers). Pinned exactly, never "latest".
+  NPM_CLI_VERSION: "11.21.3"
+  PKG_NAME: "@headlessoracle/chirindo"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lets GitHub mint the OIDC token npm exchanges for the publish. This is
+      # the only extra permission, and only this job has it.
+      id-token: write
+    steps:
+      # Inputs reach the shell through env only, never by ${{ }} inside the
+      # script, so nothing typed into the form can become shell code.
+      - name: Check the request (confirm word, ref, version)
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          WANT_VERSION: ${{ inputs.version }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRM" != "release" ]; then
+            echo "::error::confirm must be exactly 'release'; nothing was published."
+            exit 1
+          fi
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::releases run from main only (this run is on $REF); nothing was published."
+            exit 1
+          fi
+          # [[ =~ ]] tests the whole value; grep would pass a value with a
+          # newline in it when any one line matches.
+          if ! [[ "$WANT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must look like 1.2.3; nothing was published."
+            exit 1
+          fi
+          echo "Request OK: release $WANT_VERSION from $REF at $GITHUB_SHA"
+
+      - name: Checkout (full history, for the secret scan)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Version matches package.json and is not on npm yet
+        env:
+          WANT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          HAVE="$(node -p 'require("./package.json").version')"
+          NAME="$(node -p 'require("./package.json").name')"
+          if [ "$NAME" != "$PKG_NAME" ]; then
+            echo "::error::package.json name is '$NAME', expected '$PKG_NAME'."
+            exit 1
+          fi
+          if [ "$HAVE" != "$WANT_VERSION" ]; then
+            echo "::error::package.json on this commit says $HAVE but the request says $WANT_VERSION. Bump package.json by a PR first, or type the version it holds."
+            exit 1
+          fi
+          # Every version npm holds for the package (`npm view <pkg>@<v>` exits
+          # 1 with E404 for an absent version, so it cannot tell "absent" from
+          # "lookup failed"). A failed lookup stops the run here.
+          VERSIONS="$(npm view "$PKG_NAME" versions --json)"
+          ON_NPM="$(printf '%s' "$VERSIONS" | WANT="$WANT_VERSION" node -e '
+            let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
+              const v = JSON.parse(s);
+              const list = Array.isArray(v) ? v : [v];
+              if (list.length === 0 || list.some(x => typeof x !== "string")) process.exit(3);
+              console.log(list.includes(process.env.WANT) ? "yes" : "no");
+            });')"
+          if [ "$ON_NPM" != "no" ] && [ "$ON_NPM" != "yes" ]; then
+            echo "::error::could not read the versions npm holds for $PKG_NAME."
+            exit 1
+          fi
+          if [ "$ON_NPM" = "yes" ]; then
+            echo "::error::$PKG_NAME@$WANT_VERSION is already on npm; npm versions cannot be reused."
+            exit 1
+          fi
+          echo "Releasing $PKG_NAME@$WANT_VERSION (not on npm yet)."
+
+      # ---------------------------------------------------------------- gates
+      # Node 20, as ci.yml pins it, so the suites run on the runtime CI proves.
+      - name: Set up Node.js 20 (as CI)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies (root, from lockfile)
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Test suite (vitest, full run)
+        run: npm test
+
+      - name: Install conformance harness deps (from lockfile)
+        run: npm ci
+        working-directory: conformance/verify-harness
+
+      - name: Conformance — reference self-test (RFC 8785 Appendix B)
+        run: node ref-self-test.mjs
+        working-directory: conformance/verify-harness
+
+      - name: Conformance — vectors (three-way agreement + strict-ingest gate)
+        run: node check-vectors.mjs
+        working-directory: conformance/verify-harness
+
+      - name: Conformance — RFC 7638 thumbprint
+        run: node check-thumbprint.mjs
+        working-directory: conformance/verify-harness
+
+      - name: Conformance — chain structure (entry_hash convention)
+        run: node check-chain.mjs
+        working-directory: conformance/verify-harness
+
+      - name: Install gitleaks (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          SCRATCH="$(mktemp -d)"
+          curl -sSfL --retry 3 -o "$SCRATCH/$TARBALL" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${TARBALL}"
+          ( cd "$SCRATCH" && echo "${GITLEAKS_SHA256}  ${TARBALL}" | sha256sum -c - )
+          tar -xzf "$SCRATCH/$TARBALL" -C "$SCRATCH" gitleaks
+          install -m 0755 "$SCRATCH/gitleaks" "$RUNNER_TEMP/gitleaks"
+          "$RUNNER_TEMP/gitleaks" version
+
+      - name: gitleaks allowlist canary (bidirectional, as gitleaks.yml)
+        env:
+          CANARY_VALUE: "CANARY-SYNTHETIC-Xk7Qz3Vb9Rm2Tp5Lw8HnJ4dG6yC"
+        run: |
+          set -euo pipefail
+          GITLEAKS="$RUNNER_TEMP/gitleaks"
+          CONFIG="$PWD/.gitleaks.toml"
+          SCRATCH="$(mktemp -d)"
+          trap 'rm -rf "$SCRATCH"' EXIT
+          mkdir -p "$SCRATCH/conformance"
+          cp conformance/vectors-v1.json "$SCRATCH/conformance/vectors-v1.json"
+          set +e
+          count_findings() {
+            if [ ! -s "$1" ]; then echo "-1"; return 0; fi
+            grep -o '"RuleID"' "$1" | wc -l | tr -d ' '
+          }
+          "$GITLEAKS" dir "$SCRATCH" --config "$CONFIG" --redact --no-banner \
+            --exit-code 1 --report-format json --report-path "$SCRATCH/d1.json"
+          RC1=$?; N1="$(count_findings "$SCRATCH/d1.json")"
+          echo "direction 1: exit=$RC1 findings=$N1"
+          if [ "$RC1" -ne 0 ] || [ "$N1" != "0" ]; then
+            echo "::error::Allowlist canary direction 1 FAILED (exit=$RC1 findings=$N1)."
+            exit 1
+          fi
+          printf '\n{"key_thumbprint": "%s"}\n' "$CANARY_VALUE" \
+            >> "$SCRATCH/conformance/vectors-v1.json"
+          "$GITLEAKS" dir "$SCRATCH" --config "$CONFIG" --redact --no-banner \
+            --exit-code 1 --report-format json --report-path "$SCRATCH/d2.json"
+          RC2=$?; N2="$(count_findings "$SCRATCH/d2.json")"
+          echo "direction 2: exit=$RC2 findings=$N2"
+          if [ "$RC2" -ne 1 ] || [ "$N2" -lt 1 ]; then
+            echo "::error::Allowlist canary direction 2 FAILED (exit=$RC2 findings=$N2)."
+            exit 1
+          fi
+          echo "Allowlist canary OK."
+
+      - name: gitleaks full-history scan of the commit being released
+        run: |
+          set -euo pipefail
+          # Same binary, config and flags as gitleaks.yml, with one deliberate
+          # difference in scope: every commit reachable from the commit being
+          # released (all of main's history), not every branch (`--all`). An
+          # unmerged branch carries its own allowlist entries in its own
+          # .gitleaks.toml until it merges, so under main's config its values
+          # read as findings; that must turn the branch's own check and the
+          # weekly scan red, but must not block a release of main, which
+          # ships none of it. gitleaks.yml keeps scanning every branch.
+          "$RUNNER_TEMP/gitleaks" git . \
+            --log-opts="--full-history $GITHUB_SHA" \
+            --config .gitleaks.toml \
+            --redact \
+            --exit-code 1 \
+            --no-banner
+
+      - name: Runtime dependency gate (high+critical, --omit=dev, as audit.yml)
+        run: |
+          set -euo pipefail
+          npm audit --omit=dev --audit-level=high
+
+      - name: Pre-publish gate (scripts/release-gate.mjs, clean-directory install)
+        # Builds, packs and installs the tarball in an empty directory with
+        # --omit=dev, then checks version, files, exports, the corpus, the CLI
+        # end to end, packed paths (no test/, scripts/, keys/, .env, PEM private
+        # key) and line endings. Exit 0 only when every check passes.
+        run: node scripts/release-gate.mjs
+
+      # -------------------------------------------------------------- publish
+      # Trusted publishing needs a newer Node and npm than the suites run on.
+      - name: Set up Node.js 24 for publishing
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Pin the npm CLI
+        run: |
+          set -euo pipefail
+          npm install -g "npm@${NPM_CLI_VERSION}"
+          node --version
+          GOT="$(npm --version)"
+          echo "npm $GOT"
+          if [ "$GOT" != "$NPM_CLI_VERSION" ]; then
+            echo "::error::npm is $GOT, expected $NPM_CLI_VERSION."
+            exit 1
+          fi
+
+      - name: What will ship (npm pack --dry-run)
+        run: npm pack --dry-run
+
+      - name: Publish to npm (trusted publishing, provenance)
+        # No token: npm authenticates with this run's OIDC identity.
+        run: npm publish --access public --provenance
+
+      - name: Confirm the version is live on npm
+        env:
+          WANT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 20); do
+            GOT="$(npm view "$PKG_NAME@$WANT_VERSION" version 2>/dev/null || true)"
+            if [ "$GOT" = "$WANT_VERSION" ]; then
+              echo "$PKG_NAME@$WANT_VERSION is on npm."
+              npm view "$PKG_NAME@$WANT_VERSION" dist.integrity dist.attestations --json
+              echo "dist-tag latest: $(npm view "$PKG_NAME" dist-tags.latest)"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::published, but $PKG_NAME@$WANT_VERSION did not appear in npm view within 5 minutes; check npmjs.com before pressing again (versions cannot be reused)."
+          exit 1
