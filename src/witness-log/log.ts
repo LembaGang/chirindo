@@ -311,6 +311,8 @@ interface OldFile {
 //   byte, entries to `leaves`, `leaves` to the tree, the tree to every receipt.
 // - Before each receipt, the whole current file again, if any other program wrote to it
 //   since it was last compared.
+// How long the log's files must stay as they are before the log is said to be changed.
+const SETTLE_MS = 300;
 // The log's file and those beside it that may be older ones, by their names and numbers.
 const filesOf = (path: string): string => {
   const now = statSync(path, { bigint: true, throwIfNoEntry: false });
@@ -375,6 +377,8 @@ export class LogWriter {
   private closedAt: number | undefined;
   // Why nothing more may be signed or remembered: found while a request was on its way.
   private fault: Error | null = null;
+  // While `look` runs: a file can be between two names then.
+  private looking = false;
   private listing: Promise<void> | null = null;
 
   private constructor(
@@ -430,7 +434,12 @@ export class LogWriter {
           break;
         } catch (e) {
           // What was found while they were being renamed says nothing.
-          const moved = e instanceof WitnessLogError && !(e instanceof NotNow) && filesOf(o.path) !== files;
+          let moved = e instanceof WitnessLogError && !(e instanceof NotNow) && filesOf(o.path) !== files;
+          // A rotation can delete the oldest file before it renames the log: nobody is told of a change on what stands in between.
+          if (!moved && e instanceof WitnessLogError && (e.exit === EXIT.changed || e.exit === EXIT.shorter)) {
+            await sleep(SETTLE_MS);
+            moved = filesOf(o.path) !== files;
+          }
           if (moved && last) throw new NotNow(`NOT DONE: files of ${quoted(o.path)} were renamed or packed while they were read. Nothing was sent. Run this again in a moment.`, 0);
           if (!(moved || e instanceof NotNow || e instanceof Reopen) || last) {
             const right = await w.putRight(e, o.older ?? []);
@@ -784,6 +793,8 @@ export class LogWriter {
       const holds = beside.files.filter((f) => beside.recordOf(f.path) === undefined && (beside.entries(f)?.sameUpTo(seg) ?? 0) === seg.length);
       const gone = this.place.file !== this.id && !beside.files.some((f) => f.id === this.place.file);
       if (gone && (this.same(now) === seg.length || holds.length > 0)) this.unclear(holds);
+      // Perhaps in the middle of a rotation: opening it again waits until the files stay as they are.
+      if (gone && this.looking) throw new Reopen("The file that was read last isn't there any more.");
       const deleted = gone && !this.looksEdited(now);
       this.differs(now, deleted ? `${ALL_DELETED(this.place.start + 1, this.tree.size)} ` : "");
     }
@@ -1324,12 +1335,15 @@ export class LogWriter {
   // another receipt. `into`: goes on in a new file also while that is empty.
   readNew(graceMs = ROTATE_GRACE_MS, into = graceMs === 0): void {
     if (this.fault !== null) throw this.fault;
+    this.looking = true;
     try {
       this.look(graceMs, into);
     } catch (e) {
       // What was found while they were being renamed says nothing.
       const moved = e instanceof WitnessLogError && !(e instanceof ClosedLog) && statSync(this.path, { bigint: true, throwIfNoEntry: false })?.ino !== (this.next.at(-1)?.ino ?? this.ino);
       throw (this.fault = lasting(moved ? new Reopen("The log's files were renamed or packed while they were read.") : e));
+    } finally {
+      this.looking = false;
     }
   }
 

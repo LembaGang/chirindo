@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startReferenceWitness } from "../src/reference-witness/node.js";
 import { jcs } from "../src/vendor/recorder/index.js";
 import { runWitnessCli } from "../src/witness-log/command.js";
-import { LogWriter } from "../src/witness-log/log.js";
+import { LogWriter, Reopen } from "../src/witness-log/log.js";
 import { fileLine } from "../src/witness-log/partial.js";
 import { readingKeyLine, sealedLeaf } from "../src/witness-log/seal.js";
 import { keyHex, sha256, signatureOver } from "../src/witness-log/signed.js";
@@ -734,5 +734,42 @@ it("a number that starts again in each file doesn't show which file was read las
     const r = await run([log]);
     expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/no answer is asked for[^]*chirindo witness successor/) });
     expect((await run([log], {}, [at(log, 1)])).code).toBe(2);
+  }
+});
+
+it("a rotation that deletes the oldest file before it renames the log: a look in between doesn't say CHANGED", async () => {
+  const log = fresh();
+  put(log, [1, 2, 3].map((n) => `{"n":${n}}`));
+  expect((await run([log])).code).toBe(0);
+  // Rotated once with nobody watching, and once more: only the first half of that is done when the run begins.
+  renameSync(log, `${log}.1`);
+  put(log, ['{"n":4}']);
+  rmSync(`${log}.1`);
+  calm(); // a wait must last as long as it does in use
+  setTimeout(() => {
+    renameSync(log, `${log}.1`);
+    put(log, ['{"n":5}']);
+  }, 80);
+  const r = await run([log]);
+  calm = hurry();
+  expect(r).toMatchObject({ code: 2, text: expect.stringContaining("rotated more than once") });
+  expect(r.text).not.toContain("CHANGED");
+});
+
+it("a process that runs on doesn't judge the log in the middle of such a rotation: it opens it again", async () => {
+  const log = fresh();
+  put(log, ['{"n":1}', '{"n":2}']);
+  const l = await LogWriter.open({ path: log, witness: { url: w.url, key: w.publicKeyHex, name: w.name } });
+  try {
+    expect((await l.cover()).ok).toBe(true);
+    renameSync(log, `${log}.1`);
+    put(log, ['{"n":3}']);
+    l.readNew();
+    rmSync(`${log}.1`);
+    expect(() => {
+      for (let i = 0; i < 3; i++) l.readNew(0);
+    }).toThrow(Reopen);
+  } finally {
+    l.close();
   }
 });
