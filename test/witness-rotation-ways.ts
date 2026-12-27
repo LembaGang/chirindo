@@ -247,7 +247,7 @@ export async function oneLog(seed: number, w: Seen, root: string): Promise<Told>
         continue;
       }
       // A copy that somebody made of the log isn't the log's: it goes to another folder, as told.
-      if (a === null && /came since the last run and look/.test(r.out) && existsSync(`${log}.bak`)) {
+      if (a === null && /came since the last run(?: and look|, and .* holds some of the same lines)/.test(r.out) && existsSync(`${log}.bak`)) {
         did.push("moved the backup away");
         renameSync(`${log}.bak`, join(mkdtempSync(join(root, "away-")), "agent.log.bak"));
         r = await run([log]);

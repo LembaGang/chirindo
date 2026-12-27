@@ -161,7 +161,7 @@ describe("nothing is passed over, and nothing is recorded twice", () => {
     await run([log]);
     rotate(log);
     await all(log, 2);
-    execFileSync("sh", ["-c", 'cp -p "$0.1" "$0" && rm "$0.1"', log]);
+    execFileSync("sh", ["-c", 'cp "$0.1" "$0" && rm "$0.1"', log]);
     appendFileSync(log, "three\n");
     expect(await run([log])).toMatchObject({ code: 0, text: expect.stringContaining("If you put that older file back instead, with a copy, those lines are on record twice now") });
   });
