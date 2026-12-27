@@ -98,7 +98,7 @@ import { eraseRetained, sha256Tagged } from "./trial/files.js";
 import { PRINTABLE_256 } from "./trial/rules.js";
 import { openPurchaseCheck } from "./purchase/check.js";
 import { createPurchaseServer } from "./purchase/http.js";
-import { runOtelReceiverCli } from "./otel/command.js";
+import { OTEL_RECEIVER_FLAGS, runOtelReceiverCli } from "./otel/command.js";
 import { DEFAULT_PAYMENT_KEYS_URL, verifyPaymentAttestation, type PaymentKey } from "./payment.js";
 import { buildIssuerPack, checkIssuerPack, type Selection, type WitnessMode } from "./issuer/pack.js";
 import { formatIssuerProofResult, verifyIssuerProof, type ProofWitnessKey } from "./issuer-records/proof.js";
@@ -194,6 +194,14 @@ Defaults:
   --out    (export-jwks) = <data-dir>/jwks.json
   --port   (trial-recorder) = ${TRIAL_DEFAULT_PORT}, on --host 127.0.0.1
   --port   (purchase-check) = ${PURCHASE_DEFAULT_PORT}, on --host 127.0.0.1
+
+Every command:
+  chirindo <command> --help (or -h) prints that command's usage and exits 0;
+  it reads, writes, binds and sends nothing. A flag the command does not read,
+  an argument beyond the ones its usage names (verify takes one <chain-file>:
+  a policy goes in --policy <file>), and any argument after -- are refused
+  with exit 2, naming it, before anything else is done. Only proxy takes
+  arguments after --: its downstream command.
 
 Trial recorder:
   trial-recorder records agent carts over POST /record, /await and /gap on a
@@ -440,8 +448,134 @@ Exit codes:
      POLICY DIGEST MISMATCH /
      NO WITNESS / witness key fetched but not pinned /
      checkpoint refused or witness failure
-  2  usage error
+  2  usage error (a flag the command does not read, an extra argument or
+     an argument after -- included)
 `;
+}
+
+// L-21. The flags each command reads, checked in main() before the command
+// runs: `--help` or `-h` prints the command's usage and exits 0 with nothing
+// written, bound or sent; any other flag is refused with exit 2, naming it and
+// the valid flags. Before this, an unread flag was silently ignored, so
+// `verify --polcy other.json` (a typo) printed VALID and `witness-serve --help`
+// started a witness and wrote a private key into the current folder. A
+// command missing from this table is an unknown command (fail-closed).
+interface CommandSpec {
+  flags: readonly string[];
+  // The arguments that are not flags, in order, as the Usage block names them
+  // (L-21). One more is refused with exit 2, naming it. A command checks for a
+  // missing one itself, with its own usage message, as before.
+  positionals: readonly string[];
+  // Only proxy: everything after `--` is its downstream command. For every
+  // other command an argument after `--` is refused with exit 2 (L-21).
+  passthrough?: true;
+  // verify: a stray argument that looks like a file is most likely a policy
+  // given without its flag, so the refusal names the flag to use.
+  strayFileFlag?: string;
+  // Read only to be refused with the command's own message (exit 2); not listed.
+  refusedByCommand?: readonly string[];
+  // issuer-pack reports usage errors as one JSON refusal line on stdout.
+  jsonRefusal?: boolean;
+}
+const WITNESS_TARGET_FLAGS = ["witness", "witness-key", "witness-name", "witness-account-key-file"] as const;
+const PROOF_CHECK_FLAGS = ["expect-thumbprint", "witness-key", "witness", "witness-name", "require", "offline", "json"] as const;
+const COMMANDS = new Map<string, CommandSpec>([
+  ["init", { flags: ["dir"], positionals: [] }],
+  ["export-jwks", { flags: ["dir", "out"], positionals: [] }],
+  ["proxy", {
+    flags: ["policy", "server-label", "dir", "chain", "session-id", "jwks-uri", "checkpoint-every", ...WITNESS_TARGET_FLAGS, "allow-nonstandard-tool-names"],
+    positionals: [],
+    passthrough: true,
+    refusedByCommand: ["witness-account-key"],
+  }],
+  ["checkpoint", { flags: ["dir", ...WITNESS_TARGET_FLAGS], positionals: ["<chain-file>"], refusedByCommand: ["witness-account-key"] }],
+  ["verify", {
+    flags: ["key", "jwks", "expect-thumbprint", "trust-file", "max-skew-ms", "allow-unproven-delivery", "witness", "witness-file", "witness-key", "witness-key-id", "witness-name", "policy"],
+    positionals: ["<chain-file>"],
+    strayFileFlag: "policy",
+    refusedByCommand: ["witness-account-key-file", "witness-account-key"],
+  }],
+  ["trial-recorder", {
+    flags: ["server-label", "dir", "port", "host", "token-file", "jwks-uri", ...WITNESS_TARGET_FLAGS],
+    positionals: [],
+    refusedByCommand: ["witness-account-key"],
+  }],
+  ["otel-receiver", { flags: OTEL_RECEIVER_FLAGS, positionals: [] }],
+  ["trial-erase", { flags: ["dir", "args-hash", "order-ref"], positionals: [] }],
+  ["purchase-check", {
+    flags: ["token-file", "dir", "port", "host", "server-label", "jwks-uri", ...WITNESS_TARGET_FLAGS],
+    positionals: [],
+    refusedByCommand: ["witness-account-key"],
+  }],
+  ["payment", { flags: ["rpc", "pay-to", "receipt", "keys", "json"], positionals: ["verify", "<attestation.json>"] }],
+  ["issuer-pack", {
+    flags: ["dir", "out", "from", "to", "order-ref", "instruction", "instructions-dir", "request-file", "consent-file", "consent-missing-ok", "provider-key", "charge-file", "key", "jwks", "witness", "witness-key", "witness-name", "witness-file-only", "now", "allow-failed", "same-party", "grant-issuers", "grant-required-scope", "grant-key-proofs"],
+    positionals: [],
+    jsonRefusal: true,
+  }],
+  ["issuer-pack-check", {
+    flags: ["expect-thumbprint", "expect-grant-issuer-thumbprint", "expect-key-history-observer", "key-history-witness-key", "key-history-witness-name", "key-history-witness", "require-grant-key-history", "json"],
+    positionals: ["<pack.zip>"],
+  }],
+  ["issuer-proof-check", { flags: PROOF_CHECK_FLAGS, positionals: ["<bundle.json>"] }],
+  ["witness-serve", { flags: ["port", "host", "data", "name", "key-id"], positionals: [] }],
+  ["key-history-check", { flags: PROOF_CHECK_FLAGS, positionals: ["<proof.json>"] }],
+]);
+
+// The command's lines of the Usage block in helpText(), so the two never differ.
+function commandUsage(command: string): string {
+  const text = helpText();
+  const head = "\nUsage:\n";
+  const start = text.indexOf(head) + head.length;
+  const lines: string[] = [];
+  let mine = false;
+  for (const line of text.slice(start, text.indexOf("\n\n", start)).split("\n")) {
+    const m = /^ {2}chirindo (\S+)/.exec(line);
+    if (m !== null) mine = m[1] === command;
+    if (mine) lines.push(line);
+  }
+  return `Usage:\n${lines.join("\n")}\n\nRun 'chirindo --help' for the defaults, what each option does and the exit codes.\n`;
+}
+
+// The first flag the command does not read: a --name it has no use for, or a
+// single-dash token (-x), which no command takes. Undefined when all are known.
+function unknownFlagOf(args: ParsedArgs, spec: CommandSpec): string | undefined {
+  for (const name of args.flags.keys()) {
+    if (!spec.flags.includes(name) && !(spec.refusedByCommand ?? []).includes(name)) return `--${name}`;
+  }
+  return args.positional.find((p) => /^-[^-]/.test(p));
+}
+
+// L-21. The first argument the command has no place for, as the message to
+// refuse it with: one beyond the arguments its usage names (`verify chain.jsonl
+// policy.json`, the --policy forgotten, used to print VALID with the policy
+// never compared), or one after `--` on any command but proxy (`verify
+// chain.jsonl -- --policy x` printed VALID too). Undefined when there is none.
+// A bare `--` with nothing after it is not refused: there is nothing to misread.
+function strayArgumentOf(command: string, args: ParsedArgs, spec: CommandSpec): string | undefined {
+  const takes =
+    spec.positionals.length === 0
+      ? `${command} takes no argument besides its flags${spec.passthrough === true ? "; its downstream command goes after --" : ""}`
+      : `${command} takes ${["", "one argument", "two arguments"][spec.positionals.length] ?? `${spec.positionals.length} arguments`}, ${spec.positionals.join(" ")}`;
+  const extra = args.positional[spec.positionals.length];
+  if (extra !== undefined) {
+    const hint =
+      spec.strayFileFlag !== undefined && looksLikePath(extra)
+        ? `; if ${extra} is a ${spec.strayFileFlag} file, pass it as --${spec.strayFileFlag} ${extra}`
+        : "";
+    return `unexpected argument ${extra} (${takes}${hint}; --help prints the usage)`;
+  }
+  const tail = args.passthrough[0];
+  if (tail !== undefined && spec.passthrough !== true) {
+    return `unexpected argument after --: ${tail} (${command} reads nothing after --, so its flags go before it; only proxy takes arguments after --)`;
+  }
+  return undefined;
+}
+
+// A file name or path, as a person types one: it has a slash, or ends in an
+// extension (policy.json, ./p, C:\p.json). Only used to word a refusal.
+function looksLikePath(a: string): boolean {
+  return /[\/\\]/.test(a) || /\.[A-Za-z0-9]{1,10}$/.test(a);
 }
 
 interface ParsedArgs {
@@ -1953,6 +2087,33 @@ async function main(argv: string[]): Promise<number> {
   ) {
     process.stdout.write(helpText());
     return args.command === undefined ? 2 : 0;
+  }
+  const spec = COMMANDS.get(args.command);
+  if (spec === undefined) {
+    process.stderr.write(`unknown command: ${args.command}\n`);
+    process.stderr.write(helpText());
+    return 2;
+  }
+  // L-21: help, unknown flags and stray arguments are settled here, before the
+  // command reads a file, writes one, binds a port or sends a request.
+  // Arguments after `--` belong to proxy's downstream command and are never
+  // read as help or flags; on any other command they are refused.
+  if (args.flags.has("help") || args.positional.includes("-h")) {
+    process.stdout.write(commandUsage(args.command));
+    return 0;
+  }
+  const unknown = unknownFlagOf(args, spec);
+  if (unknown !== undefined) {
+    const message = `unknown flag ${unknown} (valid flags: ${spec.flags.map((f) => `--${f}`).join(", ")}; --help prints the usage)`;
+    if (spec.jsonRefusal === true) process.stdout.write(JSON.stringify({ refusal: "invalid-input", message }) + "\n");
+    else process.stderr.write(`chirindo ${args.command}: ${message}\n`);
+    return 2;
+  }
+  const stray = strayArgumentOf(args.command, args, spec);
+  if (stray !== undefined) {
+    if (spec.jsonRefusal === true) process.stdout.write(JSON.stringify({ refusal: "invalid-input", message: stray }) + "\n");
+    else process.stderr.write(`chirindo ${args.command}: ${stray}\n`);
+    return 2;
   }
   switch (args.command) {
     case "init":
