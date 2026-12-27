@@ -1,8 +1,11 @@
 // L-21. Every chirindo command: `--help` and `-h` print its usage, exit 0 and
 // leave no trace (no file or folder, no key, no listening socket, no outbound
 // connection); a flag the command does not read is refused with exit 2 before
-// the command does anything. Before L-21, `verify --polcy other.json` (a typo
-// of --policy) printed VALID, and `witness-serve --help` started a witness on
+// the command does anything, and so is an argument beyond the ones its usage
+// names or any argument after `--` (proxy alone takes those: its downstream
+// command). Before L-21, `verify --polcy other.json` (a typo of --policy),
+// `verify chain.jsonl policy.json` and `verify chain.jsonl -- --policy x` all
+// printed VALID, and `witness-serve --help` started a witness on
 // 127.0.0.1:8787 and wrote ./witness-data with a private key.
 //
 // Each run happens in a new, empty working folder, with a guard module loaded
@@ -341,6 +344,96 @@ describe("L-21: a flag the command does not read is refused (exit 2) before anyt
       const r = await launch(["verify", ...usable.verify, "--witness-account-key-file", join(fx, "token")], emptyCwd());
       expect(r.status).toBe(2);
       expect(r.stderr).toContain("it takes no account key");
+    }, CLI_E2E_TIMEOUT_MS);
+  });
+
+  // L-21, second part. An argument the command has no place for is refused
+  // the same way: one beyond the arguments its usage names, and anything after
+  // `--` on every command but proxy (whose downstream command goes there). On
+  // f7cf170 both were ignored, so `verify chain.jsonl policy.json` (the
+  // --policy forgotten) and `verify chain.jsonl -- --policy x` printed VALID.
+  describe("an argument the command has no place for is refused (exit 2) before anything is done", () => {
+    const refusalText = (cmd: Command, r: Run): string => {
+      if (cmd !== "issuer-pack") return r.stderr;
+      const j = JSON.parse(r.stdout) as { refusal: string; message: string };
+      expect(j.refusal).toBe("invalid-input");
+      return j.message;
+    };
+
+    for (const cmd of COMMANDS) {
+      it(`${cmd} with one argument more than its usage names`, async () => {
+        const cwd = emptyCwd();
+        const before = listing(fx);
+        const stray = "extra-arg.json";
+        const argv = cmd === "proxy" ? [cmd, ...usable[cmd], stray, "--", process.execPath, "-e", ""] : [cmd, ...usable[cmd], stray];
+        const r = await launch(argv, cwd);
+        expect(r.status, r.stdout + r.stderr).toBe(2);
+        expect(refusalText(cmd, r)).toContain(stray);
+        expect(r.stderr).not.toContain(NET_MARK);
+        expect(listing(cwd)).toEqual([]);
+        expect(listing(fx)).toEqual(before);
+      }, CLI_E2E_TIMEOUT_MS);
+    }
+
+    for (const cmd of COMMANDS.filter((c) => c !== "proxy")) {
+      it(`${cmd} with an argument after --`, async () => {
+        const cwd = emptyCwd();
+        const before = listing(fx);
+        const r = await launch([cmd, ...usable[cmd], "--", "extra-tail"], cwd);
+        expect(r.status, r.stdout + r.stderr).toBe(2);
+        expect(refusalText(cmd, r)).toContain("extra-tail");
+        expect(r.stderr).not.toContain(NET_MARK);
+        expect(listing(cwd)).toEqual([]);
+        expect(listing(fx)).toEqual(before);
+      }, CLI_E2E_TIMEOUT_MS);
+    }
+
+    it("proxy (the documented pass-through): its downstream command after -- still runs, exit 0", async () => {
+      const own = emptyCwd();
+      const argv = ["proxy", "--policy", chain.policyPath, "--server-label", "t", "--dir", join(fx, "gate"), "--chain", join(own, "c.jsonl"), "--", process.execPath, "-e", ""];
+      const r = await launch(argv, emptyCwd());
+      expect(r.status, r.stderr).toBe(0);
+    }, CLI_E2E_TIMEOUT_MS);
+
+    it("verify <chain> <policy file>: exit 2, no verdict, names the argument and suggests --policy", async () => {
+      const r = await launch(["verify", ...usable.verify, otherPolicy], emptyCwd());
+      expect(r.status).toBe(2);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toContain(`chirindo verify: unexpected argument ${otherPolicy}`);
+      expect(r.stderr).toContain(`--policy ${otherPolicy}`);
+    }, CLI_E2E_TIMEOUT_MS);
+
+    it("verify <chain> <word>: exit 2, no verdict; no --policy hint for what is not a file name", async () => {
+      const r = await launch(["verify", ...usable.verify, "stray"], emptyCwd());
+      expect(r.status).toBe(2);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toContain("chirindo verify: unexpected argument stray");
+      expect(r.stderr).not.toContain("--policy stray");
+    }, CLI_E2E_TIMEOUT_MS);
+
+    for (const tail of [["x"], ["--policy", "<other>"]]) {
+      it(`verify <chain> -- ${tail.join(" ")}: exit 2, no verdict`, async () => {
+        const argv = tail.map((a) => a.replace("<other>", otherPolicy));
+        const r = await launch(["verify", ...usable.verify, "--", ...argv], emptyCwd());
+        expect(r.status).toBe(2);
+        expect(r.stdout).toBe("");
+        expect(r.stderr).toContain(`chirindo verify: unexpected argument after --: ${argv[0]}`);
+      }, CLI_E2E_TIMEOUT_MS);
+    }
+
+    it("control: a bare -- with nothing after it is not refused (VALID)", async () => {
+      const r = await launch(["verify", ...usable.verify, "--"], emptyCwd());
+      expect(r.status).toBe(0);
+      expect(r.stdout).toMatch(/^VALID — /);
+    }, CLI_E2E_TIMEOUT_MS);
+
+    it("--help still wins over a stray argument, and leaves no trace", async () => {
+      const cwd = emptyCwd();
+      const r = await launch(["verify", "chain.jsonl", "policy.json", "--help"], cwd);
+      expect(r.status).toBe(0);
+      expect(r.stdout.startsWith("Usage:\n")).toBe(true);
+      expect(r.stderr).not.toContain(NET_MARK);
+      expect(listing(cwd)).toEqual([]);
     }, CLI_E2E_TIMEOUT_MS);
   });
 
