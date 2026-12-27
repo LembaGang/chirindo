@@ -361,7 +361,7 @@ describe("what a release needs", () => {
     // The second place fails only when it is written to: the first copy is named, to be deleted.
     const late = node(script, "--out", three, "--out", join(tmp, "a file", "x"));
     expect(late).toMatchObject({ status: 2, stdout: "" });
-    expect(late.stderr).toContain(`Delete ${JSON.stringify(join(three, file)).slice(1, -1)} and begin again`);
+    expect(late.stderr).toContain(`Delete ${join(three, file)} and begin again`);
     for (const bad of [["--out"], ["--out", one, "--out"], ["--out", "--out"], ["--out", one, "--out", two, "--out", three], ["--to", three]]) expect(node(script, ...bad)).toMatchObject({ status: 2, stdout: "" });
   }, 30_000);
 });
