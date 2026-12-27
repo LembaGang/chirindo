@@ -412,7 +412,9 @@ export class Beside {
     if (x === undefined && this.on.start === 0 && this.on.read.length === 0 && this.files.length === 0) return this.tells(current, { rest: now.entries.slice(current.length) }) && !this.canComeAgain(x) ? undefined : "say";
     if (x === undefined) {
       const before = [...this.own.keys()].filter(this.isBefore);
-      if (before.length > 0) return before.some((f) => f.name.number === 0 || f.name.number === 1) ? undefined : "ask";
+      // A number shows that none came in between, or that one is missing. A date doesn't: there what the lines say decides.
+      if (before.some((f) => f.name.number === 0 || f.name.number === 1)) return undefined;
+      if (before.some((f) => f.name.number > 1)) return "ask";
     } else if (this.follows(x)) return x.name.number < 0 && this.howSure(x) === "ask" ? "say" : undefined;
     return this.howSure(x);
   }
@@ -454,13 +456,18 @@ export class Beside {
   };
 
   // Whether no line of the file read last, which this one begins with, has a time, or a number that others of its kind
-  // have otherwise. Such lines can come again word for word, also when they came just once until now.
+  // have otherwise. Such lines can come again word for word, also when they came just once until now. So can a few
+  // with a number that starts again in each file: another file has the same one, or it is the line's place in its file.
   private canComeAgain(x: Rotated | undefined): boolean {
     const lines = firstLines(x?.path ?? this.on.path);
     const kind = (l: string): string => l.replace(/[0-9a-f]{8,}|\d+/gi, "#");
+    const numbers = (l: string): string => (l.match(/\d+/g) ?? []).join(" ");
+    const others = [this.on.path, ...this.files.map((f) => f.path)].filter((f) => f !== (x?.path ?? this.on.path)).flatMap(firstLines);
     const all = new Map<string, Set<string>>();
-    for (const l of [...lines, ...[this.on.path, ...this.files.map((f) => f.path)].filter((f) => f !== x?.path).flatMap(firstLines)]) all.set(kind(l), (all.get(kind(l)) ?? new Set()).add(l));
-    return !lines.slice(0, this.current.length).some((l) => /\d\d:\d\d|\d{10}/.test(l) || all.get(kind(l))!.size > 1);
+    for (const l of [...lines, ...others]) all.set(kind(l), (all.get(kind(l)) ?? new Set()).add(l));
+    const { length } = this.current;
+    const again = (l: string, i: number): boolean => length <= 10 && ((this.on.start > 0 && [String(i), String(i + 1)].includes(numbers(l))) || others.some((o) => o !== l && numbers(o) === numbers(l)));
+    return !lines.slice(0, length).some((l, i) => /\d\d:\d\d|\d{10}/.test(l) || (all.get(kind(l))!.size > 1 && !again(l, i)));
   }
 
   private howSure(x: Rotated | undefined): "ask" | "say" {

@@ -694,3 +694,42 @@ it("an older file that was copied, and got a late line, holds one line that isn'
   expect((await run([log])).text).toContain("WITNESSED: 4 entries");
   expect((await run(["check", `${log}.1`, log], { id: await idOf(log) })).code).toBe(0);
 });
+
+describe("an editor saves the log anew, under a new ID, after a rotation to a dated name", () => {
+  for (const [what, more] of [["as it was", 0], ["with a line more", 1]] as const)
+    for (const packed of [false, true])
+      it(`${what}, the older file ${packed ? "packed" : "not packed"}: lines with a number go on, lines that repeat stop`, async () => {
+        for (const line of [entry, () => "ok"]) {
+          const log = fresh();
+          put(`${log}-20261201`, [line(1), line(2)]);
+          if (packed) execFileSync("gzip", [`${log}-20261201`]);
+          put(log, [line(3), line(4)]);
+          expect((await run([log], {}, [`${log}-20261201${packed ? ".gz" : ""}`])).code).toBe(0);
+          await pause();
+          put(`${log}~`, [3, 4, 5].slice(0, 2 + more).map((n) => line(n)));
+          renameSync(`${log}~`, log);
+          const r = await run([log]);
+          if (line === entry) expect(r).toMatchObject({ code: 0, text: expect.stringContaining(`all ${4 + more} entries`.replace(/^all 5/, "5")) });
+          else expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/no answer is asked for/) });
+        }
+      });
+});
+
+it("a number that starts again in each file doesn't show which file was read last", async () => {
+  for (const at of [(log: string, i: number) => `${log}.${i}`, (log: string, i: number) => `${log}-2026120${5 - i}`]) {
+    const log = fresh();
+    const line = (n: number, what: string): string => `{"n":${n},"event":"${what}"}`;
+    put(at(log, 1), [line(1, "send"), line(2, "send")]);
+    put(log, [line(1, "search")]);
+    expect((await run([log], {}, [at(log, 1)])).code).toBe(0);
+    await pause();
+    // It got more, was rotated and deleted, and so was the one before it. Two came after it.
+    rmSync(at(log, 1));
+    rmSync(log);
+    put(at(log, 1), [line(1, "search"), line(2, "send"), line(3, "send")]);
+    put(log, [line(1, "send")]);
+    const r = await run([log]);
+    expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/no answer is asked for[^]*chirindo witness successor/) });
+    expect((await run([log], {}, [at(log, 1)])).code).toBe(2);
+  }
+});
