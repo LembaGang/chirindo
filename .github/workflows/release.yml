@@ -12,12 +12,12 @@ name: release
 # (npm "trusted publishing", https://docs.npmjs.com/trusted-publishers). The
 # owner sets that up once, on npmjs.com: the package > Settings > Trusted
 # publishing > GitHub Actions, organization LembaGang, repository chirindo,
-# workflow release.yml. Staging is always allowed there. This file never uses
-# "npm publish", so that can be unticked once 0.8.0 is out (its own release.yml
-# used it). The confirm word and the main check below are in this file, so
-# somebody who can push a branch could leave them out. What stops that person is
-# the owner's approval on npmjs.com, and the environment "npm" in this
-# repository's settings once it allows only main and asks for a reviewer.
+# workflow release.yml, the environment field left empty: no job here names one,
+# and what npm trusts must fit exactly. Staging is always allowed there. This
+# file never uses "npm publish", so that can be unticked once 0.8.0 is out (its
+# own release.yml used it). The confirm word and the main check below are in this
+# file, so somebody who can push a branch could leave them out. What stops that
+# person is the owner's approval on npmjs.com.
 #
 # Three jobs on purpose, each on a machine of its own.
 #   pack   builds and packs, and takes the package's SHA-256, before any test tool has
@@ -247,7 +247,6 @@ jobs:
     needs: [pack, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: npm
     permissions:
       id-token: write # npm's trusted publishing; no other permission
     steps:

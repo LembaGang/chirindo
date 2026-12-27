@@ -106,7 +106,8 @@ describe("release.yml: the package that goes out", () => {
   });
   it("is handed to npm by a job that has none of the repository's code, as a staged package", () => {
     expect(stage).not.toMatch(/actions\/checkout|npm ci|node scripts/);
-    expect(stage).toMatch(/^    environment: npm$/m);
+    // npm trusts repository, file and environment together; its owner saved it without one.
+    expect(jobs).not.toMatch(/^ *environment:/m);
     const publishing = [...stage.matchAll(/npm@\S+ (.*)/g)].map((m) => m[1]!);
     expect(publishing).toHaveLength(1);
     expect(publishing[0]).toMatch(/^stage publish "\$GITHUB_WORKSPACE\/in\/\$FILE" .*--ignore-scripts .*--registry=https:\/\/registry\.npmjs\.org\//);

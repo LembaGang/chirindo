@@ -21,6 +21,9 @@ export default function setup() {
     const file = process.env.CHIRINDO_TESTS_OUTSIDE;
     const attempts = [...new Set(readFileSync(file, "utf8").split("\n").filter(Boolean))];
     rmSync(join(file, ".."), { recursive: true, force: true });
-    if (attempts.length > 0) throw new Error(`a test tried to reach another machine (refused):\n${attempts.join("\n")}`);
+    if (attempts.length > 0) {
+      process.exitCode = 1; // vitest prints what a teardown throws, and ends with 0 all the same
+      throw new Error(`a test tried to reach another machine (refused):\n${attempts.join("\n")}`);
+    }
   };
 }
