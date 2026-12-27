@@ -82,7 +82,10 @@ it("a packed file that kept its time is known again", async () => {
 });
 
 it("one whose time was cut to an earlier whole second is asked about; moved away as told, all is on record once", async () => {
-  const { log, packed, r } = await life((ms) => Math.floor(ms / 1000) * 1000 - 1000);
+  // Early in a second: the cut time then lies before the file was made, and less than two seconds before the last run.
+  // Were it further back, that alone would show that it is an older file, and nothing would be asked.
+  while (![1, 2, 3].includes(Math.floor(new Date().getMilliseconds() / 100))) await new Promise((r) => setTimeout(r, 20));
+  const { log, packed, r } = await life((ms) => Math.floor(ms / 1000) * 1000);
   // It stops, and nothing is on record that wasn't before. No printed answer would put lines there twice.
   expect(r).toMatchObject({ code: 2, text: expect.stringMatching(/^NOT DONE: "agent\.log\.2\.gz" says nothing but what is on record already[^]*Nothing was sent[^]*move it to another folder/) });
   expect(r.text).not.toContain("--rotated");
