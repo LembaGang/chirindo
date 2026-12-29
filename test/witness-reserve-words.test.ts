@@ -132,11 +132,20 @@ describe("the reserve key as 24 words", () => {
       const made = terminal(["new"], [start, [enter, "\r"], ...typed(all)]);
       expect(made.code).toBe(0);
       const pledge = /^sha256:[0-9a-f]{64}(?=\r?$)/m.exec(left(made.screen))![0];
-      expect(left(made.screen)).toContain(`HO witness reserve key, ${new Date().toISOString().slice(0, 10)}, ${pledge.slice(7, 15)}. No crypto wallet.`);
       const key = find(numbers(made.words) as number[], pledge)!.key;
       expect(pledgeOf(key)).toBe(pledge);
-      // Nothing of the key outside the screen that is gone.
-      for (const w of made.words.filter((w) => w.length > 5)) expect(left(made.screen)).not.toMatch(new RegExp(`\\b${w}\\b`));
+      // Nothing of the key outside the screen that is gone: what is left is this text and no more. (Looking for each
+      // word in it finds "witness" now and then: that is one of the 2,048.)
+      expect(left(made.screen).replaceAll("\r", "")).toBe(`The words on the paper are right. Two things are left:
+
+1. Write this on the same paper: HO witness reserve key, ${new Date().toISOString().slice(0, 10)}, ${pledge.slice(7, 15)}. No crypto wallet.
+2. Send this line to Claude. It is not secret:
+
+${pledge}
+
+Then close this window. The words can't be shown again. If you run this again, it makes another key,
+and this paper is worth nothing for that one.
+`);
       expect(made.screen).not.toContain(key.toString("hex"));
 
       const checked = terminal(["check", pledge], typed(made.words));

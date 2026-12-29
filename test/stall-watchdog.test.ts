@@ -155,6 +155,9 @@ describe("stall watchdog: end to end", () => {
     // Detection within one 5 s check of the budget, plus vitest's start-up.
     expect(seconds).toBeLessThan(45);
     if (process.platform !== "win32") {
+      // The log says whether the stuck worker ran or waited; on a Mac also where.
+      expect(out).toMatch(/the processes under this run [^]*\n\s*\d+\s+\d+\s+\S+\s+[\d.,]+\s+\S+\s+\S*node/);
+      if (process.platform === "darwin") expect(out).toMatch(/where \d+ was:\n[^]*Call graph/);
       // A SIGKILL is delivered asynchronously: allow it a moment to land.
       const gone = () => !spawnSync("ps", ["-A", "-o", "args="], { encoding: "utf8" }).stdout.includes(`stall-fixture-${tag}`);
       expect(await waitFor(gone, 5_000, 100)).toBe(true);

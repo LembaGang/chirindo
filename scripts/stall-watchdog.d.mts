@@ -23,6 +23,7 @@ export declare function fileBudget(stallMs: number, timeouts?: (number | undefin
 export declare function stalledFiles(inFlight: Map<string, InFlightFile>, nowMs: number): StalledFile[];
 export declare function stallMessage(stalled: StalledFile[]): string;
 export declare function descendantsOf(rootPid: number, psOutput: string): number[];
+export declare function whatTheyDid(rootPid: number): string;
 export declare function endRun(code: number): never;
 
 interface ModuleLike {

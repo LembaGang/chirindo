@@ -58,7 +58,9 @@ async function seen(what) {
   const window = new headless.Terminal({ cols: 120, rows: 30, scrollback: 100_000, allowProposedApi: true });
   await new Promise((done) => window.write(raw, done));
   const held = [window.buffer.normal, window.buffer.active].flatMap((b) => Array.from({ length: b.length }, (_, i) => b.getLine(i)?.translateToString(true) ?? ""));
-  const found = held.filter((l) => words.some((w) => w.length > 5 && new RegExp(`\\b${w}\\b`).test(l)));
+  // The words stand there as "3. word" and "Word 3 of 24: word". One of them in a sentence is chance: "witness", "window"
+  // and others are in the list of 2,048 too.
+  const found = held.filter((l) => /\bWord \d+ of 24:/.test(l) || words.some((w, i) => new RegExp(`(^|\\D)${i + 1}\\.\\s+${w}\\b`).test(l)) || new Set(l.match(/[a-z]+/g)?.filter((x) => words.includes(x))).size > 3);
   if (found.length || !held.some((l) => l.includes(pledge))) console.log(`the window still holds:\n${held.filter((l) => l).join("\n")}\nand it was sent: ${JSON.stringify(raw.slice(-6000))}`);
   must(held.some((l) => l.includes(pledge)) && found.length === 0, what);
 }

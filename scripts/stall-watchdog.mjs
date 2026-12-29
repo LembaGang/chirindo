@@ -91,12 +91,28 @@ export function descendantsOf(rootPid, psOutput) {
   return out;
 }
 
+// What the processes under this one were doing, for the log: whether a stuck one runs or waits,
+// and on macOS, whose own tool for it is always there, where in the program.
+export function whatTheyDid(rootPid) {
+  const say = (cmd, args) => spawnSync(cmd, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 1 << 26 }).stdout ?? "";
+  const pids = descendantsOf(rootPid, say("ps", ["-A", "-o", "pid=,ppid="])).filter((pid) => !/^ps\b/.test(say("ps", ["-o", "args=", "-p", String(pid)])));
+  if (pids.length === 0) return "";
+  const out = ["[stall-watchdog] the processes under this run (pid, parent, state, % of a processor, time used, command):", say("ps", ["-o", "pid,ppid,state,pcpu,time,args", "-p", pids.join(",")]).split("\n").map((l) => l.slice(0, 200)).join("\n")];
+  if (process.platform === "darwin") for (const pid of pids.slice(0, 8)) out.push(`[stall-watchdog] where ${pid} was:`, say("sample", [String(pid), "1", "-mayDie"]).split("\n").slice(0, 90).map((l) => l.slice(0, 200)).join("\n"));
+  return out.join("\n");
+}
+
 // Ends the run. A stuck worker answers nothing, so vitest cannot close it:
 // on Linux and macOS every process under this one (the workers and anything
 // they started) is killed first, so nothing is left holding the CI step open.
 // On Windows the run still exits 1; a stuck worker may outlive it there.
 export function endRun(code) {
   if (process.platform !== "win32") {
+    try {
+      process.stderr.write(whatTheyDid(process.pid) + "\n");
+    } catch {
+      /* it only helps to find the cause */
+    }
     try {
       const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 5_000 });
       for (const pid of descendantsOf(process.pid, ps.stdout ?? "")) {
