@@ -37,8 +37,12 @@ await until(/PS [A-Z]:[^\n>]*> ?/);
 must(scripts().length === 0, "a failed download makes nothing and leaves nothing");
 
 type(line("node $f new"));
-await until(/everything else is closed, press Enter\. ?/);
-type("\r");
+const closed = /everything else is closed, type "ready" and press Enter\. ?/;
+await until(closed);
+type("\r"); // pressed too early: nothing happens
+await until(closed);
+must(!/\d+\. [a-z]{3,8} /.test(plain(raw).slice(at - 400)), "an early Enter shows no words");
+type("ready\r");
 await until(/on the paper, press Enter\. ?/);
 const words = [];
 for (const [, n, w] of plain(raw).matchAll(/(\d+)\.\s+([a-z]{3,8})\b/g)) words[n - 1] = w;

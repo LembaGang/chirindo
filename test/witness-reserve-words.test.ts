@@ -126,7 +126,7 @@ describe("the reserve key as 24 words", () => {
 
   describe.skipIf(process.platform === "win32")("in a terminal", () => {
     const all = Array.from({ length: 24 }, (_, i) => `<${i + 1}${i % 2 ? ":4" : ""}>`);
-    const start: [string, string] = ["everything else is closed, press Enter\\. ", "\r"], enter = "on the paper, press Enter\\. ";
+    const start: [string, string] = ['type "ready" and press Enter\\. ', "ready\r"], enter = "on the paper, press Enter\\. ";
 
     it("makes a key, checks the paper, and hands over the 64 characters for exactly that pledge", () => {
       const made = terminal(["new"], [start, [enter, "\r"], ...typed(all)]);
@@ -169,6 +169,8 @@ describe("the reserve key as 24 words", () => {
       expect(other).toMatchObject({ code: 2, out: "" });
       expect(left(other.screen)).toContain("Stopped. Nothing was kept.");
 
+      const early = terminal(["new"], [[start[0], "\r"], [start[0], "yes\r"], [start[0], "\x03"]]);
+      expect(early).toMatchObject({ code: 2, words: Array(24).fill(null) });
       const halted = terminal(["new"], [start, [enter, "\x03"]]);
       expect(halted.code).toBe(2);
       expect(left(halted.screen)).not.toMatch(/sha256|\d+\. [a-z]+/);

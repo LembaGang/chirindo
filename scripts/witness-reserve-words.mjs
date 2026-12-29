@@ -239,7 +239,8 @@ async function makeNew(ask) {
   say("In a moment this window shows the 24 words of the reserve key, for you to write on paper.\n");
   say("First close Claude, Chrome and every other AI app on this computer, and end any screen sharing:");
   say("whatever sees this screen while the words are on it has the key. You need a pen and one sheet of paper.\n");
-  await ask("When everything else is closed, press Enter. ");
+  // A word, so that an Enter pressed too early doesn't bring the 24 words up.
+  while ((await ask('When everything else is closed, type "ready" and press Enter. ')).trim().toLowerCase() !== "ready");
   const key = randomBytes(32), words = wordsOf(key), line = pledgeOf(key);
   const show = async () => {
     clear();
@@ -310,7 +311,7 @@ async function main(args) {
   if (!process.stdin.isTTY || !tty.isTTY || (what !== "recover" && !process.stdout.isTTY)) stop(`This needs a window with a keyboard, so that nothing else reads the key. ${own}`);
   if (what === "recover" && (process.stdout.isTTY || fstatSync(1).isFile())) stop('"recover" gives out the private key, so it never shows it or writes it to a file: send it on with a pipe, as OPERATOR_RUNBOOK.md section 12 says. To try your words, use "check".');
   process.on("exit", closeScreen);
-  for (const signal of ["SIGTERM", "SIGHUP", "SIGBREAK"]) if (signal !== "SIGBREAK" || process.platform === "win32") process.on(signal, () => stop("Stopped. Nothing was kept."));
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) if (signal !== "SIGBREAK" || process.platform === "win32") process.on(signal, () => stop("Stopped. Nothing was kept."));
   process.stdout.on("error", () => stop("What was to take the key has stopped, so the key was not handed on."));
   openScreen();
   const ask = keyboard();
