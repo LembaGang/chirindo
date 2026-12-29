@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import headless from "@xterm/headless";
 import pty from "node-pty";
 import { find, readWord } from "./witness-reserve-words.mjs";
 
@@ -48,8 +49,16 @@ const [pledge] = await until(/sha256:[0-9a-f]{64}/);
 await until(/PS [A-Z]:[^\n>]*> ?/);
 const key = find(words.map(readWord), pledge)?.key;
 must(key, "the line is the pledge of exactly these words");
-const seen = (what) => { const after = plain(raw.slice(raw.lastIndexOf("\x1b[?1049l"))); must(raw.includes("\x1b[?1049l") && !words.some((w) => w.length > 5 && new RegExp(`\\b${w}\\b`).test(after)), what); };
-seen("no word is in the window afterwards");
+/** Everything that a terminal window would still hold, lines that were scrolled away included. */
+async function seen(what) {
+  const window = new headless.Terminal({ cols: 120, rows: 30, scrollback: 100_000, allowProposedApi: true });
+  await new Promise((done) => window.write(raw, done));
+  const held = [window.buffer.normal, window.buffer.active].flatMap((b) => Array.from({ length: b.length }, (_, i) => b.getLine(i)?.translateToString(true) ?? ""));
+  const found = held.filter((l) => words.some((w) => w.length > 5 && new RegExp(`\\b${w}\\b`).test(l)));
+  if (found.length || !held.some((l) => l.includes(pledge))) console.log(`the window still holds:\n${held.filter((l) => l).join("\n")}\nand it was sent: ${JSON.stringify(raw.slice(-6000))}`);
+  must(held.some((l) => l.includes(pledge)) && found.length === 0, what);
+}
+await seen("no word is in the window afterwards");
 must(scripts().length === 0, "the script is gone");
 
 type(line(`node $f check ${pledge}`));
@@ -67,7 +76,7 @@ for (let i = 0; i < 24; i++) { await until(new RegExp(`Word ${i + 1} of 24: ?`))
 const [, length, hash] = await until(/taken (\d+)\s+([0-9a-f]{64})/);
 must(length === "64" && hash === createHash("sha256").update(key.toString("hex")).digest("hex"), "what takes the key gets its 64 characters, and nothing else");
 await until(/Its public half/);
-seen("no word is in the window afterwards");
+await seen("no word is in the window afterwards");
 must(!raw.includes(key.toString("hex")), "the key itself was never shown");
 
 const history = join(process.env.APPDATA, "Microsoft", "Windows", "PowerShell", "PSReadLine");

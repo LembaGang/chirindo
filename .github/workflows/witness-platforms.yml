@@ -59,14 +59,16 @@ jobs:
         run: node scripts/witness-smoke.mjs check handed-over
       - name: The tests that only check
         run: npx vitest run test/witness-truth.test.ts test/witness-truth-places.test.ts test/witness-partial.test.ts test/witness-found-stays.test.ts test/witness-seal.test.ts test/witness-log-store.test.ts test/witness-handover.test.ts test/witness-windows.test.ts test/witness-reserve-words.test.ts
-      # node-pty gives the test a real Windows console. It is used here only, and never by the package.
+      # node-pty gives the test a real Windows console, and xterm says what a window still holds afterwards. Both are used
+      # here only, and never by the package.
       - name: The reserve key as 24 words, in Windows PowerShell, with the lines that a person pastes
         env:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          npm pack --silent node-pty@1.1.0
+          npm pack --silent node-pty@1.1.0 @xterm/headless@5.5.0
           echo "c7517f19083ddcb05f276904680eb2b11a6b5ecab778b8e4e5685a6d645b3f60  node-pty-1.1.0.tgz" | sha256sum --check
-          npm install --no-save --no-package-lock --ignore-scripts ./node-pty-1.1.0.tgz
+          echo "b4f1f94f36255d9bf8ed3e04f7453385b0a23b21b0fa5978deda19dacb56c7f2  xterm-headless-5.5.0.tgz" | sha256sum --check
+          npm install --no-save --no-package-lock --ignore-scripts ./node-pty-1.1.0.tgz ./xterm-headless-5.5.0.tgz
           node scripts/witness-reserve-words-windows.mjs "https://raw.githubusercontent.com/${{ github.repository }}/$COMMIT/scripts/witness-reserve-words.mjs"
 
   mac:
