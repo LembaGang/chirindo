@@ -70,12 +70,13 @@ await until(/PS [A-Z]:[^\n>]*> ?/);
 const taker = join(tmpdir(), "taker");
 mkdirSync(taker, { recursive: true });
 writeFileSync(join(taker, "package.json"), '{"scripts":{"take":"node taker.mjs"}}');
-writeFileSync(join(taker, "taker.mjs"), 'import{readFileSync}from"node:fs";import{createHash}from"node:crypto";const t=readFileSync(0,"utf8").trimEnd();console.log("taken",t.length,createHash("sha256").update(t).digest("hex"));');
+writeFileSync(join(taker, "taker.mjs"), 'import{readFileSync}from"node:fs";import{createHash}from"node:crypto";const t=readFileSync(0,"utf8").trimEnd();console.log("taken "+t.length+" "+createHash("sha256").update(t).digest("hex"));');
 type(line(`$OutputEncoding=[Text.Encoding]::ASCII; node $f recover ${pledge} | npm.cmd --prefix "${taker}" run take`));
 for (let i = 0; i < 24; i++) { await until(new RegExp(`Word ${i + 1} of 24: ?`)); type(`${words[i]}\r`); }
-const [, length, hash] = await until(/taken (\d+)\s+([0-9a-f]{64})/);
+const [, length, hash] = await until(/taken\s+(\d+)\s+([0-9a-f]{64})/);
+await until(/PS [A-Z]:[^\n>]*> ?/);
+must(plain(raw).includes("Its public half"), "it says that only the receiver can say whether the key is stored");
 must(length === "64" && hash === createHash("sha256").update(key.toString("hex")).digest("hex"), "what takes the key gets its 64 characters, and nothing else");
-await until(/Its public half/);
 await seen("no word is in the window afterwards");
 must(!raw.includes(key.toString("hex")), "the key itself was never shown");
 
