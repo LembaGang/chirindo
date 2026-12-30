@@ -2,8 +2,9 @@
 
 **Prove that an AI agent's log wasn't changed.** One command makes an audit log tamper-evident: a third
 party, the witness, signs a receipt for the entries as they are written. If one is later changed, removed or
-moved, a check of the log shows it, and whoever checks relies on the witness and not on you. The log never leaves
-your machine. No account, no key to set up.
+moved, a check of the log shows it, and whoever checks gets the receipts from the witness and not from you. The log
+never leaves your machine. No account, no key to set up. If a log service signs your entries already, this goes
+beside it as a [second keeper](#two-keepers) that has nothing to do with the first.
 
 ```
 npx -y @headlessoracle/chirindo witness agent.log --follow
@@ -386,7 +387,7 @@ the order they commit, as in the Postgres example, since they then write the sam
 To move a log, move its folder with `mv`, or copy it with `cp -a`. Where lines
 repeat, only the files' exact times tell them apart, and `cp -r` or a `tar` archive doesn't keep those.
 
-**Two keepers.** A witness is one company with one key, ours included. When a log matters, let two
+<a id="two-keepers"></a>**Two keepers.** A witness is one company with one key, ours included. When a log matters, let two
 keepers that have nothing to do with each other vouch for it: then neither can be leaned on, fail or
 disappear alone. If you use [TrustNotch](https://trustnotch.com), append what it answers to a file and
 witness that file, or witness the log you have. Keep the payload you sent beside each answer, for

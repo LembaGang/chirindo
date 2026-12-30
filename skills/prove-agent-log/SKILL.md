@@ -7,6 +7,8 @@ description: Keep an AI agent's audit log with a neutral party's dated history, 
 
 An outside witness signs dated receipts as the log grows. Whoever checks later needs the log, its proof file, one log ID and one command. If an entry that has its receipt was changed, removed or moved, the check shows it. The log stays on this machine: the witness gets hashes, a count and what signs them, never the text. No account. Node 20 or later.
 
+A customer, an insurer or an auditor gets the receipts straight from the witness, not from the log's owner. If the owner already uses a log service, leave it running and start this beside it, on the same log: a second keeper that has nothing to do with the first, so that neither can fail, be leaned on or disappear and take the evidence with it. With TrustNotch, `witness keepers agent.log --trustnotch <its proofs>` says which entries both vouch for.
+
 It can't show an action, or a whole run, that was never logged. Say so to the user, and tell them what helps: comparing the number of entries or runs with a second source, such as the payment provider's list or the scheduler's.
 
 ## On the first day: the ID
