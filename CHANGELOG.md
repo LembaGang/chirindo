@@ -5,6 +5,10 @@ Published versions and their dates are listed on npm
 Releases before 0.5.1 have no entry here; their notes are their commit
 messages.
 
+## 0.9.1 - 2026-12-30
+
+- **Texts and the version number only: no code in the package changed.** The README's opening and the skill now say that a check of a log asks the witness itself for the receipts, and that Witness can go beside a log service that is in use already, as a second keeper run by another company. The skill's commands and the container recipe still name 0.9.0, which does the same.
+
 ## 0.9.0 - 2026-12-30
 
 - **An outside receipt for every entry of any log: `chirindo witness <log>`.** `--follow` gives each new entry a receipt within seconds, or within about three minutes when the log is busy (it then says which entries wait); `id` makes and prints the log's ID; `record`, `receipt`, `check`, `verify`, `evidence` and `mcp` record one action, hand out one entry's receipt, compare a log with what the witness saw, check one receipt, bring the proof file up to date and serve the same as MCP tools. Library: the new export `@headlessoracle/chirindo/witness-log` (`openWitnessedLog(path).record(action, { require: true })`). The hash is the root of an RFC 6962 tree over the log's entries, in an ordinary checkpoint, so existing chains, receipts and witnesses are untouched. The format is `witness-log/1`, docs/spec/witness-log-1.md, with test vectors and a verifier in Python (`examples/witness-verify-python`). Example for a Postgres table, new or in use: `examples/witness-postgres/`. The witness's key and the hash of its next one are pinned in `src/witness-log/pins.ts`; while that file holds no key, every command that needs it says so in one line, and another witness is named with `--witness <url> --witness-key <key>`.

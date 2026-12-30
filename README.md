@@ -2,8 +2,8 @@
 
 **Prove that an AI agent's log wasn't changed.** One command makes an audit log tamper-evident: a third
 party, the witness, signs a receipt for the entries as they are written. If one is later changed, removed or
-moved, a check of the log shows it, and whoever checks relies on the witness and not on you. The log never leaves
-your machine. No account, no key to set up.
+moved, a check of the log shows it, and whoever checks relies on the witness and not on you: the check asks the
+witness itself for the receipts. The log never leaves your machine. No account, no key to set up.
 
 ```
 npx -y @headlessoracle/chirindo witness agent.log --follow
@@ -20,6 +20,10 @@ UNCHANGED: entries 1 to 3 are what the witness saw.
 $ npx -y @headlessoracle/chirindo witness check agent.log --id <log ID>
 CHANGED: Entry 1 fits the receipt of 2026-12-23T04:51:06.104Z. Something in entry 2 was changed, removed, added or moved after 2026-12-23T04:51:06.111Z. Or the proof file doesn't belong to these entries. Either way the owner has to explain it.
 ```
+
+**Do you use a log service already?** This can go beside it as a [second keeper](#two-keepers), run by another company. It
+doesn't connect to that service: it watches a log file of your own, with one entry per line, and `witness check` is how
+it is checked. (`witness keepers` compares it with TrustNotch's proofs, and with no other service's.)
 
 **It can't see an action, or a whole run, that was never logged.** Compare the numbers with a second source, such as your
 payment provider's list or your scheduler's. Nor does it show that an entry is true. As an MCP server the same log gives an agent five
@@ -386,7 +390,7 @@ the order they commit, as in the Postgres example, since they then write the sam
 To move a log, move its folder with `mv`, or copy it with `cp -a`. Where lines
 repeat, only the files' exact times tell them apart, and `cp -r` or a `tar` archive doesn't keep those.
 
-**Two keepers.** A witness is one company with one key, ours included. When a log matters, let two
+<a id="two-keepers"></a>**Two keepers.** A witness is one company with one key, ours included. When a log matters, let two
 keepers that have nothing to do with each other vouch for it: then neither can be leaned on, fail or
 disappear alone. If you use [TrustNotch](https://trustnotch.com), append what it answers to a file and
 witness that file, or witness the log you have. Keep the payload you sent beside each answer, for

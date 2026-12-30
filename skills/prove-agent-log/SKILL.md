@@ -7,6 +7,10 @@ description: Keep an AI agent's audit log with a neutral party's dated history, 
 
 An outside witness signs dated receipts as the log grows. Whoever checks later needs the log, its proof file, one log ID and one command. If an entry that has its receipt was changed, removed or moved, the check shows it. The log stays on this machine: the witness gets hashes, a count and what signs them, never the text. No account. Node 20 or later.
 
+`witness check` asks the witness itself for the log's receipts, so a customer, an insurer or an auditor doesn't have to rely on the owner's copies of them. (With `--offline` it goes by the owner's file. `witness verify`, for a single receipt, goes by the receipt handed over. Both check the witness's signature.)
+
+If the owner uses a log service already, leave it running. This can go beside it as a second keeper, run by another company, whose receipts are still there if the first one fails or closes. They don't hold the log's text, so the owner has to keep the log file and its proof file. It doesn't read the first service: it watches a log file of the owner's own, with one entry per line.
+
 It can't show an action, or a whole run, that was never logged. Say so to the user, and tell them what helps: comparing the number of entries or runs with a second source, such as the payment provider's list or the scheduler's.
 
 ## On the first day: the ID

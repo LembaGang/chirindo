@@ -1,7 +1,7 @@
 {
   "name": "@headlessoracle/chirindo",
   "mcpName": "io.github.LembaGang/agent-audit-log-witness",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Prove that an AI agent's log wasn't changed. One command or MCP server makes an audit log tamper-evident: a third party signs a receipt for its entries, so a changed, missing or moved one shows. Also a fail-closed policy gate for MCP tool calls.",
   "license": "Apache-2.0",
   "keywords": [
