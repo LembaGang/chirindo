@@ -17,12 +17,13 @@ export interface PinnedWitness {
   next: string | null;
 }
 
-// Empty until Headless Oracle's witness has a key of its own. The release gate refuses
-// to publish it like this. `next` comes from: node scripts/witness-next-key.mjs
+// The key was made on 30 December 2026 by headless-oracle-v5's workflow "Make the witness signing key"
+// and is served at https://api.headlessoracle.com/v1/witness/keys. `next` is the hash of the reserve key,
+// which is kept on paper (scripts/witness-reserve-words.mjs). The release gate refuses a package without them.
 export const HEADLESS_ORACLE: PinnedWitness = {
   name: "headlessoracle.com",
   url: "https://api.headlessoracle.com",
-  keys: [],
+  keys: [{ id: "witness_2026_v1", hex: "57ccc6c2caab2698c2fa402606ec1522780c46c5bd2f791a3941cdaff1f01ddc" }],
   next: "sha256:556958ff1d86d66ff888965e9c6c28e28682fe943a8f7aa41c6280935141a3b8",
 };
 

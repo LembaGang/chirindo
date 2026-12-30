@@ -1,0 +1,60 @@
+name: witness against the live service (on demand)
+
+# Installs the package in an empty folder and keeps one small log with it at Headless Oracle's live witness, with no
+# setting at all. Its receipts stay on record for good, so this runs only when somebody asks for it: by hand (from npm
+# when a version is given), or on a pull request that is given the label "live" (from the pull request's own code).
+# It needs no secret and publishes nothing but the log's own entries, receipts and ID, for a later check.
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      npm_version:
+        description: 'A version on npm, for example 0.9.0. Empty: this commit, packed'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  live:
+    if: github.event_name == 'workflow_dispatch' || (github.event.label.name == 'live' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: The package, in an empty folder
+        env:
+          VERSION: ${{ inputs.npm_version }}
+        run: |
+          mkdir "$RUNNER_TEMP/user"
+          if [ -n "$VERSION" ]; then
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version"; exit 1; }
+            what="@headlessoracle/chirindo@$VERSION"
+          else
+            npm ci
+            npm run build
+            what="$RUNNER_TEMP/$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP")"
+            sha256sum "$what"
+          fi
+          cd "$RUNNER_TEMP/user"
+          npm init -y > /dev/null
+          npm install "$what"
+      - name: One log at the live witness
+        run: node scripts/witness-live.mjs "$RUNNER_TEMP/user/node_modules/@headlessoracle/chirindo/dist/cli.js" "$RUNNER_TEMP/live"
+      - name: What a later check needs (no key)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-log
+          path: ${{ runner.temp }}/live/to-keep
+          retention-days: 90
