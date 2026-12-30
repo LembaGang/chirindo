@@ -2,9 +2,8 @@
 
 **Prove that an AI agent's log wasn't changed.** One command makes an audit log tamper-evident: a third
 party, the witness, signs a receipt for the entries as they are written. If one is later changed, removed or
-moved, a check of the log shows it, and whoever checks gets the receipts from the witness and not from you. The log
-never leaves your machine. No account, no key to set up. If a log service signs your entries already, this goes
-beside it as a [second keeper](#two-keepers) that has nothing to do with the first.
+moved, a check of the log shows it, and whoever checks relies on the witness and not on you: the check asks the
+witness itself for the receipts. The log never leaves your machine. No account, no key to set up.
 
 ```
 npx -y @headlessoracle/chirindo witness agent.log --follow
@@ -21,6 +20,10 @@ UNCHANGED: entries 1 to 3 are what the witness saw.
 $ npx -y @headlessoracle/chirindo witness check agent.log --id <log ID>
 CHANGED: Entry 1 fits the receipt of 2026-12-23T04:51:06.104Z. Something in entry 2 was changed, removed, added or moved after 2026-12-23T04:51:06.111Z. Or the proof file doesn't belong to these entries. Either way the owner has to explain it.
 ```
+
+**Do you use a log service already?** This can go beside it as a [second keeper](#two-keepers), run by another company. It
+doesn't connect to that service: it watches a log file of your own, with one entry per line, and `witness check` is how
+it is checked. (`witness keepers` compares it with TrustNotch's proofs, and with no other service's.)
 
 **It can't see an action, or a whole run, that was never logged.** Compare the numbers with a second source, such as your
 payment provider's list or your scheduler's. Nor does it show that an entry is true. As an MCP server the same log gives an agent five

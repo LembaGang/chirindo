@@ -16,7 +16,10 @@ import { ROOT } from "./trial-helpers.js";
 const read = (f: string): string => readFileSync(join(ROOT, f), "utf8").replace(/\r\n/g, "\n");
 const skill = read("skills/prove-agent-log/SKILL.md");
 const { name, version } = JSON.parse(read("package.json")) as { name: string; version: string };
-const start = `npx -y ${name}@${version} witness `;
+// The commands name one published version, no newer than this one: while a new version waits
+// for its approval on npm, whoever reads the skill on GitHub can still run every line.
+const named = [...new Set([...skill.matchAll(/chirindo@(\d+\.\d+\.\d+)/g)].map((m) => m[1]!))];
+const start = `npx -y ${name}@${named[0]} witness `;
 
 describe("the skill", () => {
   let dir: string;
@@ -28,6 +31,13 @@ describe("the skill", () => {
   afterAll(async () => {
     await rw.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("names one version, and none newer than this package", () => {
+    expect(named).toHaveLength(1);
+    const [n, v] = [named[0]!, version].map((x) => x.split(".").map(Number)) as [number[], number[]];
+    expect(n[0]! - v[0]! || n[1]! - v[1]! || n[2]! - v[2]!).toBeLessThanOrEqual(0);
+    expect(n[0]! || n[1]! - 9).toBeGreaterThanOrEqual(0); // the skill's commands came with 0.9.0
   });
 
   it("every command in it does what it says, in the order in which they stand there", async () => {
