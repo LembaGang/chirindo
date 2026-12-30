@@ -23,7 +23,7 @@ export const HEADLESS_ORACLE: PinnedWitness = {
   name: "headlessoracle.com",
   url: "https://api.headlessoracle.com",
   keys: [],
-  next: null,
+  next: "sha256:556958ff1d86d66ff888965e9c6c28e28682fe943a8f7aa41c6280935141a3b8",
 };
 
 // The key that signs Headless Oracle's other answers. A leak through any of them would
