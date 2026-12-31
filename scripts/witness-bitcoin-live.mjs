@@ -24,9 +24,8 @@ const change = (dir, how) => writeFileSync(join(dir, "agent.log"), how(readFileS
 console.log(`version ${(await run(root, "--version")).out.trim()}, log ID ${id}\n`);
 const a = copy("as-kept");
 await step("the log, against its Bitcoin block", 0, ["UNCHANGED", "Bitcoin: confirmed"], a, "check", "agent.log", "--id", id, "--bitcoin");
-await step("a receipt for entry 2, made now", 0, [], a, "receipt", "agent.log", "2", "--out", "entry-2-now.json");
-await step("that receipt, against its Bitcoin block", 0, ["VALID", "Bitcoin: confirmed"], a, "verify", "entry-2-now.json", "--bitcoin");
-await step("the proof file, made up to date", 0, [], a, "evidence", "agent.log");
+// Its owner's commands (receipt, evidence) need the log's key, which isn't kept.
+await step("entry 2's receipt, made before there was a block", 0, ["VALID", "Bitcoin"], a, "verify", "entry-2.json", "--bitcoin");
 await step("the log by its files alone, with nobody asked", 7, ["UNCHANGED"], a, "check", "agent.log", "--id", id, "--offline");
 const b = copy("changed");
 change(b, (s) => s.replace('"refund":"2.00"', '"refund":"0.20"'));
